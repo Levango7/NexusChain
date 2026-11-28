@@ -25,18 +25,27 @@ public class StateCommitment {
 
     private final long activationHeight;
     private final long paymentActivationHeight;
+    private final long channelActivationHeight;
 
     @Autowired
     public StateCommitment(
             @Value("${nexus.core.state-commitment-v2.activation-height:9223372036854775807}")
             long activationHeight,
             @Value("${nexus.payment.extension.activation-height:9223372036854775807}")
-            long paymentActivationHeight) {
-        if (activationHeight < 0 || paymentActivationHeight < 0) {
+            long paymentActivationHeight,
+            @Value("${nexus.payment.channel.activation-height:9223372036854775807}")
+            long channelActivationHeight) {
+        if (activationHeight < 0 || paymentActivationHeight < 0 || channelActivationHeight < 0) {
             throw new IllegalArgumentException("activation heights must be non-negative");
         }
         this.activationHeight = activationHeight;
         this.paymentActivationHeight = paymentActivationHeight;
+        this.channelActivationHeight = channelActivationHeight;
+    }
+
+    /** Compatibility constructor: channels stay disabled unless explicitly activated. */
+    public StateCommitment(long activationHeight, long paymentActivationHeight) {
+        this(activationHeight, paymentActivationHeight, DISABLED_ACTIVATION_HEIGHT);
     }
 
     /** Compatibility constructor: V2 may activate independently, V3 stays disabled. */
@@ -58,13 +67,18 @@ public class StateCommitment {
                 && blockHeight >= paymentActivationHeight;
     }
 
+    public boolean isChannelActive(long blockHeight) {
+        return channelActivationHeight != DISABLED_ACTIVATION_HEIGHT
+                && blockHeight >= channelActivationHeight;
+    }
+
     public byte[] calculateMerkleState(List<Account> accounts, long blockHeight) {
         return calculateMerkleState(accounts, List.of(), blockHeight);
     }
 
     public byte[] calculateMerkleState(
             List<Account> accounts, List<PaymentStateEntry> paymentStates, long blockHeight) {
-        if (isV3Active(blockHeight)) {
+        if (isV3Active(blockHeight) || isChannelActive(blockHeight)) {
             return calculateV3(accounts, paymentStates);
         }
         return isV2Active(blockHeight)

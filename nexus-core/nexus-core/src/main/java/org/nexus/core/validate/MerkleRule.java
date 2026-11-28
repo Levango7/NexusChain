@@ -36,6 +36,7 @@ import org.nexus.core.NexusChainBlockChain;
 import org.nexus.core.PaymentExecutionResult;
 import org.nexus.core.PaymentStateEntry;
 import org.nexus.core.StateCommitment;
+import org.nexus.core.payment.ChannelExecutionKernel;
 import org.nexus.core.payment.PaymentExecutionKernel;
 import org.nexus.core.account.Account;
 import org.nexus.core.account.AccountDB;
@@ -81,17 +82,20 @@ public class MerkleRule implements BlockRule {
     private final boolean validateIncubator;
     private final StateCommitment stateCommitment;
     private final PaymentExecutionKernel paymentExecutionKernel;
+    private final ChannelExecutionKernel channelExecutionKernel;
 
     @Autowired
     public MerkleRule(@Value("${node-character}") String character, StateCommitment stateCommitment,
-                      PaymentExecutionKernel paymentExecutionKernel) {
+                      PaymentExecutionKernel paymentExecutionKernel,
+                      ChannelExecutionKernel channelExecutionKernel) {
         this.validateIncubator = !character.equals("exchange");
         this.stateCommitment = stateCommitment;
         this.paymentExecutionKernel = paymentExecutionKernel;
+        this.channelExecutionKernel = channelExecutionKernel;
     }
 
     public MerkleRule(String character, StateCommitment stateCommitment) {
-        this(character, stateCommitment, new PaymentExecutionKernel());
+        this(character, stateCommitment, new PaymentExecutionKernel(), new ChannelExecutionKernel());
     }
 
     /** Compatibility constructor for isolated tests: preserve legacy-only roots. */
@@ -170,7 +174,11 @@ public class MerkleRule implements BlockRule {
     public Map<String, Object> validateMerkle(List<Transaction> transactionList, long nowheight) throws InvalidProtocolBufferException, DecoderException {
         Map<String, Account> accmap = new HashMap<>();
         Map<String, Incubator> incumap = new HashMap<>();
-        List<PaymentStateEntry> paymentStates = new ArrayList<>();
+        Map<String, PaymentStateEntry> paymentStateMap = new HashMap<>();
+        Map<String, Transaction> blockTransactions = new HashMap<>();
+        for (Transaction transaction : transactionList) {
+            blockTransactions.put(transaction.getHashHexString(), transaction);
+        }
         long executedFees = 0L;
         Account totalaccount = accountDB.selectaccount(IncubatorAddress.resultpubhash());
         if (totalaccount == null) {
@@ -333,6 +341,56 @@ public class MerkleRule implements BlockRule {
                     List<Account> celMortgageList = UpdateCancelMortgage(tran, fromaccount, toaccount, nowheight, frompubhash);
                     celMortgageList.stream().forEach(a -> accmap.put(Hex.encodeHexString(a.getPubkeyHash()), a));
                     break;
+                case 0x10:
+                    if (!stateCommitment.isChannelActive(nowheight)) {
+                        throw new IllegalArgumentException("channel is not active at height " + nowheight);
+                    }
+                    frompubhash = RipemdUtility.ripemd160(SHA3Utility.keccak256(tran.from));
+                    if (accmap.containsKey(Hex.encodeHexString(frompubhash))) {
+                        fromaccount = accmap.get(Hex.encodeHexString(frompubhash));
+                    } else {
+                        fromaccount = accountDB.selectaccount(frompubhash);
+                    }
+                    PaymentExecutionResult openExecution = channelExecutionKernel.executeChannelOpen(
+                            tran, fromaccount, nowheight);
+                    openExecution.getAccounts().forEach(account ->
+                            accmap.put(Hex.encodeHexString(account.getPubkeyHash()), account));
+                    mergePaymentStates(paymentStateMap, openExecution.getPaymentStates());
+                    break;
+                case 0x11:
+                case 0x12:
+                    if (!stateCommitment.isChannelActive(nowheight)) {
+                        throw new IllegalArgumentException("channel is not active at height " + nowheight);
+                    }
+                    frompubhash = RipemdUtility.ripemd160(SHA3Utility.keccak256(tran.from));
+                    if (accmap.containsKey(Hex.encodeHexString(frompubhash))) {
+                        fromaccount = accmap.get(Hex.encodeHexString(frompubhash));
+                    } else {
+                        fromaccount = accountDB.selectaccount(frompubhash);
+                    }
+                    PaymentExecutionResult channelExecution;
+                    if (tran.type == Transaction.Type.CHANNEL_UPDATE.ordinal()) {
+                        channelExecution = channelExecutionKernel.executeChannelUpdate(
+                                tran, fromaccount, hash -> {
+                                    Transaction current = blockTransactions.get(Hex.encodeHexString(hash));
+                                    return current != null ? current : nexusBlockChain.getTransaction(hash);
+                                }, nowheight);
+                    } else {
+                        channelExecution = channelExecutionKernel.executeChannelClose(
+                                tran, fromaccount,
+                                hash -> {
+                                    String key = Hex.encodeHexString(hash);
+                                    return accmap.containsKey(key) ? accmap.get(key) : accountDB.selectaccount(hash);
+                                },
+                                hash -> {
+                                    Transaction current = blockTransactions.get(Hex.encodeHexString(hash));
+                                    return current != null ? current : nexusBlockChain.getTransaction(hash);
+                                }, nowheight);
+                    }
+                    channelExecution.getAccounts().forEach(account ->
+                            accmap.put(Hex.encodeHexString(account.getPubkeyHash()), account));
+                    mergePaymentStates(paymentStateMap, channelExecution.getPaymentStates());
+                    break;
                 case 0x13:
                     if (!stateCommitment.isV3Active(nowheight)) {
                         throw new IllegalArgumentException("payment extension is not active at height " + nowheight);
@@ -351,7 +409,7 @@ public class MerkleRule implements BlockRule {
                             }, nowheight);
                     execution.getAccounts().forEach(account ->
                             accmap.put(Hex.encodeHexString(account.getPubkeyHash()), account));
-                    paymentStates.addAll(execution.getPaymentStates());
+                    mergePaymentStates(paymentStateMap, execution.getPaymentStates());
                     break;
                 default:
                     // 未知类型必须显式拒绝（P0 修复，2026-11-06）：此前的静默 no-op
@@ -384,9 +442,21 @@ public class MerkleRule implements BlockRule {
         Map<String, Object> result = new HashMap<>();
         result.put("account", accountList);
         result.put("incubator", incubatorList);
-        result.put("payment", paymentStates);
+        result.put("payment", new ArrayList<>(paymentStateMap.values()));
         result.put("executedFee", executedFees);
         return result;
+    }
+
+    private static void mergePaymentStates(
+            Map<String, PaymentStateEntry> destination, List<PaymentStateEntry> entries) {
+        for (PaymentStateEntry entry : entries) {
+            String key = entry.getKind().getCode() + ":" + entry.getId();
+            if (entry.getKind() == PaymentStateEntry.Kind.CHANNEL) {
+                destination.put(key, entry);
+            } else if (destination.putIfAbsent(key, entry) != null) {
+                throw new IllegalArgumentException("duplicate payment state entry: " + key);
+            }
+        }
     }
 
     private Account UpdateCoinBase(Transaction tran, Account toaccount, long nowheight) {
