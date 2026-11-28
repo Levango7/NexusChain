@@ -11,6 +11,7 @@ import org.nexus.core.StateCommitment;
 import org.nexus.core.account.Account;
 import org.nexus.core.account.Transaction;
 import org.nexus.core.incubator.Incubator;
+import org.nexus.core.payment.ChannelExecutionKernel;
 import org.nexus.core.payment.PaymentExecutionKernel;
 import org.nexus.core.validate.MerkleRule;
 import org.nexus.db.AccountState;
@@ -43,11 +44,20 @@ public class PackageMiner {
     @Autowired
     PaymentExecutionKernel paymentExecutionKernel;
 
+    @Autowired
+    ChannelExecutionKernel channelExecutionKernel;
+
 
     public List<Transaction> TransferCheck(byte[] parenthash, long height, Block block) throws DecoderException {
         List<Transaction> notWrittern = new ArrayList<>();
         IdentityHashMap<String, Long> removemap = new IdentityHashMap<>();
         Map<String, TreeMap<Long, TransPool>> maps = peningTransPool.getAllMap();
+        Map<String, Transaction> blockTransactions = new HashMap<>();
+        for (TreeMap<Long, TransPool> nonceMap : maps.values()) {
+            for (TransPool pooled : nonceMap.values()) {
+                blockTransactions.put(pooled.getTransaction().getHashHexString(), pooled.getTransaction());
+            }
+        }
         List<byte[]> pubhashlist = peningTransPool.getAllPubhash();
         Map<String, AccountState> accountStateMap = stateDB.getAccounts(parenthash, pubhashlist);
         if (accountStateMap.size() == 0) {
@@ -139,6 +149,56 @@ public class PackageMiner {
                             tovoteaccountState.setAccount(cancelaccountList.get("toaccount"));
                             // FIX: previously put(accountState) — the FROM account was stored under the TO hash
                             accountStateMap.put(Hex.encodeHexString(transaction.to), tovoteaccountState);
+                        }
+                        break;
+                    case 16://CHANNEL_OPEN
+                    case 17://CHANNEL_UPDATE
+                    case 18://CHANNEL_CLOSE
+                        if (channelExecutionKernel == null || stateCommitment == null
+                                || !stateCommitment.isChannelActive(height)) {
+                            removemap.put(new String(entry.getKey()), transaction.nonce);
+                            state = true;
+                            break;
+                        }
+                        try {
+                            PaymentExecutionResult channelExecution;
+                            if (transaction.type == Transaction.Type.CHANNEL_OPEN.ordinal()) {
+                                channelExecution = channelExecutionKernel.executeChannelOpen(
+                                        transaction, fromaccount, height);
+                            } else if (transaction.type == Transaction.Type.CHANNEL_UPDATE.ordinal()) {
+                                channelExecution = channelExecutionKernel.executeChannelUpdate(
+                                        transaction, fromaccount, hash -> {
+                                            Transaction current = blockTransactions.get(Hex.encodeHexString(hash));
+                                            return current != null ? current : bc.getTransaction(hash);
+                                        }, height);
+                            } else {
+                                channelExecution = channelExecutionKernel.executeChannelClose(
+                                        transaction, fromaccount, hash -> {
+                                            String lookupKey = Hex.encodeHexString(hash);
+                                            AccountState current = accountStateMap.get(lookupKey);
+                                            if (current != null) {
+                                                return current.getAccount();
+                                            }
+                                            AccountState persisted = stateDB.getAccount(parenthash, hash);
+                                            return persisted == null ? null : persisted.getAccount();
+                                        }, hash -> {
+                                            Transaction current = blockTransactions.get(Hex.encodeHexString(hash));
+                                            return current != null ? current : bc.getTransaction(hash);
+                                        }, height);
+                            }
+                            for (Account changed : channelExecution.getAccounts()) {
+                                String changedKey = Hex.encodeHexString(changed.getPubkeyHash());
+                                AccountState changedState = accountStateMap.get(changedKey);
+                                if (changedState == null) {
+                                    changedState = new AccountState(changed, new HashMap<>(), new HashMap<>());
+                                } else {
+                                    changedState.setAccount(changed);
+                                }
+                                accountStateMap.put(changedKey, changedState);
+                            }
+                        } catch (RuntimeException e) {
+                            removemap.put(new String(entry.getKey()), transaction.nonce);
+                            state = true;
                         }
                         break;
                     case 19://BATCH_TRANSFER：激活后使用与重放一致的原子执行

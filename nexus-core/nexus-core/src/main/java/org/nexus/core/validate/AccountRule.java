@@ -27,12 +27,14 @@ import org.nexus.core.Block;
 import org.nexus.core.WhitelistTransaction;
 import org.nexus.core.NexusChainBlockChain;
 import org.nexus.core.PaymentExecutionResult;
+import org.nexus.core.StateCommitment;
 import org.nexus.core.account.Account;
 import org.nexus.core.account.AccountDB;
 import org.nexus.core.account.Transaction;
 import org.nexus.core.incubator.Incubator;
 import org.nexus.core.incubator.IncubatorDB;
 import org.nexus.core.incubator.RateTable;
+import org.nexus.core.payment.ChannelExecutionKernel;
 import org.nexus.core.payment.PaymentExecutionKernel;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
@@ -87,6 +89,12 @@ public class AccountRule implements BlockRule {
     @Autowired
     PaymentExecutionKernel paymentExecutionKernel;
 
+    @Autowired
+    ChannelExecutionKernel channelExecutionKernel;
+
+    @Autowired
+    StateCommitment stateCommitment;
+
     private boolean validateIncubator;
 
     @Override
@@ -96,6 +104,10 @@ public class AccountRule implements BlockRule {
         Map<String, AccountState> map = stateDB.getAccounts(parenthash, pubhashlist);
         if (map == null) {
             return Result.Error("get accounts from database failed");
+        }
+        Map<String, Transaction> blockTransactions = new HashMap<>();
+        for (Transaction transaction : block.body) {
+            blockTransactions.put(transaction.getHashHexString(), transaction);
         }
         Set<String> payloads = new HashSet<>();
 
@@ -246,6 +258,51 @@ public class AccountRule implements BlockRule {
                         if (cancelAccountList.containsKey("fromaccount")) {
                             accountState.setAccount(cancelAccountList.get("fromaccount"));
                             map.put(publichash, accountState);
+                        }
+                    } else if (tx.type >= Transaction.Type.CHANNEL_OPEN.ordinal()
+                            && tx.type <= Transaction.Type.CHANNEL_CLOSE.ordinal()) {
+                        if (channelExecutionKernel == null || stateCommitment == null
+                                || !stateCommitment.isChannelActive(block.nHeight)) {
+                            peningTransPool.removeOne(publichash, tx.nonce);
+                            return Result.Error("Transaction validation failed: channel is not active");
+                        }
+                        final PaymentExecutionResult execution;
+                        try {
+                            if (tx.type == Transaction.Type.CHANNEL_OPEN.ordinal()) {
+                                execution = channelExecutionKernel.executeChannelOpen(tx, account, block.nHeight);
+                            } else if (tx.type == Transaction.Type.CHANNEL_UPDATE.ordinal()) {
+                                execution = channelExecutionKernel.executeChannelUpdate(tx, account, hash -> {
+                                    Transaction current = blockTransactions.get(Hex.encodeHexString(hash));
+                                    return current != null ? current : nexusBlockChain.getTransaction(hash);
+                                }, block.nHeight);
+                            } else {
+                                execution = channelExecutionKernel.executeChannelClose(tx, account, hash -> {
+                                    String key = Hex.encodeHexString(hash);
+                                    AccountState current = map.get(key);
+                                    if (current != null) {
+                                        return current.getAccount();
+                                    }
+                                    AccountState persisted = stateDB.getAccount(parenthash, hash);
+                                    return persisted == null ? null : persisted.getAccount();
+                                }, hash -> {
+                                    Transaction current = blockTransactions.get(Hex.encodeHexString(hash));
+                                    return current != null ? current : nexusBlockChain.getTransaction(hash);
+                                }, block.nHeight);
+                            }
+                        } catch (RuntimeException e) {
+                            peningTransPool.removeOne(publichash, tx.nonce);
+                            return Result.Error("Transaction validation failed ," + Hex.encodeHexString(tx.getHash())
+                                    + ": " + e.getMessage());
+                        }
+                        for (Account changed : execution.getAccounts()) {
+                            String key = Hex.encodeHexString(changed.getPubkeyHash());
+                            AccountState changedState = map.get(key);
+                            if (changedState == null) {
+                                changedState = new AccountState(changed, new HashMap<>(), new HashMap<>());
+                            } else {
+                                changedState.setAccount(changed);
+                            }
+                            map.put(key, changedState);
                         }
                     } else if (tx.type == Transaction.Type.BATCH_TRANSFER.ordinal()) {
                         if (paymentExecutionKernel == null) {

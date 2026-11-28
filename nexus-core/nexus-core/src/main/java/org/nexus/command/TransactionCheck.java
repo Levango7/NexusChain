@@ -35,6 +35,8 @@ import org.nexus.core.incubator.Incubator;
 import org.nexus.core.incubator.IncubatorDB;
 import org.nexus.core.incubator.RateTable;
 import org.nexus.core.payment.BatchTransferPayload;
+import org.nexus.core.payment.ChannelConsensusUpdate;
+import org.nexus.keystore.util.JsonUtils;
 import org.nexus.crypto.ed25519.Ed25519PublicKey;
 import org.nexus.db.StateDB;
 import org.nexus.encoding.BigEndian;
@@ -82,6 +84,12 @@ public class TransactionCheck {
     private boolean isBatchTransferActive(int type, long blockHeight) {
         return type == Transaction.Type.BATCH_TRANSFER.ordinal()
                 && stateCommitment != null && stateCommitment.isV3Active(blockHeight);
+    }
+
+    private boolean isChannelActive(int type, long blockHeight) {
+        return type >= Transaction.Type.CHANNEL_OPEN.ordinal()
+                && type <= Transaction.Type.CHANNEL_CLOSE.ordinal()
+                && stateCommitment != null && stateCommitment.isChannelActive(blockHeight);
     }
 
     @Autowired
@@ -167,7 +175,8 @@ public class TransactionCheck {
             // 旧类型保持原白名单。BATCH_TRANSFER 只有在调用方给出的精确高度
             // 已激活 V3 时放行；其余扩展类型仍一律拒绝。无参 RPC 路径传下一区块
             // 高度，AccountRule 传被验证区块自身高度，禁止用当前高度追溯改写历史。
-            if (isConsensusEnabledType(type[0]) || isBatchTransferActive(type[0], blockHeight)) {
+            if (isConsensusEnabledType(type[0]) || isBatchTransferActive(type[0], blockHeight)
+                    || isChannelActive(type[0], blockHeight)) {
                 gas = Transaction.GAS_TABLE[type[0]];
             } else {
                 apiResult.setCode(5000);
@@ -188,6 +197,17 @@ public class TransactionCheck {
             if (amount < 0) {
                 apiResult.setCode(5000);
                 apiResult.setMessage("The amount cannot be negative");
+                return apiResult;
+            }
+            if (type[0] == Transaction.Type.CHANNEL_OPEN.ordinal() && amount <= 0) {
+                apiResult.setCode(5000);
+                apiResult.setMessage("Channel open amount must be positive");
+                return apiResult;
+            }
+            if ((type[0] == Transaction.Type.CHANNEL_UPDATE.ordinal()
+                    || type[0] == Transaction.Type.CHANNEL_CLOSE.ordinal()) && amount != 0) {
+                apiResult.setCode(5000);
+                apiResult.setMessage("Channel update/close amount must be zero");
                 return apiResult;
             }
             if (amount == 0 && (type[0] == Transaction.Type.VOTE.ordinal() || type[0] == Transaction.Type.MORTGAGE.ordinal())) {
@@ -263,6 +283,26 @@ public class TransactionCheck {
                     } catch (RuntimeException e) {
                         apiResult.setCode(5000);
                         apiResult.setMessage("Batch payload check error: " + e.getMessage());
+                        return apiResult;
+                    }
+                } else if (type[0] >= Transaction.Type.CHANNEL_OPEN.ordinal()
+                        && type[0] <= Transaction.Type.CHANNEL_CLOSE.ordinal()) {
+                    try {
+                        if (type[0] == Transaction.Type.CHANNEL_OPEN.ordinal()) {
+                            long lockTime = JsonUtils.readTree(new String(Payload,
+                                    java.nio.charset.StandardCharsets.UTF_8))
+                                    .path("lockTimeBlocks").asLong(-1);
+                            if (lockTime < 0) {
+                                apiResult.setCode(5000);
+                                apiResult.setMessage("lockTimeBlocks must be non-negative");
+                                return apiResult;
+                            }
+                        } else {
+                            ChannelConsensusUpdate.fromJson(Payload).verifySignatures();
+                        }
+                    } catch (RuntimeException e) {
+                        apiResult.setCode(5000);
+                        apiResult.setMessage("Channel payload check error: " + e.getMessage());
                         return apiResult;
                     }
                 }

@@ -80,7 +80,10 @@ public class CoinbaseRule implements BlockRule, TransactionRule {
             // 一遍"会产生扣款"的类型集合，与 TransactionCheck 的类型门禁交叉校验。
             boolean batchDebitsFee = tx.type == Transaction.Type.BATCH_TRANSFER.ordinal()
                     && stateCommitment != null && stateCommitment.isV3Active(block.nHeight);
-            if (!TransactionCheck.isConsensusEnabledType(tx.type) && !batchDebitsFee) {
+            boolean channelDebitsFee = tx.type >= Transaction.Type.CHANNEL_OPEN.ordinal()
+                    && tx.type <= Transaction.Type.CHANNEL_CLOSE.ordinal()
+                    && stateCommitment != null && stateCommitment.isChannelActive(block.nHeight);
+            if (!TransactionCheck.isConsensusEnabledType(tx.type) && !batchDebitsFee && !channelDebitsFee) {
                 return Result.Error("fee conservation violated: transaction type 0x"
                         + Hex.encodeHexString(new byte[]{(byte) tx.type})
                         + " does not debit a fee (type not enabled)");

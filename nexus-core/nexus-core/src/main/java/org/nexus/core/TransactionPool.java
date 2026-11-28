@@ -107,7 +107,7 @@ public class TransactionPool {
             return true;
         }
         if (tx.isPaymentExtensionType()) {
-            if (tx.type != Transaction.Type.BATCH_TRANSFER.ordinal() || stateCommitment == null) {
+            if (stateCommitment == null) {
                 return false;
             }
             long nextHeight = 0;
@@ -117,7 +117,16 @@ public class TransactionPool {
                     nextHeight = Math.addExact(best.nHeight, 1L);
                 }
             }
-            if (!stateCommitment.isV3Active(nextHeight)) {
+            if (tx.type == Transaction.Type.BATCH_TRANSFER.ordinal()) {
+                if (!stateCommitment.isV3Active(nextHeight)) {
+                    return false;
+                }
+            } else if (tx.type >= Transaction.Type.CHANNEL_OPEN.ordinal()
+                    && tx.type <= Transaction.Type.CHANNEL_CLOSE.ordinal()) {
+                if (!stateCommitment.isChannelActive(nextHeight)) {
+                    return false;
+                }
+            } else {
                 return false;
             }
         }
