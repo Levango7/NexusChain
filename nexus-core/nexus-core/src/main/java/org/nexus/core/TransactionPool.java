@@ -126,6 +126,10 @@ public class TransactionPool {
                 if (!stateCommitment.isChannelActive(nextHeight)) {
                     return false;
                 }
+            } else if (tx.isStableCoinTransaction()) {
+                if (!stateCommitment.isStableCoinActive(nextHeight)) {
+                    return false;
+                }
             } else {
                 return false;
             }

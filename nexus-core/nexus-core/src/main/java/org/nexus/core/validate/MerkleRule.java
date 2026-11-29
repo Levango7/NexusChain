@@ -38,6 +38,8 @@ import org.nexus.core.PaymentStateEntry;
 import org.nexus.core.StateCommitment;
 import org.nexus.core.payment.ChannelExecutionKernel;
 import org.nexus.core.payment.PaymentExecutionKernel;
+import org.nexus.core.payment.StableCoinConsensusOperation;
+import org.nexus.core.payment.StableCoinExecutionKernel;
 import org.nexus.core.account.Account;
 import org.nexus.core.account.AccountDB;
 import org.nexus.core.account.AccountStoreUnavailableException;
@@ -45,7 +47,9 @@ import org.nexus.core.account.Transaction;
 import org.nexus.core.incubator.Incubator;
 import org.nexus.core.incubator.IncubatorDB;
 import org.nexus.core.incubator.RateTable;
+import org.nexus.db.StateDB;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Component;
 
 import java.math.BigDecimal;
@@ -77,21 +81,36 @@ public class MerkleRule implements BlockRule {
     @Autowired
     Configuration configuration;
 
+    @Autowired(required = false)
+    @Lazy
+    StateDB stateDB;
+
     private static final JSONEncodeDecoder codec = new JSONEncodeDecoder();
 
     private final boolean validateIncubator;
     private final StateCommitment stateCommitment;
     private final PaymentExecutionKernel paymentExecutionKernel;
     private final ChannelExecutionKernel channelExecutionKernel;
+    private final StableCoinExecutionKernel stableCoinExecutionKernel;
 
     @Autowired
     public MerkleRule(@Value("${node-character}") String character, StateCommitment stateCommitment,
                       PaymentExecutionKernel paymentExecutionKernel,
-                      ChannelExecutionKernel channelExecutionKernel) {
+                      ChannelExecutionKernel channelExecutionKernel,
+                      StableCoinExecutionKernel stableCoinExecutionKernel) {
         this.validateIncubator = !character.equals("exchange");
         this.stateCommitment = stateCommitment;
         this.paymentExecutionKernel = paymentExecutionKernel;
         this.channelExecutionKernel = channelExecutionKernel;
+        this.stableCoinExecutionKernel = stableCoinExecutionKernel;
+    }
+
+    /** Compatibility constructor: stablecoin uses its deterministic default kernel. */
+    public MerkleRule(String character, StateCommitment stateCommitment,
+                      PaymentExecutionKernel paymentExecutionKernel,
+                      ChannelExecutionKernel channelExecutionKernel) {
+        this(character, stateCommitment, paymentExecutionKernel, channelExecutionKernel,
+                new StableCoinExecutionKernel());
     }
 
     public MerkleRule(String character, StateCommitment stateCommitment) {
@@ -110,7 +129,8 @@ public class MerkleRule implements BlockRule {
             return Result.Error("merkle root validate fail " + new String(codec.encodeBlock(block)) + " " + Hex.encodeHexString(block.hashMerkleRoot) + " " + Hex.encodeHexString(Block.calculateMerkleRoot(block.body)));
         }
         try {
-            Map<String, Object> merklemap = validateMerkle(block.body, block.nHeight);
+            Map<String, Object> merklemap = validateMerkle(
+                    block.body, block.nHeight, block.hashPrevBlock);
             List<Account> accountList = (List<Account>) merklemap.get("account");
             List<Incubator> incubatorList = (List<Incubator>) merklemap.get("incubator");
             List<PaymentStateEntry> paymentStates = (List<PaymentStateEntry>) merklemap.getOrDefault("payment", List.of());
@@ -171,11 +191,20 @@ public class MerkleRule implements BlockRule {
         return Result.SUCCESS;
     }
 
-    public Map<String, Object> validateMerkle(List<Transaction> transactionList, long nowheight) throws InvalidProtocolBufferException, DecoderException {
+    public Map<String, Object> validateMerkle(List<Transaction> transactionList, long nowheight)
+            throws InvalidProtocolBufferException, DecoderException {
+        return validateMerkle(transactionList, nowheight, null);
+    }
+
+    /** Replay against the exact parent fork when parentHash is available. */
+    public Map<String, Object> validateMerkle(List<Transaction> transactionList, long nowheight,
+            byte[] parentHash) throws InvalidProtocolBufferException, DecoderException {
         Map<String, Account> accmap = new HashMap<>();
         Map<String, Incubator> incumap = new HashMap<>();
         Map<String, PaymentStateEntry> paymentStateMap = new HashMap<>();
         Map<String, Transaction> blockTransactions = new HashMap<>();
+        Map<String, Transaction> executedTransactions = new HashMap<>();
+        Map<String, Transaction> stablePositionTips = new HashMap<>();
         for (Transaction transaction : transactionList) {
             blockTransactions.put(transaction.getHashHexString(), transaction);
         }
@@ -411,6 +440,33 @@ public class MerkleRule implements BlockRule {
                             accmap.put(Hex.encodeHexString(account.getPubkeyHash()), account));
                     mergePaymentStates(paymentStateMap, execution.getPaymentStates());
                     break;
+                case 0x14:
+                case 0x15:
+                    if (!stateCommitment.isStableCoinActive(nowheight)) {
+                        throw new IllegalArgumentException("stablecoin is not active at height " + nowheight);
+                    }
+                    frompubhash = RipemdUtility.ripemd160(SHA3Utility.keccak256(tran.from));
+                    if (accmap.containsKey(Hex.encodeHexString(frompubhash))) {
+                        fromaccount = accmap.get(Hex.encodeHexString(frompubhash));
+                    } else {
+                        fromaccount = accountDB.selectaccount(frompubhash);
+                    }
+                    PaymentExecutionResult stableExecution;
+                    if (tran.type == Transaction.Type.MINT_STABLECOIN.ordinal()) {
+                        stableExecution = stableCoinExecutionKernel.executeMint(
+                                tran, fromaccount,
+                                stableCoinTransactionLookup(executedTransactions, parentHash),
+                                stableCoinTipLookup(stablePositionTips, parentHash), nowheight);
+                    } else {
+                        stableExecution = stableCoinExecutionKernel.executeRedeem(
+                                tran, fromaccount,
+                                stableCoinTransactionLookup(executedTransactions, parentHash),
+                                stableCoinTipLookup(stablePositionTips, parentHash), nowheight);
+                    }
+                    stableExecution.getAccounts().forEach(account ->
+                            accmap.put(Hex.encodeHexString(account.getPubkeyHash()), account));
+                    mergePaymentStates(paymentStateMap, stableExecution.getPaymentStates());
+                    break;
                 default:
                     // 未知类型必须显式拒绝（P0 修复，2026-11-06）：此前的静默 no-op
                     // 会让"有交易、无状态变更"的区块通过状态根校验——手续费被计入
@@ -422,6 +478,8 @@ public class MerkleRule implements BlockRule {
                                     : " (type not enabled)"));
             }
             executedFees = Math.addExact(executedFees, tran.getFeeExact());
+            executedTransactions.put(tran.getHashHexString(), tran);
+            recordStableCoinTip(stablePositionTips, tran);
         }
         if (isdisplay) {
             totalaccount.setBalance(totalbalance);
@@ -447,11 +505,51 @@ public class MerkleRule implements BlockRule {
         return result;
     }
 
+    private ChannelExecutionKernel.TransactionLookup stableCoinTransactionLookup(
+            Map<String, Transaction> executedTransactions, byte[] parentHash) {
+        return hash -> {
+            Transaction current = executedTransactions.get(Hex.encodeHexString(hash));
+            if (current != null) {
+                return current;
+            }
+            return parentHash == null || stateDB == null
+                    ? null : stateDB.getTransaction(parentHash, hash);
+        };
+    }
+
+    private StableCoinExecutionKernel.PositionTipLookup stableCoinTipLookup(
+            Map<String, Transaction> stablePositionTips, byte[] parentHash) {
+        return (publicKey, positionKey) -> {
+            Transaction current = stablePositionTips.get(
+                    StableCoinExecutionKernel.positionTipKey(publicKey, positionKey));
+            if (current != null) {
+                return current;
+            }
+            if (parentHash != null && stateDB != null) {
+                return stateDB.getLatestStableCoinTransaction(parentHash, publicKey, positionKey);
+            }
+            return null;
+        };
+    }
+
+    public static void recordStableCoinTip(
+            Map<String, Transaction> stablePositionTips, Transaction transaction) {
+        if (!transaction.isStableCoinTransaction()) {
+            return;
+        }
+        StableCoinConsensusOperation operation = StableCoinConsensusOperation.fromJson(transaction.payload);
+        if (operation.hasPrevious()) {
+            stablePositionTips.put(
+                    StableCoinExecutionKernel.positionTipKey(transaction.from, transaction.to), transaction);
+        }
+    }
+
     private static void mergePaymentStates(
             Map<String, PaymentStateEntry> destination, List<PaymentStateEntry> entries) {
         for (PaymentStateEntry entry : entries) {
             String key = entry.getKind().getCode() + ":" + entry.getId();
-            if (entry.getKind() == PaymentStateEntry.Kind.CHANNEL) {
+            if (entry.getKind() == PaymentStateEntry.Kind.CHANNEL
+                    || entry.getKind() == PaymentStateEntry.Kind.POSITION) {
                 destination.put(key, entry);
             } else if (destination.putIfAbsent(key, entry) != null) {
                 throw new IllegalArgumentException("duplicate payment state entry: " + key);

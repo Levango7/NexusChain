@@ -98,7 +98,7 @@ class StateReplayManagerTransactionTest {
         Account account = new Account(10L, new byte[20], 1L, 100L, 0L, 0L, 0L);
         Incubator incubator = new Incubator(new byte[20], new byte[20], new byte[32],
                 10L, 5L, 0L, 0L, 0L, 0L);
-        when(merkleRule.validateMerkle(block.body, block.nHeight)).thenReturn(Map.of(
+        when(merkleRule.validateMerkle(block.body, block.nHeight, block.hashPrevBlock)).thenReturn(Map.of(
                 "account", List.of(account),
                 "incubator", List.of(incubator)));
     }

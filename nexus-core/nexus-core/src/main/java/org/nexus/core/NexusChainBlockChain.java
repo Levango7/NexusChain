@@ -85,6 +85,12 @@ public interface NexusChainBlockChain {
 
     Transaction getTransaction(byte[] txHash);
 
+    /** Transaction contained in the exact blockHash ancestor chain, or null. */
+    Transaction getTransactionOnChain(byte[] blockHash, byte[] txHash);
+
+    /** Latest linked MINT/REDEEM in the exact blockHash ancestor chain, or null. */
+    Transaction getLatestStableCoinTransaction(byte[] blockHash, byte[] publicKey, byte[] positionKey);
+
     void writeBlocksAsync(List<Block> blocks);
 
     Transaction getTransactionByTo(byte[] pubKeyHash);

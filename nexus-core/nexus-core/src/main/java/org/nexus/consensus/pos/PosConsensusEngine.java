@@ -534,32 +534,35 @@ public class PosConsensusEngine implements PosConsensus {
             packed = new ArrayList<>();
         }
 
-        boolean hasBatchTransfer = packed.stream()
-                .anyMatch(tx -> tx.type == Transaction.Type.BATCH_TRANSFER.ordinal());
-        // 含 BATCH 时以实际执行手续费为准；其他区块保持原累加逻辑。
+        boolean usesExecutedFee = packed.stream()
+                .anyMatch(tx -> tx.type == Transaction.Type.BATCH_TRANSFER.ordinal()
+                        || tx.isStableCoinTransaction());
+        // BATCH/稳定币使用精确执行手续费；其他区块保持原累加逻辑。
         for (Transaction tx : packed) {
-            if (!hasBatchTransfer) {
+            if (!usesExecutedFee) {
                 coinbase.amount += tx.getFee();
             }
             block.body.add(tx);
         }
 
-        // 计算 coinbase tx hash
         coinbase.setHashCache(HashUtil.keccak256(coinbase.getRawForHash()));
-
-        // 计算 merkle root
-        block.hashMerkleRoot = Block.calculateMerkleRoot(block.body);
         // 状态根必须由交易重放结果计算（与 PoW Miner 一致）；硬编码零根会导致
         // 每个区块在接收端 StateReplayManager 重放时必然 mismatch。
-        Map<String, Object> merklemap = merkleRule.validateMerkle(block.body, height);
+        Map<String, Object> merklemap = merkleRule.validateMerkle(
+                block.body, height, block.hashPrevBlock);
+        if (usesExecutedFee) {
+            coinbase.amount = Math.addExact(coinbase.amount,
+                    ((Number) merklemap.get("executedFee")).longValue());
+            coinbase.setHashCache(HashUtil.keccak256(coinbase.getRawForHash()));
+            // 手续费会改变 coinbase 的账户状态与交易哈希，必须用最终金额重新重放。
+            merklemap = merkleRule.validateMerkle(block.body, height, block.hashPrevBlock);
+        }
         @SuppressWarnings("unchecked")
         List<Account> accountList = (List<Account>) merklemap.get("account");
         @SuppressWarnings("unchecked")
         List<Incubator> incubatorList = (List<Incubator>) merklemap.get("incubator");
         List<PaymentStateEntry> paymentStates = (List<PaymentStateEntry>) merklemap.getOrDefault("payment", List.of());
-        if (hasBatchTransfer) {
-            coinbase.amount += ((Number) merklemap.get("executedFee")).longValue();
-        }
+        block.hashMerkleRoot = Block.calculateMerkleRoot(block.body);
         block.hashMerkleState = merkleRule.calculateStateRoot(accountList, paymentStates, height);
         block.hashMerkleIncubate = Block.calculateMerkleIncubate(incubatorList);
 

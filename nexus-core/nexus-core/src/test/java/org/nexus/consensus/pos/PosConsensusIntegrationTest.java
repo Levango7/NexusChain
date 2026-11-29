@@ -12,6 +12,7 @@ import org.nexus.core.StateCommitment;
 import org.nexus.core.account.Account;
 import org.nexus.core.account.Transaction;
 import org.nexus.core.validate.MerkleRule;
+import org.nexus.crypto.HashUtil;
 import org.nexus.db.StateDB;
 import org.nexus.keystore.crypto.KeyPair;
 import org.nexus.keystore.wallet.KeystoreAction;
@@ -152,7 +153,7 @@ public class PosConsensusIntegrationTest {
         when(economicModel.getConsensusRewardAtHeight(anyLong())).thenReturn(20L * EconomicModel.NEX);
         when(packageMiner.TransferCheck(any(byte[].class), anyLong(), any(Block.class)))
                 .thenReturn(Collections.emptyList());
-        when(merkleRule.validateMerkle(any(), anyLong()))
+        when(merkleRule.validateMerkle(any(), anyLong(), any()))
                 .thenReturn(Map.of("account", Collections.emptyList(),
                         "incubator", Collections.emptyList()));
         when(merkleRule.calculateStateRoot(any(), anyLong()))
@@ -258,7 +259,7 @@ public class PosConsensusIntegrationTest {
     public void testProposeComputesStateRootFromReplay() throws Exception {
         byte[] pubkeyHash = KeystoreAction.addressToPubkeyHash(selfAddress);
         Account account = new Account(101, pubkeyHash, 0, 0, 0, 0, 0);
-        when(merkleRule.validateMerkle(any(), anyLong()))
+        when(merkleRule.validateMerkle(any(), anyLong(), any()))
                 .thenReturn(Map.of("account", List.of(account), "incubator", List.of()));
 
         Block parent = buildParentBlock(100);
@@ -275,7 +276,7 @@ public class PosConsensusIntegrationTest {
     @Test
     public void testProposeDelegatesStateRootToActivatedPolicy() throws Exception {
         Account account = new Account(101, new byte[Transaction.PUBLIC_KEY_HASH_SIZE], 0, 0, 0, 0, 0);
-        when(merkleRule.validateMerkle(any(), anyLong()))
+        when(merkleRule.validateMerkle(any(), anyLong(), any()))
                 .thenReturn(Map.of("account", List.of(account), "incubator", List.of()));
         byte[] activatedRoot = new byte[Block.HASH_SIZE];
         activatedRoot[0] = StateCommitment.VERSION;
@@ -297,7 +298,7 @@ public class PosConsensusIntegrationTest {
         batch.gasPrice = 1;
         when(packageMiner.TransferCheck(any(byte[].class), anyLong(), any(Block.class)))
                 .thenReturn(List.of(batch));
-        when(merkleRule.validateMerkle(any(), anyLong()))
+        when(merkleRule.validateMerkle(any(), anyLong(), any()))
                 .thenReturn(Map.of("account", Collections.emptyList(), "incubator", Collections.emptyList(),
                         "payment", Collections.emptyList(), "executedFee", 50_000L));
         when(stateDB.getBestBlock()).thenReturn(buildParentBlock(100));
@@ -306,6 +307,43 @@ public class PosConsensusIntegrationTest {
 
         assertNotNull(block, "propose 应成功");
         assertEquals(20L * EconomicModel.NEX + 50_000L, block.body.get(0).amount);
+    }
+
+    @Test
+    public void testStableCoinBlockFinalizesCoinbaseBeforeHashesAndStateRoot() throws Exception {
+        Transaction stable = Transaction.createEmpty();
+        stable.type = Transaction.Type.MINT_STABLECOIN.ordinal();
+        stable.gasPrice = 1;
+        when(packageMiner.TransferCheck(any(byte[].class), anyLong(), any(Block.class)))
+                .thenReturn(List.of(stable));
+        List<Long> replayCoinbaseAmounts = new ArrayList<>();
+        when(merkleRule.validateMerkle(any(), anyLong(), any())).thenAnswer(invocation -> {
+            List<Transaction> body = invocation.getArgument(0);
+            body.get(0).getHashHexString();
+            long coinbaseAmount = body.get(0).amount;
+            replayCoinbaseAmounts.add(coinbaseAmount);
+            Account coinbase = new Account(101, new byte[20], 0, coinbaseAmount, 0, 0, 0);
+            return Map.of("account", List.of(coinbase), "incubator", Collections.emptyList(),
+                    "payment", Collections.emptyList(), "executedFee", 100_000L);
+        });
+        when(stateDB.getBestBlock()).thenReturn(buildParentBlock(100));
+
+        Block block = engine.propose();
+
+        assertNotNull(block, "propose 应成功");
+        long reward = 20L * EconomicModel.NEX;
+        assertEquals(List.of(reward, reward + 100_000L), replayCoinbaseAmounts,
+                "最终重放必须看到包含手续费的 coinbase");
+        Transaction coinbase = block.body.get(0);
+        assertArrayEquals(HashUtil.keccak256(coinbase.getRawForHash()), coinbase.getHash(),
+                "coinbase 哈希必须对应最终金额");
+        assertEquals(Hex.encodeHexString(HashUtil.keccak256(coinbase.getRawForHash())),
+                coinbase.getHashHexString(), "十六进制哈希缓存也必须对应最终金额");
+        assertArrayEquals(Block.calculateMerkleRoot(block.body), block.hashMerkleRoot,
+                "交易根必须对应最终 coinbase 哈希");
+        Account finalCoinbase = new Account(101, new byte[20], 0, reward + 100_000L, 0, 0, 0);
+        assertArrayEquals(Block.calculateMerkleState(List.of(finalCoinbase)), block.hashMerkleState,
+                "状态根必须对应最终重放账户余额");
     }
 
     // ==================== 测试场景 2: validate 校验链完整 ====================

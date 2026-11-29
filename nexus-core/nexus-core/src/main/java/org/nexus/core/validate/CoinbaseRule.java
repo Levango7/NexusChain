@@ -83,7 +83,10 @@ public class CoinbaseRule implements BlockRule, TransactionRule {
             boolean channelDebitsFee = tx.type >= Transaction.Type.CHANNEL_OPEN.ordinal()
                     && tx.type <= Transaction.Type.CHANNEL_CLOSE.ordinal()
                     && stateCommitment != null && stateCommitment.isChannelActive(block.nHeight);
-            if (!TransactionCheck.isConsensusEnabledType(tx.type) && !batchDebitsFee && !channelDebitsFee) {
+            boolean stableCoinDebitsFee = tx.isStableCoinTransaction()
+                    && stateCommitment != null && stateCommitment.isStableCoinActive(block.nHeight);
+            if (!TransactionCheck.isConsensusEnabledType(tx.type) && !batchDebitsFee
+                    && !channelDebitsFee && !stableCoinDebitsFee) {
                 return Result.Error("fee conservation violated: transaction type 0x"
                         + Hex.encodeHexString(new byte[]{(byte) tx.type})
                         + " does not debit a fee (type not enabled)");

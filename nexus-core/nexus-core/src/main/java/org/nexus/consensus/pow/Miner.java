@@ -131,8 +131,9 @@ public class Miner implements ApplicationListener {
         // 校验官方孵化余额
         List<Transaction> newTranList = officialIncubateBalanceRule.validateTransaction(notWrittern);
         Set<String> payloads = new HashSet<>();
-        boolean hasBatchTransfer = newTranList.stream()
-                .anyMatch(tx -> tx.type == Transaction.Type.BATCH_TRANSFER.ordinal());
+        boolean usesExecutedFee = newTranList.stream()
+                .anyMatch(tx -> tx.type == Transaction.Type.BATCH_TRANSFER.ordinal()
+                        || tx.isStableCoinTransaction());
         for (Transaction tx : newTranList) {
             boolean isExit = tx.type == Transaction.Type.EXIT_VOTE.ordinal() || tx.type == Transaction.Type.EXIT_MORTGAGE.ordinal();
             if(isExit && tx.payload !=null && payloads.contains(Hex.encodeHexString(tx.payload))){
@@ -144,7 +145,7 @@ public class Miner implements ApplicationListener {
             if(isExit && tx.payload !=null){
                 payloads.add(Hex.encodeHexString(tx.payload));
             }
-            if (!hasBatchTransfer) {
+            if (!usesExecutedFee) {
                 block.body.get(0).amount += tx.getFee();
             }
             block.body.add(tx);
@@ -153,13 +154,19 @@ public class Miner implements ApplicationListener {
                 HashUtil.keccak256(block.body.get(0).getRawForHash())
         );
 
-        Map<String, Object> merklemap = merkleRule.validateMerkle(block.body, block.nHeight);
+        Map<String, Object> merklemap = merkleRule.validateMerkle(
+                block.body, block.nHeight, parent.getHash());
+        if (usesExecutedFee) {
+            block.body.get(0).amount = Math.addExact(block.body.get(0).amount,
+                    ((Number) merklemap.get("executedFee")).longValue());
+            block.body.get(0).setHashCache(
+                    HashUtil.keccak256(block.body.get(0).getRawForHash()));
+            // 手续费会改变 coinbase 的账户状态与交易哈希，必须用最终金额重新重放。
+            merklemap = merkleRule.validateMerkle(block.body, block.nHeight, parent.getHash());
+        }
         List<Account> accountList = (List<Account>) merklemap.get("account");
         List<Incubator> incubatorList = (List<Incubator>) merklemap.get("incubator");
         List<PaymentStateEntry> paymentStates = (List<PaymentStateEntry>) merklemap.getOrDefault("payment", List.of());
-        if (hasBatchTransfer) {
-            block.body.get(0).amount += ((Number) merklemap.get("executedFee")).longValue();
-        }
         // hash merkle root
         block.hashMerkleRoot = Block.calculateMerkleRoot(block.body);
         block.hashMerkleState = merkleRule.calculateStateRoot(accountList, paymentStates, block.nHeight);

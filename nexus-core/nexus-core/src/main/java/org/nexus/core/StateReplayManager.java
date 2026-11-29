@@ -75,7 +75,8 @@ public class StateReplayManager {
      */
     @Transactional(rollbackFor = Exception.class)
     public ReplayResult replayBlock(Block block) throws InvalidProtocolBufferException, DecoderException {
-        Map<String, Object> merklemap = merkleRule.validateMerkle(block.body, block.nHeight);
+        Map<String, Object> merklemap = merkleRule.validateMerkle(
+                block.body, block.nHeight, block.hashPrevBlock);
         @SuppressWarnings("unchecked")
         List<Account> accountList = (List<Account>) merklemap.get("account");
         @SuppressWarnings("unchecked")

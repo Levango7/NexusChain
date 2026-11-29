@@ -275,6 +275,7 @@ public class Transaction {
 
     public void setHashCache(byte[] hashCache) {
         this.hashCache = hashCache;
+        this.hashHexString = null;
     }
 
     public byte[] getHashCache() {

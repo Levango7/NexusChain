@@ -110,7 +110,7 @@ class FinalityChainOrchestrationTest {
                 .thenReturn(Collections.emptyList());
         ReflectionTestUtils.setField(engine, "packageMiner", packageMiner);
         MerkleRule merkleRule = mock(MerkleRule.class);
-        when(merkleRule.validateMerkle(any(), anyLong()))
+        when(merkleRule.validateMerkle(any(), anyLong(), any()))
                 .thenReturn(java.util.Map.of("account", Collections.emptyList(),
                         "incubator", Collections.emptyList()));
         ReflectionTestUtils.setField(engine, "merkleRule", merkleRule);

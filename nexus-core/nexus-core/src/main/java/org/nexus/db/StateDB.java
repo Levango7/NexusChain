@@ -458,11 +458,14 @@ public class StateDB implements ApplicationListener<AccountUpdatedEvent> {
 
     private Transaction getTransactionUnsafe(byte[] blockHash, byte[] txHash) {
         if (Arrays.equals(latestConfirmed.getHash(), blockHash)) {
-            return bc.getTransaction(txHash);
+            return bc.getTransactionOnChain(blockHash, txHash);
         }
         Block b = blocksCache.getBlock(blockHash);
-        if (b == null || b.body == null) {
-            return null;
+        if (b == null) {
+            return bc.getTransactionOnChain(blockHash, txHash);
+        }
+        if (b.body == null) {
+            return getTransactionUnsafe(b.hashPrevBlock, txHash);
         }
         for (Transaction t : b.body) {
             if (Arrays.equals(t.getHash(), txHash)) {
@@ -471,6 +474,41 @@ public class StateDB implements ApplicationListener<AccountUpdatedEvent> {
             }
         }
         return getTransactionUnsafe(b.hashPrevBlock, txHash);
+    }
+
+    /** Latest linked stablecoin transition on the exact parent fork, including cached blocks. */
+    public Transaction getLatestStableCoinTransaction(
+            byte[] blockHash, byte[] publicKey, byte[] positionKey) {
+        readWriteLock.readLock().lock();
+        try {
+            return getLatestStableCoinTransactionUnsafe(blockHash, publicKey, positionKey);
+        } finally {
+            readWriteLock.readLock().unlock();
+        }
+    }
+
+    private Transaction getLatestStableCoinTransactionUnsafe(
+            byte[] blockHash, byte[] publicKey, byte[] positionKey) {
+        if (Arrays.equals(latestConfirmed.getHash(), blockHash)) {
+            return bc.getLatestStableCoinTransaction(blockHash, publicKey, positionKey);
+        }
+        Block block = blocksCache.getBlock(blockHash);
+        if (block == null) {
+            return bc.getLatestStableCoinTransaction(blockHash, publicKey, positionKey);
+        }
+        if (block.body != null) {
+            for (int i = block.body.size() - 1; i >= 0; i--) {
+                Transaction transaction = block.body.get(i);
+                if ((transaction.type == Transaction.Type.MINT_STABLECOIN.ordinal()
+                        || transaction.type == Transaction.Type.REDEEM_STABLECOIN.ordinal())
+                        && Arrays.equals(transaction.from, publicKey)
+                        && Arrays.equals(transaction.to, positionKey)) {
+                    transaction.height = block.nHeight;
+                    return transaction;
+                }
+            }
+        }
+        return getLatestStableCoinTransactionUnsafe(block.hashPrevBlock, publicKey, positionKey);
     }
 
     public boolean hasPayload(byte[] hash, int type, byte[] payload) {

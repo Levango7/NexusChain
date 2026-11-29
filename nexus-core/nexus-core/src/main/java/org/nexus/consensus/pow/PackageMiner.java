@@ -13,6 +13,7 @@ import org.nexus.core.account.Transaction;
 import org.nexus.core.incubator.Incubator;
 import org.nexus.core.payment.ChannelExecutionKernel;
 import org.nexus.core.payment.PaymentExecutionKernel;
+import org.nexus.core.payment.StableCoinExecutionKernel;
 import org.nexus.core.validate.MerkleRule;
 import org.nexus.db.AccountState;
 import org.nexus.db.StateDB;
@@ -47,12 +48,17 @@ public class PackageMiner {
     @Autowired
     ChannelExecutionKernel channelExecutionKernel;
 
+    @Autowired
+    StableCoinExecutionKernel stableCoinExecutionKernel;
+
 
     public List<Transaction> TransferCheck(byte[] parenthash, long height, Block block) throws DecoderException {
         List<Transaction> notWrittern = new ArrayList<>();
         IdentityHashMap<String, Long> removemap = new IdentityHashMap<>();
         Map<String, TreeMap<Long, TransPool>> maps = peningTransPool.getAllMap();
         Map<String, Transaction> blockTransactions = new HashMap<>();
+        Map<String, Transaction> acceptedBlockTransactions = new HashMap<>();
+        Map<String, Transaction> stablePositionTips = new HashMap<>();
         for (TreeMap<Long, TransPool> nonceMap : maps.values()) {
             for (TransPool pooled : nonceMap.values()) {
                 blockTransactions.put(pooled.getTransaction().getHashHexString(), pooled.getTransaction());
@@ -78,8 +84,8 @@ public class PackageMiner {
                     exit = true;
                     break;
                 }
-                // 防止写入重复事务
-                if (stateDB.hasTransaction(parenthash, transaction.getHash())) {
+                // 只按当前父链去重；旧分叉存在同一交易不妨碍重组后重新打包。
+                if (stateDB.getTransaction(parenthash, transaction.getHash()) != null) {
                     continue;
                 }
                 // 没有获取到 AccountState
@@ -234,6 +240,53 @@ public class PackageMiner {
                             state = true;
                         }
                         break;
+                    case 20://MINT_STABLECOIN
+                    case 21://REDEEM_STABLECOIN
+                        transaction.height = height;
+                        if (stableCoinExecutionKernel == null || stateCommitment == null
+                                || !stateCommitment.isStableCoinActive(height)) {
+                            removemap.put(new String(entry.getKey()), transaction.nonce);
+                            state = true;
+                            break;
+                        }
+                        try {
+                            PaymentExecutionResult stableExecution;
+                            if (transaction.type == Transaction.Type.MINT_STABLECOIN.ordinal()) {
+                                stableExecution = stableCoinExecutionKernel.executeMint(
+                                        transaction, fromaccount, hash -> {
+                                            String lookupKey = Hex.encodeHexString(hash);
+                                            Transaction current = acceptedBlockTransactions.get(lookupKey);
+                                            if (current != null) {
+                                                return current;
+                                            }
+                                            return stateDB.getTransaction(parenthash, hash);
+                                        }, stableCoinTipLookup(stablePositionTips, parenthash), height);
+                            } else {
+                                stableExecution = stableCoinExecutionKernel.executeRedeem(
+                                        transaction, fromaccount, hash -> {
+                                            String lookupKey = Hex.encodeHexString(hash);
+                                            Transaction current = acceptedBlockTransactions.get(lookupKey);
+                                            if (current != null) {
+                                                return current;
+                                            }
+                                            return stateDB.getTransaction(parenthash, hash);
+                                        }, stableCoinTipLookup(stablePositionTips, parenthash), height);
+                            }
+                            for (Account changed : stableExecution.getAccounts()) {
+                                String changedKey = Hex.encodeHexString(changed.getPubkeyHash());
+                                AccountState changedState = accountStateMap.get(changedKey);
+                                if (changedState == null) {
+                                    changedState = new AccountState(changed, new HashMap<>(), new HashMap<>());
+                                } else {
+                                    changedState.setAccount(changed);
+                                }
+                                accountStateMap.put(changedKey, changedState);
+                            }
+                        } catch (RuntimeException e) {
+                            removemap.put(new String(entry.getKey()), transaction.nonce);
+                            state = true;
+                        }
+                        break;
                     case 3://存证事务,只需要扣除手续费
                     case 9://孵化事务
                     case 10://提取利息
@@ -288,6 +341,8 @@ public class PackageMiner {
                 transaction.height = height;
                 size += transaction.size();
                 notWrittern.add(transaction);
+                acceptedBlockTransactions.put(transaction.getHashHexString(), transaction);
+                MerkleRule.recordStableCoinTip(stablePositionTips, transaction);
             }
             if (exit) {//退出
                 break;
@@ -296,6 +351,16 @@ public class PackageMiner {
         //删除事务内存池事务
         peningTransPool.remove(removemap);
         return notWrittern;
+    }
+
+    private StableCoinExecutionKernel.PositionTipLookup stableCoinTipLookup(
+            Map<String, Transaction> stablePositionTips, byte[] parentHash) {
+        return (publicKey, positionKey) -> {
+            Transaction current = stablePositionTips.get(
+                    StableCoinExecutionKernel.positionTipKey(publicKey, positionKey));
+            return current != null ? current
+                    : stateDB.getLatestStableCoinTransaction(parentHash, publicKey, positionKey);
+        };
     }
 
     public Map<String, Account> updateTransfer(Account fromaccount, Account toaccount, Transaction transaction) {

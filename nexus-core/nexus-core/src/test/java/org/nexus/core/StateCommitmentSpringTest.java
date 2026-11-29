@@ -16,6 +16,8 @@ class StateCommitmentSpringTest {
             StateCommitment commitment = context.getBean(StateCommitment.class);
             assertFalse(commitment.isV2Active(0));
             assertFalse(commitment.isV2Active(Long.MAX_VALUE));
+            assertFalse(commitment.isStableCoinActive(0));
+            assertFalse(commitment.isStableCoinActive(Long.MAX_VALUE));
         });
     }
 
@@ -26,6 +28,16 @@ class StateCommitmentSpringTest {
                     StateCommitment commitment = context.getBean(StateCommitment.class);
                     assertFalse(commitment.isV2Active(99));
                     assertTrue(commitment.isV2Active(100));
+                });
+    }
+
+    @Test
+    void stableCoinActivationHeightIsReadFromRealSpringProperty() {
+        runner.withPropertyValues("nexus.payment.stablecoin.activation-height=100")
+                .run(context -> {
+                    StateCommitment commitment = context.getBean(StateCommitment.class);
+                    assertFalse(commitment.isStableCoinActive(99));
+                    assertTrue(commitment.isStableCoinActive(100));
                 });
     }
 }
