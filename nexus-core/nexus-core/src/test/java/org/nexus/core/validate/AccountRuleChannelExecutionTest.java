@@ -24,6 +24,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -82,6 +83,46 @@ class AccountRuleChannelExecutionTest {
         assertTrue(result.isSuccess(), result.getMessage());
         assertEquals(180_000, states.get(ChannelTestSupport.hex(participant1)).getAccount().getBalance());
         assertEquals(50_000, states.get(ChannelTestSupport.hex(participant2)).getAccount().getBalance());
+    }
+
+    @Test
+    void sameBlockBranchCannotConsumeOpenAfterUpdateAdvancedTip() throws Exception {
+        Transaction open = ChannelTestSupport.openTx(participant1, participant2);
+        Transaction update = ChannelTestSupport.updateTx(Transaction.Type.CHANNEL_UPDATE, open,
+                channel(open), 90_000, 10_000, 1, participant2, 2, participant1, participant2);
+        Transaction stale = ChannelTestSupport.updateTx(Transaction.Type.CHANNEL_UPDATE, open,
+                channel(open), 80_000, 20_000, 2, participant2, 3, participant1, participant2);
+        Map<String, AccountState> states = states();
+        StateDB stateDB = mock(StateDB.class);
+        when(stateDB.getAccounts(any(), any())).thenReturn(states);
+        when(stateDB.getAccount(any(), any())).thenReturn(null);
+        TransactionCheck check = mock(TransactionCheck.class);
+        when(check.TransactionFormatCheck(any(byte[].class), anyLong()))
+                .thenAnswer(ignored -> APIResult.newSuccess(null));
+        when(check.TransactionVerify(any(), any(), any()))
+                .thenAnswer(ignored -> APIResult.newSuccess(null));
+        WhitelistTransaction whitelist = mock(WhitelistTransaction.class);
+        when(whitelist.IsUnchecked(anyString())).thenReturn(false);
+        AccountRule rule = new AccountRule("exchange");
+        ReflectionTestUtils.setField(rule, "stateDB", stateDB);
+        ReflectionTestUtils.setField(rule, "nexusBlockChain", mock(NexusChainBlockChain.class));
+        ReflectionTestUtils.setField(rule, "transactionCheck", check);
+        ReflectionTestUtils.setField(rule, "whitelistTransaction", whitelist);
+        ReflectionTestUtils.setField(rule, "peningTransPool", mock(PeningTransPool.class));
+        ReflectionTestUtils.setField(rule, "channelExecutionKernel", new ChannelExecutionKernel());
+        ReflectionTestUtils.setField(rule, "stateCommitment",
+                new StateCommitment(StateCommitment.DISABLED_ACTIVATION_HEIGHT,
+                        StateCommitment.DISABLED_ACTIVATION_HEIGHT, 100));
+
+        Block block = new Block();
+        block.nHeight = 100;
+        block.hashPrevBlock = new byte[Block.HASH_SIZE];
+        block.body = new ArrayList<>(List.of(open, update, stale));
+        Result result = rule.validateBlock(block);
+
+        assertFalse(result.isSuccess());
+        assertEquals(100_000, states.get(ChannelTestSupport.hex(participant1)).getAccount().getBalance());
+        assertEquals(80_000, states.get(ChannelTestSupport.hex(participant2)).getAccount().getBalance());
     }
 
     private Map<String, AccountState> states() {

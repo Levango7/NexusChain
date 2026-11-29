@@ -91,6 +91,9 @@ public interface NexusChainBlockChain {
     /** Latest linked MINT/REDEEM in the exact blockHash ancestor chain, or null. */
     Transaction getLatestStableCoinTransaction(byte[] blockHash, byte[] publicKey, byte[] positionKey);
 
+    /** Latest linked CHANNEL_UPDATE/CLOSE for one channel key in the exact ancestor chain. */
+    Transaction getLatestChannelTransaction(byte[] blockHash, byte[] channelKey);
+
     void writeBlocksAsync(List<Block> blocks);
 
     Transaction getTransactionByTo(byte[] pubKeyHash);

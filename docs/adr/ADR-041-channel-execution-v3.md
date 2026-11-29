@@ -1,6 +1,6 @@
 # ADR-041：支付通道协作执行的链上前态证明（CHANNEL v3）
 
-- **状态**：Accepted，实施中
+- **状态**：Accepted，精确父链与链尖防线本地实现完成，待独立复审与合入
 - **日期**：2026-11-28
 - **Owner**：ZCode
 - **范围**：仅 `CHANNEL_OPEN / CHANNEL_UPDATE / CHANNEL_CLOSE` 的协作生命周期；不含单方争议、罚金、稳定币、桥、DID 或订阅
@@ -9,13 +9,16 @@
 
 `nexus.payment.channel.activation-height` 默认 `Long.MAX_VALUE`，与 BATCH 的 `nexus.payment.extension.activation-height` 独立。代码合入不激活；BATCH 开关不得放行通道，通道开关也不得放行 BATCH 或其他扩展。
 
+本补丁把 update/close 的 `to` 绑定到 `channelKey`，并把 previous/tip 限定在精确祖先链上，属于共识规则变更。它只能部署到**从未执行过通道交易**的网络（`activation-height` 为 `Long.MAX_VALUE` 或从未到达）。若某网络在旧格式（update/close 的 `to` 全零）下已产生已执行交易，新 tip 查询看不到这些旧交易，旧双签 payload 可能被重新包装成 close 造成二次结算；这种网络必须先生成并迁移链尖索引，或保持通道永久禁用，**换一个新的激活高度不足以修复**。部署前必须核对每个网络的通道激活配置与该链实际通道交易数。
+
 ## 2. 状态与链接
 
 1. `CHANNEL_OPEN` 的交易哈希是 `channelId`。open 锁定 `tx.amount`，发送方支付该金额与实际手续费；参与方一获得全部通道余额，参与方二为零。
-2. update/close 的 payload 必须包含 `channelId`、`previousTxHash` 和前态的规范编码 `previousState`，以及双方公钥、双方签名、递增 nonce 和新余额。
-3. 节点从上一笔链上交易导出后态，并与 payload 的 `previousState` 逐字节比对。该设计每笔验证为 O(1)，不递归遍历历史，也不读取内存/JDBC 当前通道状态作为共识依据。
-4. 双方签名使用独立域分隔消息，覆盖 channelId、previousTxHash、nonce 与双方余额；公钥哈希必须匹配通道参与方。任何签名、前态、nonce 或链接错误都拒绝整个执行。
-5. 同一通道的状态条目在区块内按顺序最后生效，再参与 V3 根；不同 `(kind,id)` 不得重复，BATCH 的交易哈希不得借此合并。
+2. update/close 的 payload 必须包含 `channelId`、`previousTxHash` 和前态的规范编码 `previousState`，以及双方公钥、双方签名、递增 nonce 和新余额。update/close 的 `tx.to` 必须是 `channelId` 前 20 字节的索引键；open 的 `tx.to` 仍是对手方 pubkey hash。
+3. 节点从上一笔链上交易导出后态，并与 payload 的 `previousState` 逐字节比对；状态比较本身为 O(1)。previous 交易与链尖查询目前按 `hash_prev_block` 逐块回溯，最坏为 O(祖先深度)，不读取内存/JDBC 当前通道状态作为共识依据。激活前必须用持久化链尖索引替代该扫描，或完成容量基准。
+4. previous transaction 与当前通道链尖都必须来自精确 `parentHash` 的祖先链。链尖为 owner-independent 的 `channelKey` 最新 UPDATE/CLOSE；无链尖时只允许消费该分叉上的 CHANNEL_OPEN。旧前态、同块/跨块双消费和非本分叉交易一律拒绝。
+5. 双方签名使用独立域分隔消息，覆盖 channelId、previousTxHash、nonce 与双方余额；公钥哈希必须匹配通道参与方。任何签名、前态、nonce、链接、负 fee 或高度冲突都拒绝整个执行。UPDATE 与 CLOSE 目前共用同一签名域：双方已签的最新状态可被任一参与方包成 CLOSE 提前结算，结算余额仍以双签为准，不构成资金损失；若未来为 CLOSE 增加争议期/锁定期，必须先给签名域加交易类型标签。
+6. 同一通道的状态条目在区块内按顺序最后生效，再参与 V3 根；不同 `(kind,id)` 不得重复，BATCH 的交易哈希不得借此合并。
 
 ## 3. 余额与费用守恒
 
@@ -33,3 +36,12 @@
 ## 5. 非目标
 
 单方争议、挑战、罚金、强制过期及其服务接口需要独立 ADR 和状态机，不因协作 close 完成而宣称已完成。服务/SDK/Explorer 的通道展示在核心执行验收后另行接线。
+
+## 6. 本地验证证据
+
+- nexus-core：2100 tests，0 failures，0 errors，44 skipped；SpotBugs/FindSecBugs `BugInstance=0`。
+- 真实 H2 覆盖兄弟分叉链尖、父链外交易、未知区块/缺失祖先 fail-closed；StateDB 覆盖兄弟缓存分叉与 confirmed 边界；内核/账户/打包/重放覆盖旧前态、同块分支、跨块 stale、双 close、错误 channel key、负 fee、高度冲突、lookup 返回错哈希。
+- **激活前置阻断（本 PR 未解决）**：`StateDB.getAccountUnsafe` 对缓存父块的账户物化只支持 0x00–0x0f；含 CHANNEL/BATCH/稳定币交易的未确认父块会让子块验证或出块失败（null/NPE）。必须先让缓存物化复用扩展执行（或至少 fail-closed 为可重试错误），并补“含 OPEN/UPDATE 父块 + 子块”的 `getAccounts` 集成测试。
+- **激活前置阻断（本 PR 未解决）**：previous/tip 查询为 O(祖先深度) 持久化扫描。必须补 (block, channelKey) 持久化链尖索引或完成容量基准，否则主网高度下不可用。
+- 本 PR 只保证“未激活网络可安全合入”；不宣称通道已可激活。
+- 本 ADR 不提供生产激活、真实 L1、HA、真实资金、生产容量、长期 SLA 或法务结论。

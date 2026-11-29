@@ -56,14 +56,9 @@ public class PackageMiner {
         List<Transaction> notWrittern = new ArrayList<>();
         IdentityHashMap<String, Long> removemap = new IdentityHashMap<>();
         Map<String, TreeMap<Long, TransPool>> maps = peningTransPool.getAllMap();
-        Map<String, Transaction> blockTransactions = new HashMap<>();
         Map<String, Transaction> acceptedBlockTransactions = new HashMap<>();
         Map<String, Transaction> stablePositionTips = new HashMap<>();
-        for (TreeMap<Long, TransPool> nonceMap : maps.values()) {
-            for (TransPool pooled : nonceMap.values()) {
-                blockTransactions.put(pooled.getTransaction().getHashHexString(), pooled.getTransaction());
-            }
-        }
+        Map<String, Transaction> channelTips = new HashMap<>();
         List<byte[]> pubhashlist = peningTransPool.getAllPubhash();
         Map<String, AccountState> accountStateMap = stateDB.getAccounts(parenthash, pubhashlist);
         if (accountStateMap.size() == 0) {
@@ -173,10 +168,9 @@ public class PackageMiner {
                                         transaction, fromaccount, height);
                             } else if (transaction.type == Transaction.Type.CHANNEL_UPDATE.ordinal()) {
                                 channelExecution = channelExecutionKernel.executeChannelUpdate(
-                                        transaction, fromaccount, hash -> {
-                                            Transaction current = blockTransactions.get(Hex.encodeHexString(hash));
-                                            return current != null ? current : bc.getTransaction(hash);
-                                        }, height);
+                                        transaction, fromaccount,
+                                        transactionOnParentChain(acceptedBlockTransactions, parenthash),
+                                        channelTipLookup(channelTips, parenthash), height);
                             } else {
                                 channelExecution = channelExecutionKernel.executeChannelClose(
                                         transaction, fromaccount, hash -> {
@@ -187,10 +181,8 @@ public class PackageMiner {
                                             }
                                             AccountState persisted = stateDB.getAccount(parenthash, hash);
                                             return persisted == null ? null : persisted.getAccount();
-                                        }, hash -> {
-                                            Transaction current = blockTransactions.get(Hex.encodeHexString(hash));
-                                            return current != null ? current : bc.getTransaction(hash);
-                                        }, height);
+                                        }, transactionOnParentChain(acceptedBlockTransactions, parenthash),
+                                        channelTipLookup(channelTips, parenthash), height);
                             }
                             for (Account changed : channelExecution.getAccounts()) {
                                 String changedKey = Hex.encodeHexString(changed.getPubkeyHash());
@@ -343,6 +335,7 @@ public class PackageMiner {
                 notWrittern.add(transaction);
                 acceptedBlockTransactions.put(transaction.getHashHexString(), transaction);
                 MerkleRule.recordStableCoinTip(stablePositionTips, transaction);
+                MerkleRule.recordChannelTip(channelTips, transaction);
             }
             if (exit) {//退出
                 break;
@@ -351,6 +344,23 @@ public class PackageMiner {
         //删除事务内存池事务
         peningTransPool.remove(removemap);
         return notWrittern;
+    }
+
+    private ChannelExecutionKernel.TransactionLookup transactionOnParentChain(
+            Map<String, Transaction> acceptedTransactions, byte[] parentHash) {
+        return hash -> {
+            Transaction current = acceptedTransactions.get(Hex.encodeHexString(hash));
+            return current != null ? current : stateDB.getTransaction(parentHash, hash);
+        };
+    }
+
+    private ChannelExecutionKernel.ChannelTipLookup channelTipLookup(
+            Map<String, Transaction> channelTips, byte[] parentHash) {
+        return channelKey -> {
+            Transaction current = channelTips.get(Hex.encodeHexString(channelKey));
+            return current != null ? current
+                    : stateDB.getLatestChannelTransaction(parentHash, channelKey);
+        };
     }
 
     private StableCoinExecutionKernel.PositionTipLookup stableCoinTipLookup(

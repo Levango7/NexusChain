@@ -12,6 +12,7 @@ import org.nexus.core.account.Account;
 import org.nexus.core.account.AccountDB;
 import org.nexus.core.account.Transaction;
 import org.nexus.core.incubator.IncubatorDB;
+import org.nexus.db.StateDB;
 import org.nexus.core.payment.ChannelState;
 import org.nexus.core.payment.ChannelTestSupport;
 import org.nexus.crypto.ed25519.Ed25519;
@@ -45,7 +46,7 @@ class MerkleRuleChannelExecutionTest {
                 channel(update), 80_000, 20_000, 2, participant2, 3, participant1, participant2);
         MerkleRule rule = rule(100, open, update);
 
-        Map<String, Object> replay = rule.validateMerkle(List.of(open, update, close), 120);
+        Map<String, Object> replay = rule.validateMerkle(List.of(open, update, close), 100);
         @SuppressWarnings("unchecked")
         List<Account> accounts = (List<Account>) replay.get("account");
         @SuppressWarnings("unchecked")
@@ -60,10 +61,23 @@ class MerkleRuleChannelExecutionTest {
         assertEquals(open.getHashHexString(), payments.get(0).getId());
 
         Block block = new Block();
-        block.nHeight = 120;
-        block.hashMerkleState = rule.calculateStateRoot(accounts, payments, 120);
+        block.nHeight = 100;
+        block.hashMerkleState = rule.calculateStateRoot(accounts, payments, 100);
         block.hashMerkleIncubate = Block.calculateMerkleIncubate(List.of());
         assertTrue(rule.verifyStateRoots(block, accounts, List.of(), payments).isSuccess());
+    }
+
+    @Test
+    void crossBlockStaleUpdateIsRejectedAfterFirstUpdateWins() throws Exception {
+        Transaction open = ChannelTestSupport.openTx(participant1, participant2);
+        Transaction update = ChannelTestSupport.updateTx(Transaction.Type.CHANNEL_UPDATE, open,
+                channel(open), 90_000, 10_000, 1, participant2, 2, participant1, participant2);
+        Transaction stale = ChannelTestSupport.updateTx(Transaction.Type.CHANNEL_UPDATE, open,
+                channel(open), 80_000, 20_000, 2, participant2, 3, participant1, participant2);
+        MerkleRule rule = rule(100, open, update);
+
+        assertThrows(IllegalArgumentException.class,
+                () -> rule.validateMerkle(List.of(stale), 110, new byte[32]));
     }
 
     @Test
@@ -126,6 +140,22 @@ class MerkleRuleChannelExecutionTest {
         ReflectionTestUtils.setField(rule, "accountDB", accountDB);
         ReflectionTestUtils.setField(rule, "incubatorDB", mock(IncubatorDB.class));
         ReflectionTestUtils.setField(rule, "nexusBlockChain", chain);
+        StateDB stateDB = mock(StateDB.class);
+        when(stateDB.getTransaction(any(), any())).thenAnswer(invocation ->
+                transactions.get(Hex.encodeHexString((byte[]) invocation.getArgument(1))));
+        when(stateDB.getLatestChannelTransaction(any(), any())).thenAnswer(invocation -> {
+            byte[] key = invocation.getArgument(1);
+            Transaction latest = null;
+            for (Transaction transaction : history) {
+                if ((transaction.type == Transaction.Type.CHANNEL_UPDATE.ordinal()
+                        || transaction.type == Transaction.Type.CHANNEL_CLOSE.ordinal())
+                        && Arrays.equals(transaction.to, key)) {
+                    latest = transaction;
+                }
+            }
+            return latest;
+        });
+        ReflectionTestUtils.setField(rule, "stateDB", stateDB);
         return rule;
     }
 
