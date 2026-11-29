@@ -20,7 +20,12 @@ import org.nexus.core.BlocksCache;
 import org.nexus.core.NexusChainBlockChain;
 import org.nexus.core.account.Account;
 import org.nexus.core.account.AccountDB;
+import org.nexus.core.account.AccountStoreUnavailableException;
 import org.nexus.core.account.Transaction;
+import org.nexus.core.payment.BatchTransferPayload;
+import org.nexus.core.payment.ChannelConsensusUpdate;
+import org.nexus.core.payment.StableCoinConsensusOperation;
+import org.nexus.keystore.wallet.KeystoreAction;
 import org.nexus.core.event.AccountUpdateFailedEvent;
 import org.nexus.core.event.AccountUpdatedEvent;
 import org.nexus.core.event.NewBestBlockEvent;
@@ -814,6 +819,10 @@ public class StateDB implements ApplicationListener<AccountUpdatedEvent> {
             tx.height = block.nHeight;
         }
         AccountState res = applyTransactions(block.body, account.copy());
+        if (res == null) {
+            throw new AccountStoreUnavailableException(
+                    "cached block account replay failed at height " + block.nHeight);
+        }
         if (!cache.containsKey(blockKey)) {
             cache.put(blockKey, new ConcurrentHashMap<>());
         }
@@ -1046,6 +1055,137 @@ public class StateDB implements ApplicationListener<AccountUpdatedEvent> {
         return accountState;
     }
 
+    private static byte[] senderHash(Transaction tx) {
+        return RipemdUtility.ripemd160(SHA3Utility.keccak256(tx.from));
+    }
+
+    private static boolean isSender(Transaction tx, Account account) {
+        return account.getPubkeyHash() != null
+                && Arrays.equals(senderHash(tx), account.getPubkeyHash());
+    }
+
+    private static void applySenderDebit(Transaction tx, Account account, long debit) {
+        if (account.getBalance() < debit) {
+            throw new IllegalArgumentException("cached replay has insufficient sender balance");
+        }
+        account.setBalance(Math.subtractExact(account.getBalance(), debit));
+        account.setNonce(tx.nonce);
+        account.setBlockHeight(tx.height);
+    }
+
+    /** Cached-parent materialization for CHANNEL_OPEN: sender pays amount + fee. */
+    private AccountState applyChannelOpen(Transaction tx, AccountState accountState) {
+        Account account = accountState.getAccount();
+        if (!isSender(tx, account)) {
+            return accountState;
+        }
+        applySenderDebit(tx, account, Math.addExact(tx.amount, tx.getFeeExact()));
+        accountState.setAccount(account);
+        return accountState;
+    }
+
+    /** Cached-parent materialization for CHANNEL_UPDATE: only the fee payer changes. */
+    private AccountState applyChannelUpdate(Transaction tx, AccountState accountState) {
+        Account account = accountState.getAccount();
+        if (!isSender(tx, account)) {
+            return accountState;
+        }
+        applySenderDebit(tx, account, tx.getFeeExact());
+        accountState.setAccount(account);
+        return accountState;
+    }
+
+    /** Cached-parent materialization for CHANNEL_CLOSE: fee plus signed final balances. */
+    private AccountState applyChannelClose(Transaction tx, AccountState accountState) {
+        Account account = accountState.getAccount();
+        if (account.getPubkeyHash() == null) {
+            return accountState;
+        }
+        ChannelConsensusUpdate update = ChannelConsensusUpdate.fromJson(tx.payload);
+        boolean sender = isSender(tx, account);
+        boolean participant1 = Arrays.equals(account.getPubkeyHash(),
+                RipemdUtility.ripemd160(SHA3Utility.keccak256(update.publicKey1Bytes())));
+        boolean participant2 = Arrays.equals(account.getPubkeyHash(),
+                RipemdUtility.ripemd160(SHA3Utility.keccak256(update.publicKey2Bytes())));
+        if (!sender && !participant1 && !participant2) {
+            return accountState;
+        }
+        long delta = sender ? Math.negateExact(tx.getFeeExact()) : 0L;
+        if (participant1) {
+            delta = Math.addExact(delta, update.getBalance1());
+        }
+        if (participant2) {
+            delta = Math.addExact(delta, update.getBalance2());
+        }
+        account.setBalance(Math.addExact(account.getBalance(), delta));
+        account.setBlockHeight(tx.height);
+        if (sender) {
+            account.setNonce(tx.nonce);
+        }
+        accountState.setAccount(account);
+        return accountState;
+    }
+
+    /** Cached-parent materialization for BATCH_TRANSFER: sender debit plus recipient credits. */
+    private AccountState applyBatchTransfer(Transaction tx, AccountState accountState) {
+        Account account = accountState.getAccount();
+        if (account.getPubkeyHash() == null) {
+            return accountState;
+        }
+        List<BatchTransferPayload.TransferItem> items = BatchTransferPayload.parse(tx.payload);
+        long total = BatchTransferPayload.getTotalAmount(items);
+        boolean sender = isSender(tx, account);
+        long delta = sender ? Math.negateExact(Math.addExact(total, tx.getFeeExact())) : 0L;
+        boolean recipient = false;
+        for (BatchTransferPayload.TransferItem item : items) {
+            byte[] recipientHash = KeystoreAction.addressToPubkeyHash(item.getAddress());
+            if (Arrays.equals(recipientHash, account.getPubkeyHash())) {
+                delta = Math.addExact(delta, item.getAmount());
+                recipient = true;
+            }
+        }
+        if (!sender && !recipient) {
+            return accountState;
+        }
+        account.setBalance(Math.addExact(account.getBalance(), delta));
+        account.setBlockHeight(tx.height);
+        if (sender) {
+            account.setNonce(tx.nonce);
+        }
+        accountState.setAccount(account);
+        return accountState;
+    }
+
+    /** Cached-parent materialization for MINT_STABLECOIN: collateral and fee leave the sender. */
+    private AccountState applyStableCoinMint(Transaction tx, AccountState accountState) {
+        Account account = accountState.getAccount();
+        if (!isSender(tx, account)) {
+            return accountState;
+        }
+        StableCoinConsensusOperation operation = StableCoinConsensusOperation.fromJson(tx.payload);
+        applySenderDebit(tx, account,
+                Math.addExact(operation.getCollateral(), tx.getFeeExact()));
+        accountState.setAccount(account);
+        return accountState;
+    }
+
+    /** Cached-parent materialization for REDEEM_STABLECOIN: signed previous state yields the return. */
+    private AccountState applyStableCoinRedeem(Transaction tx, AccountState accountState) {
+        Account account = accountState.getAccount();
+        if (!isSender(tx, account)) {
+            return accountState;
+        }
+        StableCoinConsensusOperation operation = StableCoinConsensusOperation.fromJson(tx.payload);
+        long returned = operation.previousState()
+                .withRedeem(tx.amount, tx.height).returnedCollateral();
+        long delta = Math.subtractExact(returned, tx.getFeeExact());
+        account.setBalance(Math.addExact(account.getBalance(), delta));
+        account.setNonce(tx.nonce);
+        account.setBlockHeight(tx.height);
+        accountState.setAccount(account);
+        return accountState;
+    }
+
     // 调用前先执行深拷贝
     public AccountState applyTransaction(Transaction tx, AccountState accountState) throws Exception {
         int type = tx.type;
@@ -1072,6 +1212,18 @@ public class StateDB implements ApplicationListener<AccountUpdatedEvent> {
                 return applyMortgage(tx, accountState);
             case 0x0f:
                 return applyCancelMortgage(tx, accountState);
+            case 0x10:
+                return applyChannelOpen(tx, accountState);
+            case 0x11:
+                return applyChannelUpdate(tx, accountState);
+            case 0x12:
+                return applyChannelClose(tx, accountState);
+            case 0x13:
+                return applyBatchTransfer(tx, accountState);
+            case 0x14:
+                return applyStableCoinMint(tx, accountState);
+            case 0x15:
+                return applyStableCoinRedeem(tx, accountState);
             default:
                 throw new Exception("unsupported transaction type: " + Transaction.Type.values()[type].toString());
         }

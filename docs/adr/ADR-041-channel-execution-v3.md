@@ -39,9 +39,9 @@
 
 ## 6. 本地验证证据
 
-- nexus-core：2100 tests，0 failures，0 errors，44 skipped；SpotBugs/FindSecBugs `BugInstance=0`。
+- nexus-core：2105 tests，0 failures，0 errors，44 skipped；SpotBugs/FindSecBugs `BugInstance=0`。
 - 真实 H2 覆盖兄弟分叉链尖、父链外交易、未知区块/缺失祖先 fail-closed；StateDB 覆盖兄弟缓存分叉与 confirmed 边界；内核/账户/打包/重放覆盖旧前态、同块分支、跨块 stale、双 close、错误 channel key、负 fee、高度冲突、lookup 返回错哈希。
-- **激活前置阻断（本 PR 未解决）**：`StateDB.getAccountUnsafe` 对缓存父块的账户物化只支持 0x00–0x0f；含 CHANNEL/BATCH/稳定币交易的未确认父块会让子块验证或出块失败（null/NPE）。必须先让缓存物化复用扩展执行（或至少 fail-closed 为可重试错误），并补“含 OPEN/UPDATE 父块 + 子块”的 `getAccounts` 集成测试。
+- 缓存父块账户物化已覆盖 0x10–0x15（CHANNEL/BATCH/稳定币）：`StateDB.applyTransaction` 按共识内核语义重放 sender 扣款、close 双方入账、批量收款与稳定币赎回返还；未知类型 0x16+ 仍 fail-closed 为可重试的 `AccountStoreUnavailableException`。`StateDBExtensionMaterializationTest` 以真实内核结果对照 close 物化，并覆盖 batch、mint、partial redeem 与 unsupported type。
 - **激活前置阻断（本 PR 未解决）**：previous/tip 查询为 O(祖先深度) 持久化扫描。必须补 (block, channelKey) 持久化链尖索引或完成容量基准，否则主网高度下不可用。
-- 本 PR 只保证“未激活网络可安全合入”；不宣称通道已可激活。
+- 本 PR 只保证“未激活网络可安全合入”并移除缓存物化阻断；不宣称通道已可激活。
 - 本 ADR 不提供生产激活、真实 L1、HA、真实资金、生产容量、长期 SLA 或法务结论。
