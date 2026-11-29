@@ -61,6 +61,15 @@ class TransactionCheckChannelActivationTest {
         APIResult active = check.TransactionFormatCheck(update.toRPCBytes(), 100);
         assertEquals(2000, active.getCode(), active.getMessage());
 
+        Transaction wrongRecipient = ChannelTestSupport.updateTx(Transaction.Type.CHANNEL_UPDATE,
+                open, channel(open), 90_000, 10_000, 1, participant2, 2, participant1, participant2);
+        wrongRecipient.to = new byte[20];
+        wrongRecipient.signature = new Ed25519PrivateKey(participant2.getPrivateKey().getEncoded())
+                .sign(wrongRecipient.getRawForSign());
+        APIResult recipient = check.TransactionFormatCheck(wrongRecipient.toRPCBytes(), 100);
+        assertEquals(5000, recipient.getCode());
+        assertTrue(recipient.getMessage().contains("channel key"), recipient.getMessage());
+
         var invalid = org.nexus.core.payment.ChannelConsensusUpdate.fromJson(update.payload);
         invalid.setSignature1(org.apache.commons.codec.binary.Hex.encodeHexString(new byte[64]));
         update.payload = invalid.toJson().getBytes();

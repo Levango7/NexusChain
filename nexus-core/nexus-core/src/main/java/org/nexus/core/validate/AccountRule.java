@@ -109,12 +109,9 @@ public class AccountRule implements BlockRule {
         if (map == null) {
             return Result.Error("get accounts from database failed");
         }
-        Map<String, Transaction> blockTransactions = new HashMap<>();
         Map<String, Transaction> executedTransactions = new HashMap<>();
         Map<String, Transaction> stablePositionTips = new HashMap<>();
-        for (Transaction transaction : block.body) {
-            blockTransactions.put(transaction.getHashHexString(), transaction);
-        }
+        Map<String, Transaction> channelTips = new HashMap<>();
         Set<String> payloads = new HashSet<>();
 
         // 一个区块内同一个投票或者抵押只能被撤回一次
@@ -277,10 +274,10 @@ public class AccountRule implements BlockRule {
                             if (tx.type == Transaction.Type.CHANNEL_OPEN.ordinal()) {
                                 execution = channelExecutionKernel.executeChannelOpen(tx, account, block.nHeight);
                             } else if (tx.type == Transaction.Type.CHANNEL_UPDATE.ordinal()) {
-                                execution = channelExecutionKernel.executeChannelUpdate(tx, account, hash -> {
-                                    Transaction current = blockTransactions.get(Hex.encodeHexString(hash));
-                                    return current != null ? current : nexusBlockChain.getTransaction(hash);
-                                }, block.nHeight);
+                                execution = channelExecutionKernel.executeChannelUpdate(
+                                        tx, account,
+                                        transactionOnParentChain(executedTransactions, parenthash),
+                                        channelTipLookup(channelTips, parenthash), block.nHeight);
                             } else {
                                 execution = channelExecutionKernel.executeChannelClose(tx, account, hash -> {
                                     String key = Hex.encodeHexString(hash);
@@ -290,10 +287,8 @@ public class AccountRule implements BlockRule {
                                     }
                                     AccountState persisted = stateDB.getAccount(parenthash, hash);
                                     return persisted == null ? null : persisted.getAccount();
-                                }, hash -> {
-                                    Transaction current = blockTransactions.get(Hex.encodeHexString(hash));
-                                    return current != null ? current : nexusBlockChain.getTransaction(hash);
-                                }, block.nHeight);
+                                }, transactionOnParentChain(executedTransactions, parenthash),
+                                channelTipLookup(channelTips, parenthash), block.nHeight);
                             }
                         } catch (RuntimeException e) {
                             peningTransPool.removeOne(publichash, tx.nonce);
@@ -414,10 +409,28 @@ public class AccountRule implements BlockRule {
                 transactionList.add(tx);
                 executedTransactions.put(tx.getHashHexString(), tx);
                 MerkleRule.recordStableCoinTip(stablePositionTips, tx);
+                MerkleRule.recordChannelTip(channelTips, tx);
             }
             peningTransPool.updatePool(transactionList, 1, block.nHeight);
         }
         return Result.SUCCESS;
+    }
+
+    private ChannelExecutionKernel.TransactionLookup transactionOnParentChain(
+            Map<String, Transaction> executedTransactions, byte[] parentHash) {
+        return hash -> {
+            Transaction current = executedTransactions.get(Hex.encodeHexString(hash));
+            return current != null ? current : stateDB.getTransaction(parentHash, hash);
+        };
+    }
+
+    private ChannelExecutionKernel.ChannelTipLookup channelTipLookup(
+            Map<String, Transaction> channelTips, byte[] parentHash) {
+        return channelKey -> {
+            Transaction current = channelTips.get(Hex.encodeHexString(channelKey));
+            return current != null ? current
+                    : stateDB.getLatestChannelTransaction(parentHash, channelKey);
+        };
     }
 
     private StableCoinExecutionKernel.PositionTipLookup stableCoinTipLookup(

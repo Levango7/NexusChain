@@ -36,6 +36,7 @@ import org.nexus.core.incubator.IncubatorDB;
 import org.nexus.core.incubator.RateTable;
 import org.nexus.core.payment.BatchTransferPayload;
 import org.nexus.core.payment.ChannelConsensusUpdate;
+import org.nexus.core.payment.ChannelExecutionKernel;
 import org.nexus.core.payment.StableCoinConsensusOperation;
 import org.nexus.core.payment.StableCoinExecutionKernel;
 import org.nexus.core.payment.StablePositionState;
@@ -314,7 +315,14 @@ public class TransactionCheck {
                                 return apiResult;
                             }
                         } else {
-                            ChannelConsensusUpdate.fromJson(Payload).verifySignatures();
+                            ChannelConsensusUpdate update = ChannelConsensusUpdate.fromJson(Payload);
+                            update.verifySignatures();
+                            if (!Arrays.equals(topubkeyhash,
+                                    ChannelExecutionKernel.channelKey(update.getChannelId()))) {
+                                apiResult.setCode(5000);
+                                apiResult.setMessage("Channel update/close must address its channel key");
+                                return apiResult;
+                            }
                         }
                     } catch (RuntimeException e) {
                         apiResult.setCode(5000);

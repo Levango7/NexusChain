@@ -54,11 +54,11 @@ public final class ChannelTestSupport {
         Transaction tx = Transaction.createEmpty();
         tx.type = type.ordinal();
         tx.from = from.getPublicKey().getEncoded();
-        tx.to = new byte[20];
+        tx.to = ChannelExecutionKernel.channelKey(channelId(previous));
         tx.nonce = txNonce;
         tx.gasPrice = 1;
         tx.amount = 0;
-        tx.height = 110;
+        tx.height = 0;
         tx.payload = update.toJson().getBytes();
         return tx;
     }
@@ -71,6 +71,15 @@ public final class ChannelTestSupport {
 
     public static ChannelState channel(PaymentExecutionResult result) {
         return ChannelState.fromPayload(result.getPaymentStates().get(0).getPayload());
+    }
+
+    public static String tipKey(Transaction transaction) {
+        return Hex.encodeHexString(transaction.to);
+    }
+
+    public static ChannelExecutionKernel.ChannelTipLookup tipLookup(
+            Map<String, Transaction> tips) {
+        return channelKey -> tips.get(Hex.encodeHexString(channelKey));
     }
 
     public static Map<String, Account> accounts(PaymentExecutionResult... results) {

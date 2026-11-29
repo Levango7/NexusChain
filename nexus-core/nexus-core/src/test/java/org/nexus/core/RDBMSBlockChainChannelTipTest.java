@@ -1,0 +1,161 @@
+package org.nexus.core;
+
+import org.h2.jdbcx.JdbcDataSource;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.nexus.core.account.Transaction;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.util.ReflectionTestUtils;
+
+import java.util.UUID;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+/** Real H2 rows: channel tips never cross sibling forks or include OPEN. */
+class RDBMSBlockChainChannelTipTest {
+
+    private final byte[] channelKey = bytes(20, 3);
+    private JdbcTemplate jdbc;
+    private RDBMSBlockChainImpl chain;
+
+    @BeforeEach
+    void setUp() {
+        JdbcDataSource dataSource = new JdbcDataSource();
+        dataSource.setURL("jdbc:h2:mem:channel_tip_" + UUID.randomUUID().toString().replace("-", "")
+                + ";MODE=PostgreSQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
+        dataSource.setUser("sa");
+        jdbc = new JdbcTemplate(dataSource);
+        jdbc.execute("create table header ("
+                + "block_hash bytea primary key, hash_prev_block bytea not null, "
+                + "height bigint not null, is_canonical boolean not null)");
+        jdbc.execute("create table transaction ("
+                + "version smallint, tx_hash bytea primary key, type smallint, nonce bigint, "
+                + "\"from\" bytea, gas_price bigint, amount bigint, payload bytea, "
+                + "signature bytea, \"to\" bytea)");
+        jdbc.execute("create table transaction_index ("
+                + "block_hash bytea not null, tx_hash bytea not null, tx_index integer, "
+                + "primary key(block_hash, tx_hash))");
+        chain = new RDBMSBlockChainImpl();
+        ReflectionTestUtils.setField(chain, "tmpl", jdbc);
+    }
+
+    @Test
+    void siblingForksAndOpenTransactionsCannotProvideChannelTips() {
+        byte[] genesis = bytes(32, 10);
+        byte[] forkA = bytes(32, 11);
+        byte[] forkB = bytes(32, 12);
+        byte[] childA = bytes(32, 13);
+        byte[] root = bytes(32, 9);
+        insertHeader(root, new byte[32], 0, true);
+        insertHeader(genesis, root, 99, true);
+        insertHeader(forkA, genesis, 100, true);
+        insertHeader(forkB, genesis, 100, false);
+        insertHeader(childA, forkA, 101, true);
+
+        Transaction open = channelTx(20, Transaction.Type.CHANNEL_OPEN);
+        Transaction updateA = channelTx(21, Transaction.Type.CHANNEL_UPDATE);
+        Transaction updateB = channelTx(22, Transaction.Type.CHANNEL_UPDATE);
+        Transaction latestB = channelTx(23, Transaction.Type.CHANNEL_CLOSE);
+        Transaction childUpdateA = channelTx(24, Transaction.Type.CHANNEL_UPDATE);
+        insertTransaction(open, genesis, 0);
+        insertTransaction(updateA, forkA, 0);
+        insertTransaction(updateB, forkB, 0);
+        insertTransaction(latestB, forkB, 1);
+        insertTransaction(childUpdateA, childA, 0);
+
+        assertTx(updateA, chain.getLatestChannelTransaction(forkA, channelKey));
+        assertTx(latestB, chain.getLatestChannelTransaction(forkB, channelKey));
+        assertTx(childUpdateA, chain.getLatestChannelTransaction(childA, channelKey));
+        assertTx(updateA, chain.getTransactionOnChain(forkA, updateA.getHash()));
+        assertNull(chain.getTransactionOnChain(forkA, updateB.getHash()));
+        assertNull(chain.getLatestChannelTransaction(genesis, channelKey),
+                "CHANNEL_OPEN must never be returned as a linked channel tip");
+        assertNull(chain.getLatestChannelTransaction(forkA, bytes(20, 9)));
+    }
+
+    @Test
+    void duplicateTransactionHashUsesNearestAncestorHeight() {
+        byte[] genesis = bytes(32, 30);
+        byte[] child = bytes(32, 31);
+        insertHeader(genesis, new byte[32], 90, true);
+        insertHeader(child, genesis, 91, true);
+        Transaction update = channelTx(32, Transaction.Type.CHANNEL_UPDATE);
+        insertTransaction(update, genesis, 0);
+        jdbc.update("insert into transaction_index(block_hash, tx_hash, tx_index) values(?,?,?)",
+                child, update.getHash(), 0);
+
+        Transaction resolved = chain.getTransactionOnChain(child, update.getHash());
+        assertTx(update, resolved);
+        assertEquals(91, resolved.height);
+        assertEquals(90, chain.getTransactionOnChain(genesis, update.getHash()).height);
+    }
+
+    @Test
+    void sameBlockTipUsesHighestTransactionIndex() {
+        byte[] root = bytes(32, 50);
+        byte[] fork = bytes(32, 51);
+        insertHeader(root, new byte[32], 0, true);
+        insertHeader(fork, root, 10, true);
+        Transaction first = channelTx(52, Transaction.Type.CHANNEL_UPDATE);
+        Transaction second = channelTx(53, Transaction.Type.CHANNEL_CLOSE);
+        insertTransaction(first, fork, 0);
+        insertTransaction(second, fork, 1);
+
+        assertTx(second, chain.getLatestChannelTransaction(fork, channelKey));
+    }
+
+    @Test
+    void unknownBlockOrMissingAncestorFailsClosed() {
+        assertThrows(IllegalStateException.class,
+                () -> chain.getLatestChannelTransaction(bytes(32, 99), channelKey));
+
+        byte[] orphan = bytes(32, 40);
+        byte[] child = bytes(32, 41);
+        insertHeader(orphan, bytes(32, 98), 100, false);
+        insertHeader(child, orphan, 101, true);
+        assertThrows(IllegalStateException.class,
+                () -> chain.getLatestChannelTransaction(child, channelKey));
+    }
+
+    private Transaction channelTx(int seed, Transaction.Type type) {
+        Transaction transaction = Transaction.createEmpty();
+        transaction.type = type.ordinal();
+        transaction.nonce = seed;
+        transaction.from = bytes(32, seed);
+        transaction.to = channelKey;
+        transaction.gasPrice = 1;
+        transaction.amount = 100;
+        transaction.signature = new byte[64];
+        return transaction;
+    }
+
+    private void insertHeader(byte[] hash, byte[] parent, long height, boolean canonical) {
+        jdbc.update("insert into header(block_hash, hash_prev_block, height, is_canonical) values(?,?,?,?)",
+                hash, parent, height, canonical);
+    }
+
+    private void insertTransaction(Transaction transaction, byte[] blockHash, int index) {
+        jdbc.update("insert into transaction(version, tx_hash, type, nonce, \"from\", gas_price, "
+                        + "amount, payload, signature, \"to\") values(?,?,?,?,?,?,?,?,?,?)",
+                transaction.version, transaction.getHash(), transaction.type, transaction.nonce,
+                transaction.from, transaction.gasPrice, transaction.amount, transaction.payload,
+                transaction.signature, transaction.to);
+        jdbc.update("insert into transaction_index(block_hash, tx_hash, tx_index) values(?,?,?)",
+                blockHash, transaction.getHash(), index);
+    }
+
+    private static void assertTx(Transaction expected, Transaction actual) {
+        assertArrayEquals(expected.getHash(), actual.getHash());
+        assertArrayEquals(expected.from, actual.from);
+        assertArrayEquals(expected.to, actual.to);
+    }
+
+    private static byte[] bytes(int length, int seed) {
+        byte[] bytes = new byte[length];
+        bytes[0] = (byte) seed;
+        return bytes;
+    }
+}

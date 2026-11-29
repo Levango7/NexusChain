@@ -516,6 +516,40 @@ public class RDBMSBlockChainImpl implements NexusChainBlockChain {
                         rs.getBytes("hash_prev_block"), rs.getLong("height"))));
     }
 
+    @Override
+    public Transaction getLatestChannelTransaction(byte[] blockHash, byte[] channelKey) {
+        Ancestor current = readAncestor(blockHash);
+        if (current == null) {
+            throw new IllegalStateException("channel tip lookup requires a known block");
+        }
+        while (current != null) {
+            Transaction transaction = getOne(tmpl.query(
+                    "select tx.*, ti.block_hash as block_hash, ? as height "
+                            + "from transaction as tx inner join transaction_index as ti "
+                            + "on tx.tx_hash = ti.tx_hash where ti.block_hash = ? "
+                            + "and tx.\"to\" = ? and tx.type in (?, ?) "
+                            + "order by ti.tx_index desc limit 1",
+                    new Object[]{current.height(), current.blockHash(), channelKey,
+                            Transaction.Type.CHANNEL_UPDATE.ordinal(),
+                            Transaction.Type.CHANNEL_CLOSE.ordinal()}, new TransactionMapper()));
+            if (transaction != null) {
+                return transaction;
+            }
+            if (current.height() == 0) {
+                return null;
+            }
+            Ancestor parent = readAncestor(current.parentHash());
+            if (parent == null) {
+                throw new IllegalStateException("channel tip lookup ancestor is missing");
+            }
+            if (parent.height() >= current.height()) {
+                throw new IllegalStateException("ancestor height is not strictly decreasing");
+            }
+            current = parent;
+        }
+        return null;
+    }
+
     private record Ancestor(byte[] blockHash, byte[] parentHash, long height) {
     }
 

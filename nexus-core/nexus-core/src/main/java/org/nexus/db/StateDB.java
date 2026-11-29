@@ -511,6 +511,38 @@ public class StateDB implements ApplicationListener<AccountUpdatedEvent> {
         return getLatestStableCoinTransactionUnsafe(block.hashPrevBlock, publicKey, positionKey);
     }
 
+    /** Latest linked channel transition on the exact parent fork, including cached blocks. */
+    public Transaction getLatestChannelTransaction(byte[] blockHash, byte[] channelKey) {
+        readWriteLock.readLock().lock();
+        try {
+            return getLatestChannelTransactionUnsafe(blockHash, channelKey);
+        } finally {
+            readWriteLock.readLock().unlock();
+        }
+    }
+
+    private Transaction getLatestChannelTransactionUnsafe(byte[] blockHash, byte[] channelKey) {
+        if (Arrays.equals(latestConfirmed.getHash(), blockHash)) {
+            return bc.getLatestChannelTransaction(blockHash, channelKey);
+        }
+        Block block = blocksCache.getBlock(blockHash);
+        if (block == null) {
+            return bc.getLatestChannelTransaction(blockHash, channelKey);
+        }
+        if (block.body != null) {
+            for (int i = block.body.size() - 1; i >= 0; i--) {
+                Transaction transaction = block.body.get(i);
+                if ((transaction.type == Transaction.Type.CHANNEL_UPDATE.ordinal()
+                        || transaction.type == Transaction.Type.CHANNEL_CLOSE.ordinal())
+                        && Arrays.equals(transaction.to, channelKey)) {
+                    transaction.height = block.nHeight;
+                    return transaction;
+                }
+            }
+        }
+        return getLatestChannelTransactionUnsafe(block.hashPrevBlock, channelKey);
+    }
+
     public boolean hasPayload(byte[] hash, int type, byte[] payload) {
         readWriteLock.readLock().lock();
         try {

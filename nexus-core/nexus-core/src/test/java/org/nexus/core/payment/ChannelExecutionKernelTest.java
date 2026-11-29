@@ -17,11 +17,11 @@ import org.nexus.keystore.crypto.SHA3Utility;
 
 import java.util.Arrays;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -33,9 +33,11 @@ class ChannelExecutionKernelTest {
 
     @Test
     void cooperativeLifecycleConservesAccountsAndProducesCanonicalState() throws Exception {
+        Chain chain = new Chain();
         Transaction open = openTx();
         Account opener = account(participant1, 0, 300_000);
         PaymentExecutionResult opened = kernel.executeChannelOpen(open, opener, 100);
+        chain.addInitial(open);
 
         assertEquals(100_000, opened.getAccounts().get(0).getBalance());
         assertEquals(300_000, opener.getBalance(), "input account must not be mutated");
@@ -43,11 +45,9 @@ class ChannelExecutionKernelTest {
 
         Transaction update = updateTx(Transaction.Type.CHANNEL_UPDATE, open, openedState,
                 90_000, 10_000, 1, participant2, 2);
-        Account updater = account(participant2, 0, 100_000);
-        Map<String, Transaction> history = new HashMap<>();
-        history.put(open.getHashHexString(), open);
         PaymentExecutionResult updated = kernel.executeChannelUpdate(
-                update, updater, hash -> history.get(Hex.encodeHexString(hash)), 110);
+                update, account(participant2, 0, 100_000), chain.transactions(), chain.tips(), 110);
+        chain.addLinked(update);
 
         assertEquals(80_000, updated.getAccounts().get(0).getBalance());
         ChannelState updatedState = channel(updated);
@@ -57,12 +57,11 @@ class ChannelExecutionKernelTest {
 
         Transaction close = updateTx(Transaction.Type.CHANNEL_CLOSE, update, updatedState,
                 80_000, 20_000, 2, participant1, 3);
-        history.put(update.getHashHexString(), update);
         Map<String, Account> accounts = accounts(opened, updated);
-        Account closer = accounts.get(hex(participant1));
-        PaymentExecutionResult closed = kernel.executeChannelClose(
-                close, closer, hash -> accounts.get(Hex.encodeHexString(hash)),
-                hash -> history.get(Hex.encodeHexString(hash)), 120);
+        PaymentExecutionResult closed = kernel.executeChannelClose(close,
+                accounts.get(hex(participant1)),
+                hash -> accounts.get(Hex.encodeHexString(hash)),
+                chain.transactions(), chain.tips(), 120);
 
         assertEquals(130_000, find(closed, participant1).getBalance());
         assertEquals(100_000, find(closed, participant2).getBalance());
@@ -75,40 +74,80 @@ class ChannelExecutionKernelTest {
     }
 
     @Test
-    void replayProducesIdenticalV3RootAndRollbackRestoresPriorRoot() throws Exception {
+    void samePreviousStateCannotBranchUpdateOrDoubleSettleClose() throws Exception {
+        Chain chain = new Chain();
         Transaction open = openTx();
         PaymentExecutionResult opened = kernel.executeChannelOpen(open, account(participant1, 0, 300_000), 100);
+        chain.addInitial(open);
         Transaction update = updateTx(Transaction.Type.CHANNEL_UPDATE, open, channel(opened),
                 90_000, 10_000, 1, participant2, 2);
-        Map<String, Transaction> history = new HashMap<>();
-        history.put(open.getHashHexString(), open);
         PaymentExecutionResult updated = kernel.executeChannelUpdate(
-                update, account(participant2, 0, 100_000), hash -> history.get(Hex.encodeHexString(hash)), 110);
+                update, account(participant2, 0, 100_000), chain.transactions(), chain.tips(), 110);
+        chain.addLinked(update);
+
+        Transaction staleBranch = updateTx(Transaction.Type.CHANNEL_UPDATE, open, channel(opened),
+                80_000, 20_000, 2, participant2, 3);
+        Account branchSender = account(participant2, 1, 100_000);
+        assertThrows(IllegalArgumentException.class, () -> kernel.executeChannelUpdate(
+                staleBranch, branchSender, chain.transactions(), chain.tips(), 111));
+        assertEquals(100_000, branchSender.getBalance());
+
         Transaction close = updateTx(Transaction.Type.CHANNEL_CLOSE, update, channel(updated),
                 80_000, 20_000, 2, participant1, 3);
-        history.put(update.getHashHexString(), update);
+        PaymentExecutionResult closed = kernel.executeChannelClose(close,
+                accounts(opened, updated).get(hex(participant1)),
+                hash -> accounts(opened, updated).get(Hex.encodeHexString(hash)),
+                chain.transactions(), chain.tips(), 120);
+        chain.addLinked(close);
+        assertEquals(130_000, find(closed, participant1).getBalance());
 
-        PaymentExecutionResult first = kernel.executeChannelClose(
-                close, accounts(opened, updated).get(hex(participant1)),
-                hash -> accounts(opened, updated).get(Hex.encodeHexString(hash)), hash -> history.get(Hex.encodeHexString(hash)), 120);
-        PaymentExecutionResult second = kernel.executeChannelClose(
-                close, accounts(opened, updated).get(hex(participant1)),
-                hash -> accounts(opened, updated).get(Hex.encodeHexString(hash)), hash -> history.get(Hex.encodeHexString(hash)), 120);
+        Transaction staleClose = updateTx(Transaction.Type.CHANNEL_CLOSE, open, channel(opened),
+                90_000, 10_000, 2, participant1, 4);
+        Account closeSender = account(participant1, 1, 100_000);
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> kernel.executeChannelClose(staleClose, closeSender,
+                        hash -> accounts(opened, updated).get(Hex.encodeHexString(hash)),
+                        chain.transactions(), chain.tips(), 121));
+        assertTrue(error.getMessage().contains("stale"), error.getMessage());
+        assertEquals(100_000, closeSender.getBalance());
+    }
+
+    @Test
+    void replayProducesIdenticalV3RootAndRollbackRestoresPriorRoot() throws Exception {
+        Chain chain = new Chain();
+        Transaction open = openTx();
+        PaymentExecutionResult opened = kernel.executeChannelOpen(open, account(participant1, 0, 300_000), 100);
+        chain.addInitial(open);
+        Transaction update = updateTx(Transaction.Type.CHANNEL_UPDATE, open, channel(opened),
+                90_000, 10_000, 1, participant2, 2);
+        PaymentExecutionResult updated = kernel.executeChannelUpdate(
+                update, account(participant2, 0, 100_000), chain.transactions(), chain.tips(), 110);
+        chain.addLinked(update);
+        Transaction close = updateTx(Transaction.Type.CHANNEL_CLOSE, update, channel(updated),
+                80_000, 20_000, 2, participant1, 3);
+        Map<String, Account> accounts = accounts(opened, updated);
+
+        PaymentExecutionResult first = kernel.executeChannelClose(close,
+                accounts.get(hex(participant1)), hash -> accounts.get(Hex.encodeHexString(hash)),
+                chain.transactions(), chain.tips(), 120);
+        PaymentExecutionResult second = kernel.executeChannelClose(close,
+                accounts.get(hex(participant1)), hash -> accounts.get(Hex.encodeHexString(hash)),
+                chain.transactions(), chain.tips(), 120);
 
         byte[] closeRoot = StateCommitment.calculateV3(first.getAccounts(), first.getPaymentStates());
         byte[] replayRoot = StateCommitment.calculateV3(second.getAccounts(), second.getPaymentStates());
         byte[] beforeCloseRoot = StateCommitment.calculateV3(updated.getAccounts(), updated.getPaymentStates());
         assertArrayEquals(closeRoot, replayRoot);
-        assertTrue(!Arrays.equals(closeRoot, beforeCloseRoot));
+        assertFalse(Arrays.equals(closeRoot, beforeCloseRoot));
     }
 
     @Test
     void wrongPreviousStateAndBadSignatureAreRejectedWithoutMutation() throws Exception {
+        Chain chain = new Chain();
         Transaction open = openTx();
         PaymentExecutionResult opened = kernel.executeChannelOpen(open, account(participant1, 0, 300_000), 100);
+        chain.addInitial(open);
         ChannelState openedState = channel(opened);
-        Map<String, Transaction> history = new HashMap<>();
-        history.put(open.getHashHexString(), open);
 
         Transaction update = updateTx(Transaction.Type.CHANNEL_UPDATE, open, openedState,
                 90_000, 10_000, 1, participant2, 2);
@@ -120,8 +159,8 @@ class ChannelExecutionKernelTest {
                 open.getHashHexString(), 1, 90_000, 10_000,
                 participant1.getPublicKey().getEncoded(), participant2.getPublicKey().getEncoded(),
                 new byte[64], new byte[64]).toJson().getBytes();
-        assertThrows(IllegalArgumentException.class,
-                () -> kernel.executeChannelUpdate(update, updater, hash -> history.get(Hex.encodeHexString(hash)), 110));
+        assertThrows(IllegalArgumentException.class, () -> kernel.executeChannelUpdate(
+                update, updater, chain.transactions(), chain.tips(), 110));
         assertEquals(100_000, updater.getBalance());
 
         Transaction badSignature = updateTx(Transaction.Type.CHANNEL_UPDATE, open, openedState,
@@ -129,45 +168,126 @@ class ChannelExecutionKernelTest {
         ChannelConsensusUpdate invalid = ChannelConsensusUpdate.fromJson(badSignature.payload);
         invalid.setSignature1(Hex.encodeHexString(new byte[64]));
         badSignature.payload = invalid.toJson().getBytes();
-        assertThrows(IllegalArgumentException.class,
-                () -> kernel.executeChannelUpdate(badSignature, updater, hash -> history.get(Hex.encodeHexString(hash)), 110));
+        assertThrows(IllegalArgumentException.class, () -> kernel.executeChannelUpdate(
+                badSignature, updater, chain.transactions(), chain.tips(), 110));
     }
 
     @Test
     void nonceReuseBalanceMismatchAndDoubleCloseAreRejected() throws Exception {
+        Chain chain = new Chain();
         Transaction open = openTx();
         PaymentExecutionResult opened = kernel.executeChannelOpen(open, account(participant1, 0, 300_000), 100);
-        Map<String, Transaction> history = new HashMap<>();
-        history.put(open.getHashHexString(), open);
+        chain.addInitial(open);
 
         Transaction badNonce = updateTx(Transaction.Type.CHANNEL_UPDATE, open, channel(opened),
                 90_000, 10_000, 2, participant2, 2);
-        assertThrows(IllegalArgumentException.class,
-                () -> kernel.executeChannelUpdate(badNonce, account(participant2, 0, 100_000), hash -> history.get(Hex.encodeHexString(hash)), 110));
+        assertThrows(IllegalArgumentException.class, () -> kernel.executeChannelUpdate(
+                badNonce, account(participant2, 0, 100_000), chain.transactions(), chain.tips(), 110));
 
         Transaction badBalance = updateTx(Transaction.Type.CHANNEL_UPDATE, open, channel(opened),
                 99_000, 10_000, 1, participant2, 2);
-        assertThrows(IllegalArgumentException.class,
-                () -> kernel.executeChannelUpdate(badBalance, account(participant2, 0, 100_000), hash -> history.get(Hex.encodeHexString(hash)), 110));
+        assertThrows(IllegalArgumentException.class, () -> kernel.executeChannelUpdate(
+                badBalance, account(participant2, 0, 100_000), chain.transactions(), chain.tips(), 110));
 
         Transaction validUpdate = updateTx(Transaction.Type.CHANNEL_UPDATE, open, channel(opened),
                 90_000, 10_000, 1, participant2, 2);
         PaymentExecutionResult updated = kernel.executeChannelUpdate(
-                validUpdate, account(participant2, 0, 100_000), hash -> history.get(Hex.encodeHexString(hash)), 110);
-        history.put(validUpdate.getHashHexString(), validUpdate);
+                validUpdate, account(participant2, 0, 100_000), chain.transactions(), chain.tips(), 110);
+        chain.addLinked(validUpdate);
         Transaction close = updateTx(Transaction.Type.CHANNEL_CLOSE, validUpdate, channel(updated),
                 80_000, 20_000, 2, participant1, 3);
-        history.put(close.getHashHexString(), close);
         PaymentExecutionResult closed = kernel.executeChannelClose(close,
                 accounts(opened, updated).get(hex(participant1)),
                 hash -> accounts(opened, updated).get(Hex.encodeHexString(hash)),
-                hash -> history.get(Hex.encodeHexString(hash)), 120);
+                chain.transactions(), chain.tips(), 120);
+        chain.addLinked(close);
         Transaction secondClose = updateTx(Transaction.Type.CHANNEL_CLOSE, close, channel(closed),
                 80_000, 20_000, 3, participant1, 4);
-        assertThrows(IllegalArgumentException.class,
-                () -> kernel.executeChannelClose(secondClose, account(participant1, 2, 150_000),
-                        hash -> accounts(opened, updated).get(Hex.encodeHexString(hash)),
-                        hash -> history.get(Hex.encodeHexString(hash)), 121));
+        assertThrows(IllegalArgumentException.class, () -> kernel.executeChannelClose(
+                secondClose, account(participant1, 2, 150_000),
+                hash -> accounts(opened, updated).get(Hex.encodeHexString(hash)),
+                chain.transactions(), chain.tips(), 121));
+    }
+
+    @Test
+    void missingTipLookupNegativeFeeAndHeightConflictAreRejected() throws Exception {
+        Chain chain = new Chain();
+        Transaction open = openTx();
+        PaymentExecutionResult opened = kernel.executeChannelOpen(open, account(participant1, 0, 300_000), 100);
+        chain.addInitial(open);
+        Transaction update = updateTx(Transaction.Type.CHANNEL_UPDATE, open, channel(opened),
+                90_000, 10_000, 1, participant2, 2);
+        Account updater = account(participant2, 0, 100_000);
+        assertThrows(IllegalArgumentException.class, () -> kernel.executeChannelUpdate(
+                update, updater, chain.transactions(), null, 110));
+
+        update.gasPrice = -1;
+        assertThrows(IllegalArgumentException.class, () -> kernel.executeChannelUpdate(
+                update, updater, chain.transactions(), chain.tips(), 110));
+        update.gasPrice = 1;
+        update.height = 110;
+        assertThrows(IllegalArgumentException.class, () -> kernel.executeChannelUpdate(
+                update, updater, chain.transactions(), chain.tips(), 111));
+
+        update.height = 0;
+        kernel.executeChannelUpdate(update, updater, chain.transactions(), chain.tips(), 110);
+        assertEquals(0, update.height, "failed/validated update must not mutate the shared tx height");
+    }
+
+    @Test
+    void lookupReturningDifferentTransactionThanPreviousHashIsRejected() throws Exception {
+        Chain chain = new Chain();
+        Transaction open = openTx();
+        PaymentExecutionResult opened = kernel.executeChannelOpen(
+                open, account(participant1, 0, 300_000), 100);
+        chain.addInitial(open);
+
+        String claimedPrevious = Hex.encodeHexString(new byte[32]);
+        ChannelConsensusUpdate payload = ChannelConsensusUpdate.create(
+                channel(opened), open.getHashHexString(), claimedPrevious, 1,
+                90_000, 10_000,
+                participant1.getPublicKey().getEncoded(), participant2.getPublicKey().getEncoded(),
+                new byte[64], new byte[64]);
+        byte[] messageHash = HashUtil.keccak256(payload.getMessageToSign());
+        payload.setSignature1(Hex.encodeHexString(new Ed25519PrivateKey(
+                participant1.getPrivateKey().getEncoded()).sign(messageHash)));
+        payload.setSignature2(Hex.encodeHexString(new Ed25519PrivateKey(
+                participant2.getPrivateKey().getEncoded()).sign(messageHash)));
+
+        Transaction update = Transaction.createEmpty();
+        update.type = Transaction.Type.CHANNEL_UPDATE.ordinal();
+        update.from = participant2.getPublicKey().getEncoded();
+        update.to = ChannelExecutionKernel.channelKey(open.getHashHexString());
+        update.nonce = 2;
+        update.gasPrice = 1;
+        update.amount = 0;
+        update.payload = payload.toJson().getBytes();
+
+        Account updater = account(participant2, 0, 100_000);
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> kernel.executeChannelUpdate(update, updater, hash -> open, chain.tips(), 110));
+        assertTrue(error.getMessage().contains("previous channel transaction is missing"),
+                error.getMessage());
+        assertEquals(100_000, updater.getBalance());
+    }
+
+    @Test
+    void updateRecipientMustEqualChannelKey() throws Exception {
+        Chain chain = new Chain();
+        Transaction open = openTx();
+        PaymentExecutionResult opened = kernel.executeChannelOpen(
+                open, account(participant1, 0, 300_000), 100);
+        chain.addInitial(open);
+
+        Transaction update = updateTx(Transaction.Type.CHANNEL_UPDATE, open, channel(opened),
+                90_000, 10_000, 1, participant2, 2);
+        update.to = new byte[20];
+
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> kernel.executeChannelUpdate(
+                        update, account(participant2, 0, 100_000),
+                        chain.transactions(), chain.tips(), 110));
+        assertTrue(error.getMessage().contains("channel key"), error.getMessage());
     }
 
     @Test
@@ -213,11 +333,11 @@ class ChannelExecutionKernelTest {
         Transaction tx = Transaction.createEmpty();
         tx.type = type.ordinal();
         tx.from = from.getPublicKey().getEncoded();
-        tx.to = new byte[20];
+        tx.to = ChannelExecutionKernel.channelKey(channelId(previous));
         tx.nonce = txNonce;
         tx.gasPrice = 1;
         tx.amount = 0;
-        tx.height = 110;
+        tx.height = 0;
         tx.payload = update.toJson().getBytes();
         return tx;
     }
@@ -258,5 +378,27 @@ class ChannelExecutionKernelTest {
 
     private static byte[] ripemd(Ed25519KeyPair participant) {
         return RipemdUtility.ripemd160(SHA3Utility.keccak256(participant.getPublicKey().getEncoded()));
+    }
+
+    private static final class Chain {
+        private final Map<String, Transaction> history = new HashMap<>();
+        private final Map<String, Transaction> tips = new HashMap<>();
+
+        void addInitial(Transaction transaction) {
+            history.put(transaction.getHashHexString(), transaction);
+        }
+
+        void addLinked(Transaction transaction) {
+            addInitial(transaction);
+            tips.put(ChannelTestSupport.tipKey(transaction), transaction);
+        }
+
+        ChannelExecutionKernel.TransactionLookup transactions() {
+            return hash -> history.get(Hex.encodeHexString(hash));
+        }
+
+        ChannelExecutionKernel.ChannelTipLookup tips() {
+            return ChannelTestSupport.tipLookup(tips);
+        }
     }
 }

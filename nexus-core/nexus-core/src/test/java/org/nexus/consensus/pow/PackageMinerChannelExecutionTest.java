@@ -70,6 +70,22 @@ class PackageMinerChannelExecutionTest {
         assertTrue(packed.isEmpty());
     }
 
+    @Test
+    void staleBranchIsNotPackedAfterFirstUpdateWins() throws Exception {
+        Transaction open = ChannelTestSupport.openTx(participant1, participant2);
+        Transaction update = ChannelTestSupport.updateTx(Transaction.Type.CHANNEL_UPDATE, open,
+                channel(open), 90_000, 10_000, 1, participant2, 2, participant1, participant2);
+        Transaction stale = ChannelTestSupport.updateTx(Transaction.Type.CHANNEL_UPDATE, open,
+                channel(open), 80_000, 20_000, 2, participant2, 3, participant1, participant2);
+        Map<String, AccountState> states = states();
+        List<Transaction> packed = miner(100, states, open, update, stale)
+                .TransferCheck(new byte[Block.HASH_SIZE], 100, block());
+
+        assertEquals(2, packed.size());
+        assertEquals(100_000, states.get(ChannelTestSupport.hex(participant1)).getAccount().getBalance());
+        assertEquals(80_000, states.get(ChannelTestSupport.hex(participant2)).getAccount().getBalance());
+    }
+
     private PackageMiner miner(long activation, Map<String, AccountState> states,
                                Transaction... history) throws org.apache.commons.codec.DecoderException {
         Map<String, TreeMap<Long, TransPool>> pending = new LinkedHashMap<>();

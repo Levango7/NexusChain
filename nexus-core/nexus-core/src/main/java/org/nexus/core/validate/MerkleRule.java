@@ -191,6 +191,11 @@ public class MerkleRule implements BlockRule {
         return Result.SUCCESS;
     }
 
+    /**
+     * Test-only replay helper. Production consensus must call the three-argument
+     * overload with the exact parent hash; a null parent disables fork-scoped
+     * previous-transaction and channel-tip lookups.
+     */
     public Map<String, Object> validateMerkle(List<Transaction> transactionList, long nowheight)
             throws InvalidProtocolBufferException, DecoderException {
         return validateMerkle(transactionList, nowheight, null);
@@ -202,12 +207,9 @@ public class MerkleRule implements BlockRule {
         Map<String, Account> accmap = new HashMap<>();
         Map<String, Incubator> incumap = new HashMap<>();
         Map<String, PaymentStateEntry> paymentStateMap = new HashMap<>();
-        Map<String, Transaction> blockTransactions = new HashMap<>();
         Map<String, Transaction> executedTransactions = new HashMap<>();
         Map<String, Transaction> stablePositionTips = new HashMap<>();
-        for (Transaction transaction : transactionList) {
-            blockTransactions.put(transaction.getHashHexString(), transaction);
-        }
+        Map<String, Transaction> channelTips = new HashMap<>();
         long executedFees = 0L;
         Account totalaccount = accountDB.selectaccount(IncubatorAddress.resultpubhash());
         if (totalaccount == null) {
@@ -400,10 +402,9 @@ public class MerkleRule implements BlockRule {
                     PaymentExecutionResult channelExecution;
                     if (tran.type == Transaction.Type.CHANNEL_UPDATE.ordinal()) {
                         channelExecution = channelExecutionKernel.executeChannelUpdate(
-                                tran, fromaccount, hash -> {
-                                    Transaction current = blockTransactions.get(Hex.encodeHexString(hash));
-                                    return current != null ? current : nexusBlockChain.getTransaction(hash);
-                                }, nowheight);
+                                tran, fromaccount,
+                                transactionOnParentChain(executedTransactions, parentHash),
+                                channelTipLookup(channelTips, parentHash), nowheight);
                     } else {
                         channelExecution = channelExecutionKernel.executeChannelClose(
                                 tran, fromaccount,
@@ -411,10 +412,8 @@ public class MerkleRule implements BlockRule {
                                     String key = Hex.encodeHexString(hash);
                                     return accmap.containsKey(key) ? accmap.get(key) : accountDB.selectaccount(hash);
                                 },
-                                hash -> {
-                                    Transaction current = blockTransactions.get(Hex.encodeHexString(hash));
-                                    return current != null ? current : nexusBlockChain.getTransaction(hash);
-                                }, nowheight);
+                                transactionOnParentChain(executedTransactions, parentHash),
+                                channelTipLookup(channelTips, parentHash), nowheight);
                     }
                     channelExecution.getAccounts().forEach(account ->
                             accmap.put(Hex.encodeHexString(account.getPubkeyHash()), account));
@@ -455,12 +454,12 @@ public class MerkleRule implements BlockRule {
                     if (tran.type == Transaction.Type.MINT_STABLECOIN.ordinal()) {
                         stableExecution = stableCoinExecutionKernel.executeMint(
                                 tran, fromaccount,
-                                stableCoinTransactionLookup(executedTransactions, parentHash),
+                                transactionOnParentChain(executedTransactions, parentHash),
                                 stableCoinTipLookup(stablePositionTips, parentHash), nowheight);
                     } else {
                         stableExecution = stableCoinExecutionKernel.executeRedeem(
                                 tran, fromaccount,
-                                stableCoinTransactionLookup(executedTransactions, parentHash),
+                                transactionOnParentChain(executedTransactions, parentHash),
                                 stableCoinTipLookup(stablePositionTips, parentHash), nowheight);
                     }
                     stableExecution.getAccounts().forEach(account ->
@@ -480,6 +479,7 @@ public class MerkleRule implements BlockRule {
             executedFees = Math.addExact(executedFees, tran.getFeeExact());
             executedTransactions.put(tran.getHashHexString(), tran);
             recordStableCoinTip(stablePositionTips, tran);
+            recordChannelTip(channelTips, tran);
         }
         if (isdisplay) {
             totalaccount.setBalance(totalbalance);
@@ -505,7 +505,7 @@ public class MerkleRule implements BlockRule {
         return result;
     }
 
-    private ChannelExecutionKernel.TransactionLookup stableCoinTransactionLookup(
+    private ChannelExecutionKernel.TransactionLookup transactionOnParentChain(
             Map<String, Transaction> executedTransactions, byte[] parentHash) {
         return hash -> {
             Transaction current = executedTransactions.get(Hex.encodeHexString(hash));
@@ -515,6 +515,26 @@ public class MerkleRule implements BlockRule {
             return parentHash == null || stateDB == null
                     ? null : stateDB.getTransaction(parentHash, hash);
         };
+    }
+
+    private ChannelExecutionKernel.ChannelTipLookup channelTipLookup(
+            Map<String, Transaction> channelTips, byte[] parentHash) {
+        return channelKey -> {
+            Transaction current = channelTips.get(Hex.encodeHexString(channelKey));
+            if (current != null) {
+                return current;
+            }
+            return parentHash == null || stateDB == null
+                    ? null : stateDB.getLatestChannelTransaction(parentHash, channelKey);
+        };
+    }
+
+    public static void recordChannelTip(
+            Map<String, Transaction> channelTips, Transaction transaction) {
+        if (transaction.type == Transaction.Type.CHANNEL_UPDATE.ordinal()
+                || transaction.type == Transaction.Type.CHANNEL_CLOSE.ordinal()) {
+            channelTips.put(Hex.encodeHexString(transaction.to), transaction);
+        }
     }
 
     private StableCoinExecutionKernel.PositionTipLookup stableCoinTipLookup(

@@ -25,9 +25,17 @@ import java.util.function.Function;
 @Component
 public class ChannelExecutionKernel {
 
+    private static final java.util.regex.Pattern CHANNEL_ID =
+            java.util.regex.Pattern.compile("[0-9a-f]{64}");
+
     @FunctionalInterface
     public interface TransactionLookup {
         Transaction get(byte[] txHash);
+    }
+
+    @FunctionalInterface
+    public interface ChannelTipLookup {
+        Transaction get(byte[] channelKey);
     }
 
     public PaymentExecutionResult executeChannelOpen(
@@ -38,6 +46,8 @@ public class ChannelExecutionKernel {
         if (tx.type != Transaction.Type.CHANNEL_OPEN.ordinal()) {
             throw new IllegalArgumentException("transaction is not CHANNEL_OPEN");
         }
+        requireExecutionHeight(tx, blockHeight);
+        requireNonNegativeFee(tx);
         if (tx.amount <= 0) {
             throw new IllegalArgumentException("channel open amount must be positive");
         }
@@ -54,6 +64,7 @@ public class ChannelExecutionKernel {
         changedSender.setBalance(Math.subtractExact(changedSender.getBalance(), required));
         changedSender.setNonce(tx.nonce);
         changedSender.setBlockHeight(blockHeight);
+        tx.height = blockHeight;
 
         ChannelState channel = stateFromOpen(tx);
         return new PaymentExecutionResult(
@@ -63,8 +74,9 @@ public class ChannelExecutionKernel {
     }
 
     public PaymentExecutionResult executeChannelUpdate(
-            Transaction tx, Account feePayer, TransactionLookup lookup, long blockHeight) {
-        ResolvedChannel previous = resolveLinkedUpdate(tx, feePayer, lookup);
+            Transaction tx, Account feePayer, TransactionLookup lookup,
+            ChannelTipLookup tipLookup, long blockHeight) {
+        ResolvedChannel previous = resolveLinkedUpdate(tx, feePayer, lookup, tipLookup, blockHeight);
         ChannelConsensusUpdate update = parseUpdate(tx);
         ChannelState next = previous.state.withUpdate(
                 update.getBalance1(), update.getBalance2(), update.getNonce());
@@ -77,11 +89,12 @@ public class ChannelExecutionKernel {
 
     public PaymentExecutionResult executeChannelClose(
             Transaction tx, Account feePayer, Function<byte[], Account> accountLookup,
-            TransactionLookup transactionLookup, long blockHeight) {
+            TransactionLookup transactionLookup, ChannelTipLookup tipLookup, long blockHeight) {
         if (accountLookup == null) {
             throw new IllegalArgumentException("account lookup is required");
         }
-        ResolvedChannel previous = resolveLinkedUpdate(tx, feePayer, transactionLookup);
+        ResolvedChannel previous = resolveLinkedUpdate(
+                tx, feePayer, transactionLookup, tipLookup, blockHeight);
         ChannelConsensusUpdate update = parseUpdate(tx);
         ChannelState next = previous.state.withUpdate(
                 update.getBalance1(), update.getBalance2(), update.getNonce()).withClose(blockHeight);
@@ -97,22 +110,29 @@ public class ChannelExecutionKernel {
     }
 
     private ResolvedChannel resolveLinkedUpdate(
-            Transaction tx, Account feePayer, TransactionLookup lookup) {
-        if (tx == null || feePayer == null || lookup == null) {
-            throw new IllegalArgumentException("channel transaction, fee payer, and lookup are required");
+            Transaction tx, Account feePayer, TransactionLookup lookup,
+            ChannelTipLookup tipLookup, long blockHeight) {
+        if (tx == null || feePayer == null || lookup == null || tipLookup == null) {
+            throw new IllegalArgumentException(
+                    "channel transaction, previous lookup, and channel tip lookup are required");
         }
         if (tx.type != Transaction.Type.CHANNEL_UPDATE.ordinal()
                 && tx.type != Transaction.Type.CHANNEL_CLOSE.ordinal()) {
             throw new IllegalArgumentException("transaction is not CHANNEL_UPDATE or CHANNEL_CLOSE");
         }
-        if (tx.amount != 0 || tx.to == null || tx.to.length != 20
-                || !Arrays.equals(tx.to, new byte[20])) {
-            throw new IllegalArgumentException("channel update/close amount and to must be zero");
+        requireExecutionHeight(tx, blockHeight);
+        requireNonNegativeFee(tx);
+        if (tx.amount != 0 || tx.to == null || tx.to.length != 20) {
+            throw new IllegalArgumentException("channel update/close amount and to are invalid");
         }
         requireNonce(tx, feePayer);
         ChannelConsensusUpdate update = parseUpdate(tx);
+        if (!Arrays.equals(tx.to, channelKey(update.getChannelId()))) {
+            throw new IllegalArgumentException("channel update/close must address its channel key");
+        }
         Transaction previousTransaction = lookup.get(decodeHash(update.getPreviousTxHash()));
-        if (previousTransaction == null) {
+        if (previousTransaction == null
+                || !update.getPreviousTxHash().equals(previousTransaction.getHashHexString())) {
             throw new IllegalArgumentException("previous channel transaction is missing");
         }
         ResolvedChannel previous = resolveAfter(update, previousTransaction);
@@ -122,6 +142,7 @@ public class ChannelExecutionKernel {
         if (!update.getChannelId().equals(previous.channelId())) {
             throw new IllegalArgumentException("channelId does not match open transaction");
         }
+        requireCurrentTip(update, previousTransaction, tipLookup);
         if (!previous.state.isParticipant(feePayer.getPubkeyHash())) {
             throw new IllegalArgumentException("fee payer is not a channel participant");
         }
@@ -131,6 +152,20 @@ public class ChannelExecutionKernel {
         }
         update.verifySignatures();
         return previous;
+    }
+
+    private static void requireCurrentTip(ChannelConsensusUpdate update,
+            Transaction previousTransaction, ChannelTipLookup tipLookup) {
+        Transaction latest = tipLookup.get(channelKey(update.getChannelId()));
+        if (latest != null) {
+            if (!update.getPreviousTxHash().equals(latest.getHashHexString())) {
+                throw new IllegalArgumentException("channel previous state is stale and already consumed");
+            }
+            return;
+        }
+        if (previousTransaction.type != Transaction.Type.CHANNEL_OPEN.ordinal()) {
+            throw new IllegalArgumentException("channel tip is missing for a linked transition");
+        }
     }
 
     private static ResolvedChannel resolveAfter(
@@ -208,6 +243,25 @@ public class ChannelExecutionKernel {
     private static void requireNonce(Transaction tx, Account account) {
         if (tx.nonce <= account.getNonce() || tx.nonce > TransactionCheck.MAX_TX_NONCE) {
             throw new IllegalArgumentException("channel transaction nonce is out of range");
+        }
+    }
+
+    public static byte[] channelKey(String channelId) {
+        if (channelId == null || !CHANNEL_ID.matcher(channelId).matches()) {
+            throw new IllegalArgumentException("channelId must be a canonical transaction hash");
+        }
+        return Arrays.copyOf(decodeHash(channelId), 20);
+    }
+
+    private static void requireExecutionHeight(Transaction tx, long blockHeight) {
+        if (blockHeight < 0 || (tx.height != 0 && tx.height != blockHeight)) {
+            throw new IllegalArgumentException("channel transaction height conflicts with execution height");
+        }
+    }
+
+    private static void requireNonNegativeFee(Transaction tx) {
+        if (tx.getFeeExact() < 0) {
+            throw new IllegalArgumentException("channel fee must be non-negative");
         }
     }
 
