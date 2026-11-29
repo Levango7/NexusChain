@@ -190,7 +190,7 @@ public class BasicRule implements BlockRule, TransactionRule {
 
         // 注意（PLAN-014 Phase 3）：以下仅是 BasicRule 的单规则预检，不代表可上链。
         // 完整区块/RPC 仍由 AccountRule → TransactionCheck.TransactionFormatCheck
-        // 按精确高度裁决；当前只有激活后的 BATCH_TRANSFER 可以放行。
+        // 按精确高度裁决；BATCH、CHANNEL、MINT/REDEEM 仅在各自独立高度激活后放行。
         // DID 身份注册基本验证
         if (transaction.type == Transaction.Type.IDENTITY_REGISTER.ordinal()) {
             if (transaction.amount < 0) {

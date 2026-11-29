@@ -26,6 +26,7 @@ public class StateCommitment {
     private final long activationHeight;
     private final long paymentActivationHeight;
     private final long channelActivationHeight;
+    private final long stableCoinActivationHeight;
 
     @Autowired
     public StateCommitment(
@@ -34,16 +35,27 @@ public class StateCommitment {
             @Value("${nexus.payment.extension.activation-height:9223372036854775807}")
             long paymentActivationHeight,
             @Value("${nexus.payment.channel.activation-height:9223372036854775807}")
-            long channelActivationHeight) {
-        if (activationHeight < 0 || paymentActivationHeight < 0 || channelActivationHeight < 0) {
+            long channelActivationHeight,
+            @Value("${nexus.payment.stablecoin.activation-height:9223372036854775807}")
+            long stableCoinActivationHeight) {
+        if (activationHeight < 0 || paymentActivationHeight < 0 || channelActivationHeight < 0
+                || stableCoinActivationHeight < 0) {
             throw new IllegalArgumentException("activation heights must be non-negative");
         }
         this.activationHeight = activationHeight;
         this.paymentActivationHeight = paymentActivationHeight;
         this.channelActivationHeight = channelActivationHeight;
+        this.stableCoinActivationHeight = stableCoinActivationHeight;
     }
 
-    /** Compatibility constructor: channels stay disabled unless explicitly activated. */
+    /** Compatibility constructor: stablecoin stays disabled unless explicitly activated. */
+    public StateCommitment(long activationHeight, long paymentActivationHeight,
+            long channelActivationHeight) {
+        this(activationHeight, paymentActivationHeight, channelActivationHeight,
+                DISABLED_ACTIVATION_HEIGHT);
+    }
+
+    /** Compatibility constructor: channels and stablecoin stay disabled unless explicitly activated. */
     public StateCommitment(long activationHeight, long paymentActivationHeight) {
         this(activationHeight, paymentActivationHeight, DISABLED_ACTIVATION_HEIGHT);
     }
@@ -72,13 +84,18 @@ public class StateCommitment {
                 && blockHeight >= channelActivationHeight;
     }
 
+    public boolean isStableCoinActive(long blockHeight) {
+        return stableCoinActivationHeight != DISABLED_ACTIVATION_HEIGHT
+                && blockHeight >= stableCoinActivationHeight;
+    }
+
     public byte[] calculateMerkleState(List<Account> accounts, long blockHeight) {
         return calculateMerkleState(accounts, List.of(), blockHeight);
     }
 
     public byte[] calculateMerkleState(
             List<Account> accounts, List<PaymentStateEntry> paymentStates, long blockHeight) {
-        if (isV3Active(blockHeight) || isChannelActive(blockHeight)) {
+        if (isV3Active(blockHeight) || isChannelActive(blockHeight) || isStableCoinActive(blockHeight)) {
             return calculateV3(accounts, paymentStates);
         }
         return isV2Active(blockHeight)

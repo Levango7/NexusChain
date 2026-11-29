@@ -96,6 +96,19 @@ class TransactionModelTest {
     }
 
     @Test
+    void hashHexStringIsInvalidatedWhenHashCacheChanges() {
+        Transaction tx = sampleTx(Type.TRANSFER.ordinal(), null);
+        String original = tx.getHashHexString();
+        byte[] replacement = new byte[32];
+        Arrays.fill(replacement, (byte) 7);
+        tx.setHashCache(replacement);
+
+        assertNotEquals(original, tx.getHashHexString());
+        assertEquals(org.apache.commons.codec.binary.Hex.encodeHexString(replacement),
+                tx.getHashHexString());
+    }
+
+    @Test
     void rawForSignZeroesSignatureWhileRawForHashKeepsIt() {
         byte[] sig = new byte[Transaction.SIGNATURE_SIZE];
         sig[0] = 5;

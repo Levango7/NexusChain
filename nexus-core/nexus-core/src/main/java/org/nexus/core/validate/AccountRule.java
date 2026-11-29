@@ -36,6 +36,7 @@ import org.nexus.core.incubator.IncubatorDB;
 import org.nexus.core.incubator.RateTable;
 import org.nexus.core.payment.ChannelExecutionKernel;
 import org.nexus.core.payment.PaymentExecutionKernel;
+import org.nexus.core.payment.StableCoinExecutionKernel;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import org.nexus.db.AccountState;
@@ -93,6 +94,9 @@ public class AccountRule implements BlockRule {
     ChannelExecutionKernel channelExecutionKernel;
 
     @Autowired
+    StableCoinExecutionKernel stableCoinExecutionKernel;
+
+    @Autowired
     StateCommitment stateCommitment;
 
     private boolean validateIncubator;
@@ -106,6 +110,8 @@ public class AccountRule implements BlockRule {
             return Result.Error("get accounts from database failed");
         }
         Map<String, Transaction> blockTransactions = new HashMap<>();
+        Map<String, Transaction> executedTransactions = new HashMap<>();
+        Map<String, Transaction> stablePositionTips = new HashMap<>();
         for (Transaction transaction : block.body) {
             blockTransactions.put(transaction.getHashHexString(), transaction);
         }
@@ -304,6 +310,48 @@ public class AccountRule implements BlockRule {
                             }
                             map.put(key, changedState);
                         }
+                    } else if (tx.isStableCoinTransaction()) {
+                        if (stableCoinExecutionKernel == null || stateCommitment == null
+                                || !stateCommitment.isStableCoinActive(block.nHeight)) {
+                            peningTransPool.removeOne(publichash, tx.nonce);
+                            return Result.Error("Transaction validation failed: stablecoin is not active");
+                        }
+                        final PaymentExecutionResult execution;
+                        try {
+                            if (tx.type == Transaction.Type.MINT_STABLECOIN.ordinal()) {
+                                execution = stableCoinExecutionKernel.executeMint(tx, account, hash -> {
+                                    String key = Hex.encodeHexString(hash);
+                                    Transaction current = executedTransactions.get(key);
+                                    if (current != null) {
+                                        return current;
+                                    }
+                                    return stateDB.getTransaction(parenthash, hash);
+                                }, stableCoinTipLookup(stablePositionTips, parenthash), block.nHeight);
+                            } else {
+                                execution = stableCoinExecutionKernel.executeRedeem(tx, account, hash -> {
+                                    String key = Hex.encodeHexString(hash);
+                                    Transaction current = executedTransactions.get(key);
+                                    if (current != null) {
+                                        return current;
+                                    }
+                                    return stateDB.getTransaction(parenthash, hash);
+                                }, stableCoinTipLookup(stablePositionTips, parenthash), block.nHeight);
+                            }
+                        } catch (RuntimeException e) {
+                            peningTransPool.removeOne(publichash, tx.nonce);
+                            return Result.Error("Transaction validation failed ," + Hex.encodeHexString(tx.getHash())
+                                    + ": " + e.getMessage());
+                        }
+                        for (Account changed : execution.getAccounts()) {
+                            String key = Hex.encodeHexString(changed.getPubkeyHash());
+                            AccountState changedState = map.get(key);
+                            if (changedState == null) {
+                                changedState = new AccountState(changed, new HashMap<>(), new HashMap<>());
+                            } else {
+                                changedState.setAccount(changed);
+                            }
+                            map.put(key, changedState);
+                        }
                     } else if (tx.type == Transaction.Type.BATCH_TRANSFER.ordinal()) {
                         if (paymentExecutionKernel == null) {
                             peningTransPool.removeOne(publichash, tx.nonce);
@@ -364,10 +412,22 @@ public class AccountRule implements BlockRule {
                     }
                 }
                 transactionList.add(tx);
+                executedTransactions.put(tx.getHashHexString(), tx);
+                MerkleRule.recordStableCoinTip(stablePositionTips, tx);
             }
             peningTransPool.updatePool(transactionList, 1, block.nHeight);
         }
         return Result.SUCCESS;
+    }
+
+    private StableCoinExecutionKernel.PositionTipLookup stableCoinTipLookup(
+            Map<String, Transaction> stablePositionTips, byte[] parentHash) {
+        return (publicKey, positionKey) -> {
+            Transaction current = stablePositionTips.get(
+                    StableCoinExecutionKernel.positionTipKey(publicKey, positionKey));
+            return current != null ? current
+                    : stateDB.getLatestStableCoinTransaction(parentHash, publicKey, positionKey);
+        };
     }
 
     public AccountRule(@Value("${node-character}") String character) {

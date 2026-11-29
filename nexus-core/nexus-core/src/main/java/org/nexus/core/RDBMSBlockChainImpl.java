@@ -424,6 +424,30 @@ public class RDBMSBlockChainImpl implements NexusChainBlockChain {
                         "on tx.tx_hash = ti.tx_hash inner join header as h on ti.block_hash = h.block_hash where tx.tx_hash = ?", new Object[]{txHash}, new TransactionMapper()));
     }
 
+    @Override
+    public Transaction getTransactionOnChain(byte[] blockHash, byte[] txHash) {
+        Ancestor current = readAncestor(blockHash);
+        while (current != null) {
+            Transaction transaction = getOne(tmpl.query(
+                    "select tx.*, ti.block_hash as block_hash, ? as height "
+                            + "from transaction as tx inner join transaction_index as ti "
+                            + "on tx.tx_hash = ti.tx_hash where ti.block_hash = ? and tx.tx_hash = ?",
+                    new Object[]{current.height(), current.blockHash(), txHash}, new TransactionMapper()));
+            if (transaction != null) {
+                return transaction;
+            }
+            if (current.height() == 0) {
+                return null;
+            }
+            Ancestor parent = readAncestor(current.parentHash());
+            if (parent != null && parent.height() >= current.height()) {
+                throw new IllegalStateException("ancestor height is not strictly decreasing");
+            }
+            current = parent;
+        }
+        return null;
+    }
+
     public Transaction getTransactionByTo(byte[] publicKeyHash) {
         return getOne(tmpl.query("select tx.*, ti.block_hash as block_hash, h.height as height from transaction as tx inner join transaction_index as ti " +
                 "on tx.tx_hash = ti.tx_hash inner join header as h on ti.block_hash = h.block_hash where tx.to = ? limit 1", new Object[]{publicKeyHash}, new TransactionMapper()));
@@ -455,6 +479,45 @@ public class RDBMSBlockChainImpl implements NexusChainBlockChain {
 
     // 删除孤块
 
+
+    @Override
+    public Transaction getLatestStableCoinTransaction(
+            byte[] blockHash, byte[] publicKey, byte[] positionKey) {
+        Ancestor current = readAncestor(blockHash);
+        while (current != null) {
+            Transaction transaction = getOne(tmpl.query(
+                    "select tx.*, ti.block_hash as block_hash, ? as height "
+                            + "from transaction as tx inner join transaction_index as ti "
+                            + "on tx.tx_hash = ti.tx_hash where ti.block_hash = ? "
+                            + "and tx.\"from\" = ? and tx.\"to\" = ? and tx.type in (?, ?) "
+                            + "order by ti.tx_index desc limit 1",
+                    new Object[]{current.height(), current.blockHash(), publicKey, positionKey,
+                            Transaction.Type.MINT_STABLECOIN.ordinal(),
+                            Transaction.Type.REDEEM_STABLECOIN.ordinal()}, new TransactionMapper()));
+            if (transaction != null) {
+                return transaction;
+            }
+            if (current.height() == 0) {
+                return null;
+            }
+            Ancestor parent = readAncestor(current.parentHash());
+            if (parent != null && parent.height() >= current.height()) {
+                throw new IllegalStateException("ancestor height is not strictly decreasing");
+            }
+            current = parent;
+        }
+        return null;
+    }
+
+    private Ancestor readAncestor(byte[] blockHash) {
+        return getOne(tmpl.query("select block_hash, hash_prev_block, height from header "
+                        + "where block_hash = ?", new Object[]{blockHash},
+                (rs, rowNum) -> new Ancestor(rs.getBytes("block_hash"),
+                        rs.getBytes("hash_prev_block"), rs.getLong("height"))));
+    }
+
+    private record Ancestor(byte[] blockHash, byte[] parentHash, long height) {
+    }
 
     @Override
     public List<Transaction> getTransactionsByFrom(byte[] publicKey, int offset, int limit) {

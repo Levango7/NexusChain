@@ -36,6 +36,9 @@ import org.nexus.core.incubator.IncubatorDB;
 import org.nexus.core.incubator.RateTable;
 import org.nexus.core.payment.BatchTransferPayload;
 import org.nexus.core.payment.ChannelConsensusUpdate;
+import org.nexus.core.payment.StableCoinConsensusOperation;
+import org.nexus.core.payment.StableCoinExecutionKernel;
+import org.nexus.core.payment.StablePositionState;
 import org.nexus.keystore.util.JsonUtils;
 import org.nexus.crypto.ed25519.Ed25519PublicKey;
 import org.nexus.db.StateDB;
@@ -90,6 +93,12 @@ public class TransactionCheck {
         return type >= Transaction.Type.CHANNEL_OPEN.ordinal()
                 && type <= Transaction.Type.CHANNEL_CLOSE.ordinal()
                 && stateCommitment != null && stateCommitment.isChannelActive(blockHeight);
+    }
+
+    private boolean isStableCoinActive(int type, long blockHeight) {
+        return (type == Transaction.Type.MINT_STABLECOIN.ordinal()
+                || type == Transaction.Type.REDEEM_STABLECOIN.ordinal())
+                && stateCommitment != null && stateCommitment.isStableCoinActive(blockHeight);
     }
 
     @Autowired
@@ -176,7 +185,8 @@ public class TransactionCheck {
             // 已激活 V3 时放行；其余扩展类型仍一律拒绝。无参 RPC 路径传下一区块
             // 高度，AccountRule 传被验证区块自身高度，禁止用当前高度追溯改写历史。
             if (isConsensusEnabledType(type[0]) || isBatchTransferActive(type[0], blockHeight)
-                    || isChannelActive(type[0], blockHeight)) {
+                    || isChannelActive(type[0], blockHeight)
+                    || isStableCoinActive(type[0], blockHeight)) {
                 gas = Transaction.GAS_TABLE[type[0]];
             } else {
                 apiResult.setCode(5000);
@@ -208,6 +218,12 @@ public class TransactionCheck {
                     || type[0] == Transaction.Type.CHANNEL_CLOSE.ordinal()) && amount != 0) {
                 apiResult.setCode(5000);
                 apiResult.setMessage("Channel update/close amount must be zero");
+                return apiResult;
+            }
+            if ((type[0] == Transaction.Type.MINT_STABLECOIN.ordinal()
+                    || type[0] == Transaction.Type.REDEEM_STABLECOIN.ordinal()) && amount <= 0) {
+                apiResult.setCode(5000);
+                apiResult.setMessage("Stablecoin mint/redeem amount must be positive");
                 return apiResult;
             }
             if (amount == 0 && (type[0] == Transaction.Type.VOTE.ordinal() || type[0] == Transaction.Type.MORTGAGE.ordinal())) {
@@ -305,6 +321,34 @@ public class TransactionCheck {
                         apiResult.setMessage("Channel payload check error: " + e.getMessage());
                         return apiResult;
                     }
+                } else if (type[0] == Transaction.Type.MINT_STABLECOIN.ordinal()
+                        || type[0] == Transaction.Type.REDEEM_STABLECOIN.ordinal()) {
+                    try {
+                        StableCoinConsensusOperation operation =
+                                StableCoinConsensusOperation.fromJson(Payload);
+                        StableCoinConsensusOperation.OperationType expected =
+                                type[0] == Transaction.Type.MINT_STABLECOIN.ordinal()
+                                        ? StableCoinConsensusOperation.OperationType.MINT
+                                        : StableCoinConsensusOperation.OperationType.REDEEM;
+                        if (operation.getOperationType() != expected) {
+                            throw new IllegalArgumentException("operationType does not match transaction type");
+                        }
+                        byte[] expectedRecipient = operation.hasPrevious()
+                                ? StableCoinExecutionKernel.positionKey(operation.getPositionId())
+                                : new byte[20];
+                        if (!Arrays.equals(topubkeyhash, expectedRecipient)) {
+                            throw new IllegalArgumentException(
+                                    "stablecoin recipient does not match initial mint or position key");
+                        }
+                        if (expected == StableCoinConsensusOperation.OperationType.MINT
+                                && !operation.hasPrevious()) {
+                            StablePositionState.open(frompubhash, operation.getCollateral(), amount, 0);
+                        }
+                    } catch (RuntimeException e) {
+                        apiResult.setCode(5000);
+                        apiResult.setMessage("Stablecoin payload check error: " + e.getMessage());
+                        return apiResult;
+                    }
                 }
                 date = ByteUtil.merge(date, Payload);
             }
@@ -391,6 +435,20 @@ public class TransactionCheck {
                         apiResult.setMessage("The amount must be an integer");
                         return apiResult;
                     }
+                } else if (type == Transaction.Type.MINT_STABLECOIN.ordinal()) {
+                    StableCoinConsensusOperation operation =
+                            StableCoinConsensusOperation.fromJson(transaction.payload);
+                    long required = Math.addExact(operation.getCollateral(), transaction.getFeeExact());
+                    if (required > nowbalance) {
+                        apiResult.setCode(5000);
+                        apiResult.setMessage("Not sufficient funds for stablecoin collateral and fee");
+                        return apiResult;
+                    }
+                } else if (type == Transaction.Type.REDEEM_STABLECOIN.ordinal()
+                        && transaction.getFeeExact() > nowbalance) {
+                    apiResult.setCode(5000);
+                    apiResult.setMessage("Not sufficient funds for stablecoin redeem fee");
+                    return apiResult;
                 }
             }
             //payload
@@ -428,7 +486,25 @@ public class TransactionCheck {
                 apiResult = CheckRecallVote(amount, payload, frompubhash, topubkeyhash);
                 break;
             case 0x0f://撤回抵押
-                apiResult = CheckRecallMortgage(amount, payload, topubkeyhash);
+                apiResult = CheckRecallMortgage(amount, payload, frompubhash);
+                break;
+            case 0x14:
+            case 0x15:
+                try {
+                    StableCoinConsensusOperation operation =
+                            StableCoinConsensusOperation.fromJson(payload);
+                    StableCoinConsensusOperation.OperationType expected = type == 0x14
+                            ? StableCoinConsensusOperation.OperationType.MINT
+                            : StableCoinConsensusOperation.OperationType.REDEEM;
+                    if (operation.getOperationType() != expected) {
+                        throw new IllegalArgumentException("operationType does not match transaction type");
+                    }
+                    apiResult.setCode(2000);
+                    apiResult.setMessage("SUCCESS");
+                } catch (RuntimeException e) {
+                    apiResult.setCode(5000);
+                    apiResult.setMessage("Stablecoin payload check error");
+                }
                 break;
         }
         return apiResult;
