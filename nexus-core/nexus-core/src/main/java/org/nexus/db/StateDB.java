@@ -1286,6 +1286,10 @@ public class StateDB implements ApplicationListener<AccountUpdatedEvent> {
         if (sender && account.getBalance() < tx.getFeeExact()) {
             throw new IllegalArgumentException("cached replay has insufficient balance for channel fee");
         }
+        if (sender && (tx.nonce <= account.getNonce()
+                || tx.nonce > TransactionCheck.MAX_TX_NONCE)) {
+            throw new IllegalArgumentException("cached replay sender nonce is out of range");
+        }
         ChannelConsensusUpdate update = parsed.update();
         long delta = sender ? Math.negateExact(tx.getFeeExact()) : 0L;
         if (participant1) {
@@ -1350,6 +1354,9 @@ public class StateDB implements ApplicationListener<AccountUpdatedEvent> {
         }
         if (account.getBalance() < tx.getFeeExact()) {
             throw new IllegalArgumentException("cached replay has insufficient balance for redeem fee");
+        }
+        if (tx.nonce <= account.getNonce() || tx.nonce > TransactionCheck.MAX_TX_NONCE) {
+            throw new IllegalArgumentException("cached replay sender nonce is out of range");
         }
         long returned = operation.previousState()
                 .withRedeem(tx.amount, tx.height).returnedCollateral();
