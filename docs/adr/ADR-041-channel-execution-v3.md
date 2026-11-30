@@ -9,6 +9,8 @@
 
 `nexus.payment.channel.activation-height` 默认 `Long.MAX_VALUE`，与 BATCH 的 `nexus.payment.extension.activation-height` 独立。代码合入不激活；BATCH 开关不得放行通道，通道开关也不得放行 BATCH 或其他扩展。
 
+本 PR 同时修正 `AddressRule` 的地址版本字节（0x00→0x01）。这是区块有效性规则变更：所有节点必须使用同版本升级，混合版本会对含非 DEPOSIT 交易的区块产生接受/拒绝分歧，不能滚动混跑。
+
 本补丁把 update/close 的 `to` 绑定到 `channelKey`，并把 previous/tip 限定在精确祖先链上，属于共识规则变更。它只能部署到**从未执行过通道交易**的网络（`activation-height` 为 `Long.MAX_VALUE` 或从未到达）。若某网络在旧格式（update/close 的 `to` 全零）下已产生已执行交易，新 tip 查询看不到这些旧交易，旧双签 payload 可能被重新包装成 close 造成二次结算；这种网络必须先生成并迁移链尖索引，或保持通道永久禁用，**换一个新的激活高度不足以修复**。部署前必须核对每个网络的通道激活配置与该链实际通道交易数。
 
 ## 2. 状态与链接
