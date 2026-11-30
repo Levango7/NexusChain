@@ -2,8 +2,7 @@ package org.nexus.core;
 
 import org.junit.jupiter.api.Test;
 import org.nexus.consensus.finality.FinalityGadget;
-import org.nexus.core.validate.AccountRule;
-import org.nexus.core.validate.CoinbaseRule;
+import org.nexus.core.validate.CompositeBlockRule;
 import org.nexus.core.validate.Result;
 import org.nexus.db.StateDB;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -139,13 +138,11 @@ class ReorgManagerTest {
     @Test
     void rejectsForkWhenAccountValidationFailsBeforeWritingUncheckedBlocks() {
         StateDB stateDB = forkStateDB();
-        AccountRule accountRule = mock(AccountRule.class);
-        when(accountRule.validateBlock(any())).thenReturn(Result.Error("bad account state"));
-        CoinbaseRule coinbaseRule = mock(CoinbaseRule.class);
+        CompositeBlockRule blockRule = mock(CompositeBlockRule.class);
+        when(blockRule.validateBlock(any())).thenReturn(Result.Error("bad account state"));
 
         ReorgManager reorg = new ReorgManager(stateDB, null, 32);
-        ReflectionTestUtils.setField(reorg, "accountRule", accountRule);
-        ReflectionTestUtils.setField(reorg, "coinbaseRule", coinbaseRule);
+        ReflectionTestUtils.setField(reorg, "blockRule", blockRule);
 
         assertFalse(reorg.handlePotentialFork(block(12, 11)));
         verify(stateDB, never()).writeBlock(any());
@@ -155,18 +152,14 @@ class ReorgManagerTest {
     @Test
     void validatesEveryForkBlockBeforeWriting() {
         StateDB stateDB = forkStateDB();
-        AccountRule accountRule = mock(AccountRule.class);
-        when(accountRule.validateBlock(any())).thenReturn(Result.SUCCESS);
-        CoinbaseRule coinbaseRule = mock(CoinbaseRule.class);
-        when(coinbaseRule.validateBlock(any())).thenReturn(Result.SUCCESS);
+        CompositeBlockRule blockRule = mock(CompositeBlockRule.class);
+        when(blockRule.validateBlock(any())).thenReturn(Result.SUCCESS);
 
         ReorgManager reorg = new ReorgManager(stateDB, null, 32);
-        ReflectionTestUtils.setField(reorg, "accountRule", accountRule);
-        ReflectionTestUtils.setField(reorg, "coinbaseRule", coinbaseRule);
+        ReflectionTestUtils.setField(reorg, "blockRule", blockRule);
 
         assertTrue(reorg.handlePotentialFork(block(12, 11)));
-        verify(accountRule, times(2)).validateBlock(any());
-        verify(coinbaseRule, times(2)).validateBlock(any());
+        verify(blockRule, times(2)).validateBlock(any());
         verify(stateDB, times(2)).writeBlock(any());
     }
 

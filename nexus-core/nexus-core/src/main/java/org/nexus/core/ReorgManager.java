@@ -1,8 +1,7 @@
 package org.nexus.core;
 
 import org.nexus.consensus.finality.FinalityGadget;
-import org.nexus.core.validate.AccountRule;
-import org.nexus.core.validate.CoinbaseRule;
+import org.nexus.core.validate.CompositeBlockRule;
 import org.nexus.core.validate.Result;
 import org.nexus.db.StateDB;
 import org.slf4j.Logger;
@@ -36,13 +35,9 @@ public class ReorgManager {
     private final FinalityGadget finalityGadget;
     private final long epochLength;
 
-    /** Account-level replay validation; production injects the consensus rule bean. */
+    /** Full block-rule validation; production injects the composite consensus rule bean. */
     @Autowired(required = false)
-    private AccountRule accountRule;
-
-    /** Coinbase/fee-conservation validation; production injects the consensus rule bean. */
-    @Autowired(required = false)
-    private CoinbaseRule coinbaseRule;
+    private CompositeBlockRule blockRule;
 
     public ReorgManager(@Autowired(required = false) StateDB stateDB,
                         @Autowired(required = false) FinalityGadget finalityGadget,
@@ -145,19 +140,11 @@ public class ReorgManager {
     }
 
     private Result validateForkBlock(Block block) {
-        if (accountRule != null) {
-            Result result = accountRule.validateBlock(block);
-            if (result == null || !result.isSuccess()) {
-                return result;
-            }
+        if (blockRule == null) {
+            return Result.SUCCESS;
         }
-        if (coinbaseRule != null) {
-            Result result = coinbaseRule.validateBlock(block);
-            if (result == null || !result.isSuccess()) {
-                return result;
-            }
-        }
-        return Result.SUCCESS;
+        Result result = blockRule.validateBlock(block);
+        return result == null ? Result.Error("null validation result") : result;
     }
 
     private void rollbackRejectedFork(long forkHeight) {
