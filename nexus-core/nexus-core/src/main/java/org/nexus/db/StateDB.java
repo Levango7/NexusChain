@@ -1239,6 +1239,9 @@ public class StateDB implements ApplicationListener<AccountUpdatedEvent> {
         if (!sender && !participant1 && !participant2) {
             return accountState;
         }
+        if (sender && account.getBalance() < tx.getFeeExact()) {
+            throw new IllegalArgumentException("cached replay has insufficient balance for channel fee");
+        }
         long delta = sender ? Math.negateExact(tx.getFeeExact()) : 0L;
         if (participant1) {
             delta = Math.addExact(delta, update.getBalance1());
@@ -1307,6 +1310,9 @@ public class StateDB implements ApplicationListener<AccountUpdatedEvent> {
         Account account = accountState.getAccount();
         if (!isSender(tx, account)) {
             return accountState;
+        }
+        if (account.getBalance() < tx.getFeeExact()) {
+            throw new IllegalArgumentException("cached replay has insufficient balance for redeem fee");
         }
         long returned = operation.previousState()
                 .withRedeem(tx.amount, tx.height).returnedCollateral();
