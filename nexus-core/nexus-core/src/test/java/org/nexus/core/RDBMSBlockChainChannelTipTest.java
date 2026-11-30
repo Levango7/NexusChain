@@ -1,18 +1,22 @@
 package org.nexus.core;
 
 import org.h2.jdbcx.JdbcDataSource;
+import com.googlecode.concurrentlinkedhashmap.ConcurrentLinkedHashMap;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.nexus.core.account.Transaction;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.util.Map;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Real H2 rows: channel tips never cross sibling forks or include OPEN. */
 class RDBMSBlockChainChannelTipTest {
@@ -147,6 +151,36 @@ class RDBMSBlockChainChannelTipTest {
         }
 
         assertTx(target, chain.getLatestChannelTransaction(prev, channelKey));
+    }
+
+    @Test
+    void ancestorCacheIsBoundedAndClearedWithData() {
+        byte[] root = h32(1);
+        insertHeader(root, new byte[32], 0, true);
+        byte[] targetBlock = h32(2);
+        insertHeader(targetBlock, root, 1, true);
+        Transaction target = channelTx(100, Transaction.Type.CHANNEL_UPDATE);
+        insertTransaction(target, targetBlock, 0);
+
+        byte[] prev = targetBlock;
+        for (int height = 2; height <= 12; height++) {
+            byte[] block = h32(1000 + height);
+            insertHeader(block, prev, height, true);
+            prev = block;
+        }
+
+        assertTx(target, chain.getLatestChannelTransaction(prev, channelKey));
+        Map<?, ?> populated = (Map<?, ?>) ReflectionTestUtils.getField(chain, "ancestorCache");
+        assertFalse(populated.isEmpty());
+
+        Map<String, Object> tiny = new ConcurrentLinkedHashMap.Builder<String, Object>()
+                .maximumWeightedCapacity(2).build();
+        ReflectionTestUtils.setField(chain, "ancestorCache", tiny);
+        assertTx(target, chain.getLatestChannelTransaction(prev, channelKey));
+        assertTrue(tiny.size() <= 2, "ancestor cache must stay bounded");
+
+        chain.clearData();
+        assertTrue(tiny.isEmpty(), "clearData must drop cached ancestor rows");
     }
 
     @Test

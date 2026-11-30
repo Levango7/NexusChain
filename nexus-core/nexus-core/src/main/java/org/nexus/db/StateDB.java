@@ -18,6 +18,7 @@ import org.nexus.consensus.pow.ProposersFactory;
 import org.nexus.core.Block;
 import org.nexus.core.BlocksCache;
 import org.nexus.core.NexusChainBlockChain;
+import org.nexus.command.TransactionCheck;
 import org.nexus.core.account.Account;
 import org.nexus.core.account.AccountDB;
 import org.nexus.core.account.AccountStoreUnavailableException;
@@ -1119,7 +1120,7 @@ public class StateDB implements ApplicationListener<AccountUpdatedEvent> {
     }
 
     private static void applySenderDebit(Transaction tx, Account account, long debit) {
-        if (tx.nonce <= account.getNonce()) {
+        if (tx.nonce <= account.getNonce() || tx.nonce > TransactionCheck.MAX_TX_NONCE) {
             throw new IllegalArgumentException("cached replay sender nonce is out of range");
         }
         if (account.getBalance() < debit) {
@@ -1139,29 +1140,40 @@ public class StateDB implements ApplicationListener<AccountUpdatedEvent> {
         account.setBlockHeight(tx.height);
     }
 
-    private ChannelConsensusUpdate channelUpdate(Transaction tx) {
+    private record ParsedChannelUpdate(ChannelConsensusUpdate update, byte[] channelKey,
+                                       String participant1Hex, String participant2Hex) {
+    }
+
+    private record ParsedBatch(long total, Map<String, Long> creditsByHash) {
+    }
+
+    private ParsedChannelUpdate channelUpdate(Transaction tx) {
         String key = "channel:" + tx.getHashHexString();
         Object cached = paymentPayloadCache.get(key);
-        if (cached instanceof ChannelConsensusUpdate update) {
-            return update;
+        if (cached instanceof ParsedChannelUpdate parsed) {
+            return parsed;
         }
-        ChannelConsensusUpdate parsed = ChannelConsensusUpdate.fromJson(tx.payload);
-        if (parsed == null) {
+        ChannelConsensusUpdate update = ChannelConsensusUpdate.fromJson(tx.payload);
+        if (update == null) {
             throw new IllegalArgumentException("cached channel payload is missing");
         }
-        parsed.verifySignatures();
+        update.verifySignatures();
+        ParsedChannelUpdate parsed = new ParsedChannelUpdate(
+                update,
+                ChannelExecutionKernel.channelKey(update.getChannelId()),
+                Hex.encodeHexString(RipemdUtility.ripemd160(
+                        SHA3Utility.keccak256(update.publicKey1Bytes()))),
+                Hex.encodeHexString(RipemdUtility.ripemd160(
+                        SHA3Utility.keccak256(update.publicKey2Bytes()))));
         paymentPayloadCache.put(key, parsed);
         return parsed;
     }
 
-    private List<BatchTransferPayload.TransferItem> batchItems(Transaction tx) {
+    private ParsedBatch batchPayload(Transaction tx) {
         String key = "batch:" + tx.getHashHexString();
         Object cached = paymentPayloadCache.get(key);
-        if (cached instanceof List<?> cachedItems) {
-            @SuppressWarnings("unchecked")
-            List<BatchTransferPayload.TransferItem> items =
-                    (List<BatchTransferPayload.TransferItem>) cachedItems;
-            return items;
+        if (cached instanceof ParsedBatch parsed) {
+            return parsed;
         }
         List<BatchTransferPayload.TransferItem> items = BatchTransferPayload.parse(tx.payload);
         BatchTransferPayload.validate(items, MAX_BATCH_RECIPIENTS, MAX_BATCH_TOTAL_AMOUNT);
@@ -1169,13 +1181,18 @@ public class StateDB implements ApplicationListener<AccountUpdatedEvent> {
         if (tx.amount != total) {
             throw new IllegalArgumentException("cached replay batch amount does not match payload total");
         }
+        Map<String, Long> credits = new HashMap<>();
         for (BatchTransferPayload.TransferItem item : items) {
             if (KeystoreAction.verifyAddress(item.getAddress()) != 0) {
                 throw new IllegalArgumentException("cached replay batch recipient address is invalid");
             }
+            String recipientHex = Hex.encodeHexString(
+                    KeystoreAction.addressToPubkeyHash(item.getAddress()));
+            credits.merge(recipientHex, item.getAmount(), Math::addExact);
         }
-        paymentPayloadCache.put(key, items);
-        return items;
+        ParsedBatch parsed = new ParsedBatch(total, Map.copyOf(credits));
+        paymentPayloadCache.put(key, parsed);
+        return parsed;
     }
 
     private StableCoinConsensusOperation stableOperation(
@@ -1224,12 +1241,18 @@ public class StateDB implements ApplicationListener<AccountUpdatedEvent> {
     /** Cached-parent materialization for CHANNEL_UPDATE: only the fee payer changes. */
     private AccountState applyChannelUpdate(Transaction tx, AccountState accountState) {
         requireSenderEnvelope(tx, tx.amount, false);
-        ChannelConsensusUpdate update = channelUpdate(tx);
-        if (!Arrays.equals(tx.to, ChannelExecutionKernel.channelKey(update.getChannelId()))) {
+        ParsedChannelUpdate parsed = channelUpdate(tx);
+        if (!Arrays.equals(tx.to, parsed.channelKey())) {
             throw new IllegalArgumentException("cached channel update does not address its channel key");
         }
+        String txSenderHex = Hex.encodeHexString(senderHash(tx));
+        if (!txSenderHex.equals(parsed.participant1Hex())
+                && !txSenderHex.equals(parsed.participant2Hex())) {
+            throw new IllegalArgumentException("cached channel fee payer is not a participant");
+        }
         Account account = accountState.getAccount();
-        if (!isSender(tx, account)) {
+        if (account.getPubkeyHash() == null
+                || !txSenderHex.equals(Hex.encodeHexString(account.getPubkeyHash()))) {
             return accountState;
         }
         applySenderDebit(tx, account, tx.getFeeExact());
@@ -1240,25 +1263,34 @@ public class StateDB implements ApplicationListener<AccountUpdatedEvent> {
     /** Cached-parent materialization for CHANNEL_CLOSE: fee plus signed final balances. */
     private AccountState applyChannelClose(Transaction tx, AccountState accountState) {
         requireSenderEnvelope(tx, tx.amount, false);
-        ChannelConsensusUpdate update = channelUpdate(tx);
-        if (!Arrays.equals(tx.to, ChannelExecutionKernel.channelKey(update.getChannelId()))) {
+        ParsedChannelUpdate parsed = channelUpdate(tx);
+        if (!Arrays.equals(tx.to, parsed.channelKey())) {
             throw new IllegalArgumentException("cached channel close does not address its channel key");
         }
         Account account = accountState.getAccount();
         if (account.getPubkeyHash() == null) {
             return accountState;
         }
-        boolean sender = isSender(tx, account);
-        boolean participant1 = Arrays.equals(account.getPubkeyHash(),
-                RipemdUtility.ripemd160(SHA3Utility.keccak256(update.publicKey1Bytes())));
-        boolean participant2 = Arrays.equals(account.getPubkeyHash(),
-                RipemdUtility.ripemd160(SHA3Utility.keccak256(update.publicKey2Bytes())));
+        String accountHex = Hex.encodeHexString(account.getPubkeyHash());
+        String txSenderHex = Hex.encodeHexString(senderHash(tx));
+        if (!txSenderHex.equals(parsed.participant1Hex())
+                && !txSenderHex.equals(parsed.participant2Hex())) {
+            throw new IllegalArgumentException("cached channel fee payer is not a participant");
+        }
+        boolean sender = accountHex.equals(txSenderHex);
+        boolean participant1 = accountHex.equals(parsed.participant1Hex());
+        boolean participant2 = accountHex.equals(parsed.participant2Hex());
         if (!sender && !participant1 && !participant2) {
             return accountState;
         }
         if (sender && account.getBalance() < tx.getFeeExact()) {
             throw new IllegalArgumentException("cached replay has insufficient balance for channel fee");
         }
+        if (sender && (tx.nonce <= account.getNonce()
+                || tx.nonce > TransactionCheck.MAX_TX_NONCE)) {
+            throw new IllegalArgumentException("cached replay sender nonce is out of range");
+        }
+        ChannelConsensusUpdate update = parsed.update();
         long delta = sender ? Math.negateExact(tx.getFeeExact()) : 0L;
         if (participant1) {
             delta = Math.addExact(delta, update.getBalance1());
@@ -1277,29 +1309,21 @@ public class StateDB implements ApplicationListener<AccountUpdatedEvent> {
     /** Cached-parent materialization for BATCH_TRANSFER: sender debit plus recipient credits. */
     private AccountState applyBatchTransfer(Transaction tx, AccountState accountState) {
         requireSenderEnvelope(tx, tx.amount, true);
-        List<BatchTransferPayload.TransferItem> items = batchItems(tx);
+        ParsedBatch parsed = batchPayload(tx);
         Account account = accountState.getAccount();
         if (account.getPubkeyHash() == null) {
             return accountState;
         }
+        String accountHex = Hex.encodeHexString(account.getPubkeyHash());
         boolean sender = isSender(tx, account);
-        boolean recipient = false;
-        long credit = 0L;
-        for (BatchTransferPayload.TransferItem item : items) {
-            byte[] recipientHash = KeystoreAction.addressToPubkeyHash(item.getAddress());
-            if (Arrays.equals(recipientHash, account.getPubkeyHash())) {
-                credit = Math.addExact(credit, item.getAmount());
-                recipient = true;
-            }
-        }
-        if (!sender && !recipient) {
+        Long credit = parsed.creditsByHash().get(accountHex);
+        if (!sender && credit == null) {
             return accountState;
         }
         if (sender) {
-            long total = BatchTransferPayload.getTotalAmount(items);
-            applySenderDebit(tx, account, Math.addExact(total, tx.getFeeExact()));
+            applySenderDebit(tx, account, Math.addExact(parsed.total(), tx.getFeeExact()));
         }
-        if (recipient) {
+        if (credit != null) {
             applyCredit(tx, account, credit);
         }
         accountState.setAccount(account);
@@ -1330,6 +1354,9 @@ public class StateDB implements ApplicationListener<AccountUpdatedEvent> {
         }
         if (account.getBalance() < tx.getFeeExact()) {
             throw new IllegalArgumentException("cached replay has insufficient balance for redeem fee");
+        }
+        if (tx.nonce <= account.getNonce() || tx.nonce > TransactionCheck.MAX_TX_NONCE) {
+            throw new IllegalArgumentException("cached replay sender nonce is out of range");
         }
         long returned = operation.previousState()
                 .withRedeem(tx.amount, tx.height).returnedCollateral();
