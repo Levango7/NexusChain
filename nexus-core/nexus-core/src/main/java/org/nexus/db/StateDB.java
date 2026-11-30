@@ -24,7 +24,9 @@ import org.nexus.core.account.AccountStoreUnavailableException;
 import org.nexus.core.account.Transaction;
 import org.nexus.core.payment.BatchTransferPayload;
 import org.nexus.core.payment.ChannelConsensusUpdate;
+import org.nexus.core.payment.ChannelExecutionKernel;
 import org.nexus.core.payment.StableCoinConsensusOperation;
+import org.nexus.core.payment.StableCoinExecutionKernel;
 import org.nexus.keystore.wallet.KeystoreAction;
 import org.nexus.core.event.AccountUpdateFailedEvent;
 import org.nexus.core.event.AccountUpdatedEvent;
@@ -56,10 +58,18 @@ public class StateDB implements ApplicationListener<AccountUpdatedEvent> {
     private static final Logger logger = LoggerFactory.getLogger(StateDB.class);
     private static final JSONEncodeDecoder codec = new JSONEncodeDecoder();
     private static final int BLOCKS_PER_UPDATE_LOWER_BOUNDS = 4096;
+    private static final int MAX_BATCH_RECIPIENTS = 100;
+    private static final long MAX_BATCH_TOTAL_AMOUNT = 100_000_000_000L;
+    private static final int PAYMENT_PAYLOAD_CACHE_SIZE = 4096;
 
     // 区块相对于已持久化的账本产生状态变更的账户
     // block hash -> public key hash -> account
     private Map<String, Map<String, AccountState>> cache;
+
+    // 已解析并做过廉价一致性校验的支付扩展 payload，避免按账户重复 JSON 解析。
+    private final Map<String, Object> paymentPayloadCache =
+            new ConcurrentLinkedHashMap.Builder<String, Object>()
+                    .maximumWeightedCapacity(PAYMENT_PAYLOAD_CACHE_SIZE).build();
 
     // 区块的后续确认
     private Map<String, Set<String>> confirms;
@@ -811,7 +821,14 @@ public class StateDB implements ApplicationListener<AccountUpdatedEvent> {
         // 如果缓存不存在则进行回溯
         AccountState account = getAccountUnsafe(header.hashPrevBlock, publicKeyHash);
         if (account == null) {
-            return null;
+            boolean confirmedParent = Arrays.equals(header.hashPrevBlock, latestConfirmed.getHash());
+            if (!confirmedParent && blocksCache.getBlock(header.hashPrevBlock) == null) {
+                // 父块不在本分叉可解析范围内：该分叉不可用，按既有约定返回 null。
+                return null;
+            }
+            // 父块在缓存/已确认范围内却拿不到状态：这是状态不可得，不是账户不存在。
+            throw new AccountStoreUnavailableException(
+                    "cached block ancestor state unavailable at height " + header.nHeight);
         }
         Block block = blocksCache.getBlock(blockHash);
         // 把这个区块的事务应用到上一个区块获取的 account，生成新的 account
@@ -820,8 +837,10 @@ public class StateDB implements ApplicationListener<AccountUpdatedEvent> {
         }
         AccountState res = applyTransactions(block.body, account.copy());
         if (res == null) {
-            throw new AccountStoreUnavailableException(
-                    "cached block account replay failed at height " + block.nHeight);
+            // 确定性重放失败：不缓存 null，也不伪装成存储故障；由调用方按无效区块拒绝。
+            logger.error("cached block account replay failed at height " + block.nHeight
+                    + " for account " + accountKey);
+            return null;
         }
         if (!cache.containsKey(blockKey)) {
             cache.put(blockKey, new ConcurrentHashMap<>());
@@ -1064,7 +1083,28 @@ public class StateDB implements ApplicationListener<AccountUpdatedEvent> {
                 && Arrays.equals(senderHash(tx), account.getPubkeyHash());
     }
 
+    private static void requireSenderEnvelope(Transaction tx, long amount, boolean allowAmount) {
+        if (tx.from == null || tx.from.length != 32) {
+            throw new IllegalArgumentException("cached replay sender public key is invalid");
+        }
+        if (tx.to == null || tx.to.length != 20) {
+            throw new IllegalArgumentException("cached replay recipient is invalid");
+        }
+        if (!allowAmount && amount != 0) {
+            throw new IllegalArgumentException("cached replay amount must be zero");
+        }
+        if (allowAmount && amount <= 0) {
+            throw new IllegalArgumentException("cached replay amount must be positive");
+        }
+        if (tx.getFeeExact() < 0) {
+            throw new IllegalArgumentException("cached replay fee must be non-negative");
+        }
+    }
+
     private static void applySenderDebit(Transaction tx, Account account, long debit) {
+        if (tx.nonce <= account.getNonce()) {
+            throw new IllegalArgumentException("cached replay sender nonce is out of range");
+        }
         if (account.getBalance() < debit) {
             throw new IllegalArgumentException("cached replay has insufficient sender balance");
         }
@@ -1073,8 +1113,88 @@ public class StateDB implements ApplicationListener<AccountUpdatedEvent> {
         account.setBlockHeight(tx.height);
     }
 
+    private static void applyCredit(Transaction tx, Account account, long credit) {
+        long balance = Math.addExact(account.getBalance(), credit);
+        if (balance < 0) {
+            throw new IllegalArgumentException("cached replay would produce a negative balance");
+        }
+        account.setBalance(balance);
+        account.setBlockHeight(tx.height);
+    }
+
+    private ChannelConsensusUpdate channelUpdate(Transaction tx) {
+        String key = "channel:" + tx.getHashHexString();
+        Object cached = paymentPayloadCache.get(key);
+        if (cached instanceof ChannelConsensusUpdate update) {
+            return update;
+        }
+        ChannelConsensusUpdate parsed = ChannelConsensusUpdate.fromJson(tx.payload);
+        if (parsed == null) {
+            throw new IllegalArgumentException("cached channel payload is missing");
+        }
+        parsed.verifySignatures();
+        paymentPayloadCache.put(key, parsed);
+        return parsed;
+    }
+
+    private List<BatchTransferPayload.TransferItem> batchItems(Transaction tx) {
+        String key = "batch:" + tx.getHashHexString();
+        Object cached = paymentPayloadCache.get(key);
+        if (cached instanceof List<?> cachedItems) {
+            @SuppressWarnings("unchecked")
+            List<BatchTransferPayload.TransferItem> items =
+                    (List<BatchTransferPayload.TransferItem>) cachedItems;
+            return items;
+        }
+        List<BatchTransferPayload.TransferItem> items = BatchTransferPayload.parse(tx.payload);
+        BatchTransferPayload.validate(items, MAX_BATCH_RECIPIENTS, MAX_BATCH_TOTAL_AMOUNT);
+        long total = BatchTransferPayload.getTotalAmount(items);
+        if (tx.amount != total) {
+            throw new IllegalArgumentException("cached replay batch amount does not match payload total");
+        }
+        for (BatchTransferPayload.TransferItem item : items) {
+            if (KeystoreAction.verifyAddress(item.getAddress()) != 0) {
+                throw new IllegalArgumentException("cached replay batch recipient address is invalid");
+            }
+        }
+        paymentPayloadCache.put(key, items);
+        return items;
+    }
+
+    private StableCoinConsensusOperation stableOperation(
+            Transaction tx, Transaction.Type expectedType) {
+        String key = "stable:" + tx.getHashHexString();
+        Object cached = paymentPayloadCache.get(key);
+        StableCoinConsensusOperation operation;
+        if (cached instanceof StableCoinConsensusOperation cachedOperation) {
+            operation = cachedOperation;
+        } else {
+            operation = StableCoinConsensusOperation.fromJson(tx.payload);
+            if (operation == null) {
+                throw new IllegalArgumentException("cached stablecoin payload is missing");
+            }
+            StableCoinConsensusOperation.OperationType expected =
+                    expectedType == Transaction.Type.MINT_STABLECOIN
+                            ? StableCoinConsensusOperation.OperationType.MINT
+                            : StableCoinConsensusOperation.OperationType.REDEEM;
+            if (operation.getOperationType() != expected) {
+                throw new IllegalArgumentException("cached stablecoin payload type mismatch");
+            }
+            requireSenderEnvelope(tx, tx.amount, true);
+            byte[] expectedTo = operation.hasPrevious()
+                    ? StableCoinExecutionKernel.positionKey(operation.getPositionId())
+                    : new byte[20];
+            if (!Arrays.equals(tx.to, expectedTo)) {
+                throw new IllegalArgumentException("cached stablecoin recipient does not match position key");
+            }
+            paymentPayloadCache.put(key, operation);
+        }
+        return operation;
+    }
+
     /** Cached-parent materialization for CHANNEL_OPEN: sender pays amount + fee. */
     private AccountState applyChannelOpen(Transaction tx, AccountState accountState) {
+        requireSenderEnvelope(tx, tx.amount, true);
         Account account = accountState.getAccount();
         if (!isSender(tx, account)) {
             return accountState;
@@ -1086,6 +1206,11 @@ public class StateDB implements ApplicationListener<AccountUpdatedEvent> {
 
     /** Cached-parent materialization for CHANNEL_UPDATE: only the fee payer changes. */
     private AccountState applyChannelUpdate(Transaction tx, AccountState accountState) {
+        requireSenderEnvelope(tx, tx.amount, false);
+        ChannelConsensusUpdate update = channelUpdate(tx);
+        if (!Arrays.equals(tx.to, ChannelExecutionKernel.channelKey(update.getChannelId()))) {
+            throw new IllegalArgumentException("cached channel update does not address its channel key");
+        }
         Account account = accountState.getAccount();
         if (!isSender(tx, account)) {
             return accountState;
@@ -1097,11 +1222,15 @@ public class StateDB implements ApplicationListener<AccountUpdatedEvent> {
 
     /** Cached-parent materialization for CHANNEL_CLOSE: fee plus signed final balances. */
     private AccountState applyChannelClose(Transaction tx, AccountState accountState) {
+        requireSenderEnvelope(tx, tx.amount, false);
+        ChannelConsensusUpdate update = channelUpdate(tx);
+        if (!Arrays.equals(tx.to, ChannelExecutionKernel.channelKey(update.getChannelId()))) {
+            throw new IllegalArgumentException("cached channel close does not address its channel key");
+        }
         Account account = accountState.getAccount();
         if (account.getPubkeyHash() == null) {
             return accountState;
         }
-        ChannelConsensusUpdate update = ChannelConsensusUpdate.fromJson(tx.payload);
         boolean sender = isSender(tx, account);
         boolean participant1 = Arrays.equals(account.getPubkeyHash(),
                 RipemdUtility.ripemd160(SHA3Utility.keccak256(update.publicKey1Bytes())));
@@ -1117,8 +1246,7 @@ public class StateDB implements ApplicationListener<AccountUpdatedEvent> {
         if (participant2) {
             delta = Math.addExact(delta, update.getBalance2());
         }
-        account.setBalance(Math.addExact(account.getBalance(), delta));
-        account.setBlockHeight(tx.height);
+        applyCredit(tx, account, delta);
         if (sender) {
             account.setNonce(tx.nonce);
         }
@@ -1128,29 +1256,31 @@ public class StateDB implements ApplicationListener<AccountUpdatedEvent> {
 
     /** Cached-parent materialization for BATCH_TRANSFER: sender debit plus recipient credits. */
     private AccountState applyBatchTransfer(Transaction tx, AccountState accountState) {
+        requireSenderEnvelope(tx, tx.amount, true);
+        List<BatchTransferPayload.TransferItem> items = batchItems(tx);
         Account account = accountState.getAccount();
         if (account.getPubkeyHash() == null) {
             return accountState;
         }
-        List<BatchTransferPayload.TransferItem> items = BatchTransferPayload.parse(tx.payload);
-        long total = BatchTransferPayload.getTotalAmount(items);
         boolean sender = isSender(tx, account);
-        long delta = sender ? Math.negateExact(Math.addExact(total, tx.getFeeExact())) : 0L;
         boolean recipient = false;
+        long credit = 0L;
         for (BatchTransferPayload.TransferItem item : items) {
             byte[] recipientHash = KeystoreAction.addressToPubkeyHash(item.getAddress());
             if (Arrays.equals(recipientHash, account.getPubkeyHash())) {
-                delta = Math.addExact(delta, item.getAmount());
+                credit = Math.addExact(credit, item.getAmount());
                 recipient = true;
             }
         }
         if (!sender && !recipient) {
             return accountState;
         }
-        account.setBalance(Math.addExact(account.getBalance(), delta));
-        account.setBlockHeight(tx.height);
         if (sender) {
-            account.setNonce(tx.nonce);
+            long total = BatchTransferPayload.getTotalAmount(items);
+            applySenderDebit(tx, account, Math.addExact(total, tx.getFeeExact()));
+        }
+        if (recipient) {
+            applyCredit(tx, account, credit);
         }
         accountState.setAccount(account);
         return accountState;
@@ -1158,11 +1288,12 @@ public class StateDB implements ApplicationListener<AccountUpdatedEvent> {
 
     /** Cached-parent materialization for MINT_STABLECOIN: collateral and fee leave the sender. */
     private AccountState applyStableCoinMint(Transaction tx, AccountState accountState) {
+        StableCoinConsensusOperation operation = stableOperation(
+                tx, Transaction.Type.MINT_STABLECOIN);
         Account account = accountState.getAccount();
         if (!isSender(tx, account)) {
             return accountState;
         }
-        StableCoinConsensusOperation operation = StableCoinConsensusOperation.fromJson(tx.payload);
         applySenderDebit(tx, account,
                 Math.addExact(operation.getCollateral(), tx.getFeeExact()));
         accountState.setAccount(account);
@@ -1171,17 +1302,16 @@ public class StateDB implements ApplicationListener<AccountUpdatedEvent> {
 
     /** Cached-parent materialization for REDEEM_STABLECOIN: signed previous state yields the return. */
     private AccountState applyStableCoinRedeem(Transaction tx, AccountState accountState) {
+        StableCoinConsensusOperation operation = stableOperation(
+                tx, Transaction.Type.REDEEM_STABLECOIN);
         Account account = accountState.getAccount();
         if (!isSender(tx, account)) {
             return accountState;
         }
-        StableCoinConsensusOperation operation = StableCoinConsensusOperation.fromJson(tx.payload);
         long returned = operation.previousState()
                 .withRedeem(tx.amount, tx.height).returnedCollateral();
-        long delta = Math.subtractExact(returned, tx.getFeeExact());
-        account.setBalance(Math.addExact(account.getBalance(), delta));
+        applyCredit(tx, account, Math.subtractExact(returned, tx.getFeeExact()));
         account.setNonce(tx.nonce);
-        account.setBlockHeight(tx.height);
         accountState.setAccount(account);
         return accountState;
     }
@@ -1358,6 +1488,9 @@ public class StateDB implements ApplicationListener<AccountUpdatedEvent> {
                     return null;
                 }
                 account = applyTransaction(transaction, account);
+            } catch (AccountStoreUnavailableException | org.springframework.dao.DataAccessException e) {
+                // 真实存储故障必须保留重试语义，不能降级成"无效区块"。
+                throw e;
             } catch (Exception e) {
                 logger.error("applyTransaction failed, aborting batch", e);
                 return null;

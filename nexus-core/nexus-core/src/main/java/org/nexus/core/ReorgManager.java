@@ -1,6 +1,9 @@
 package org.nexus.core;
 
 import org.nexus.consensus.finality.FinalityGadget;
+import org.nexus.core.validate.AccountRule;
+import org.nexus.core.validate.CoinbaseRule;
+import org.nexus.core.validate.Result;
 import org.nexus.db.StateDB;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -32,6 +35,14 @@ public class ReorgManager {
     private final StateDB stateDB;
     private final FinalityGadget finalityGadget;
     private final long epochLength;
+
+    /** Account-level replay validation; production injects the consensus rule bean. */
+    @Autowired(required = false)
+    private AccountRule accountRule;
+
+    /** Coinbase/fee-conservation validation; production injects the consensus rule bean. */
+    @Autowired(required = false)
+    private CoinbaseRule coinbaseRule;
 
     public ReorgManager(@Autowired(required = false) StateDB stateDB,
                         @Autowired(required = false) FinalityGadget finalityGadget,
@@ -70,12 +81,17 @@ public class ReorgManager {
         Block cur = tip;
         Block forkPoint = null;
         while (cur != null) {
+            // 先收集当前块，再判断父块是否为本地分叉点；否则会漏掉紧邻分叉点的
+            // 第一个区块，回滚后写入 tip 时父块已不在缓存，整次切换静默失败。
+            forkChain.add(0, cur);  // 前插保持高度升序
             Block parent = stateDB.getBlock(cur.hashPrevBlock);
-            if (parent != null && parent.nHeight <= localBest.nHeight) {
+            if (parent == null) {
+                break;
+            }
+            if (parent.nHeight <= localBest.nHeight) {
                 forkPoint = parent;
                 break;
             }
-            forkChain.add(0, cur);  // 前插保持高度升序
             cur = parent;
         }
 
@@ -100,9 +116,25 @@ public class ReorgManager {
         stateDB.rollbackTo(forkHeight);
         log.info("Fork switch: rolled back to height={}, writing {} blocks", forkHeight, forkChain.size());
 
-        // 6) 写入分叉长链（状态重放由 writeBlock 内部完成）
+        // 6) 逐块重放校验后再写入：此前 tip 是在父块缺失阶段失败的，尚未经过
+        //    Signature/Account/Coinbase 校验，直接 writeBlock 会让未验证状态进入
+        //    缓存并被子块物化信任。校验失败时回滚到分叉点并放弃本次切换。
         int written = 0;
         for (Block b : forkChain) {
+            Result validation;
+            try {
+                validation = validateForkBlock(b);
+            } catch (RuntimeException e) {
+                log.error("Fork REJECTED at height {}: fork block validation failed", b.nHeight, e);
+                rollbackRejectedFork(forkHeight);
+                return false;
+            }
+            if (validation == null || !validation.isSuccess()) {
+                log.error("Fork REJECTED at height {}: {}", b.nHeight,
+                        validation == null ? "null validation result" : validation.getMessage());
+                rollbackRejectedFork(forkHeight);
+                return false;
+            }
             stateDB.writeBlock(b);
             written++;
         }
@@ -110,6 +142,30 @@ public class ReorgManager {
                 written,
                 stateDB.getBestBlock() == null ? 0 : stateDB.getBestBlock().nHeight);
         return true;
+    }
+
+    private Result validateForkBlock(Block block) {
+        if (accountRule != null) {
+            Result result = accountRule.validateBlock(block);
+            if (result == null || !result.isSuccess()) {
+                return result;
+            }
+        }
+        if (coinbaseRule != null) {
+            Result result = coinbaseRule.validateBlock(block);
+            if (result == null || !result.isSuccess()) {
+                return result;
+            }
+        }
+        return Result.SUCCESS;
+    }
+
+    private void rollbackRejectedFork(long forkHeight) {
+        try {
+            stateDB.rollbackTo(forkHeight);
+        } catch (RuntimeException e) {
+            log.error("Fork rollback after rejected validation failed at height {}", forkHeight, e);
+        }
     }
 
     /** 由检查点区块高度推导所属 epoch（与 FinalityCoordinator 语义一致：epochLength 配置注入）。 */

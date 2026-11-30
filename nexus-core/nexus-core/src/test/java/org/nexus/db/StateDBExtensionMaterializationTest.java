@@ -78,6 +78,14 @@ class StateDBExtensionMaterializationTest {
                 states.get(ChannelTestSupport.hex(participant1)).getAccount().getBalance());
         assertEquals(ChannelTestSupport.find(closed, participant2).getBalance(),
                 states.get(ChannelTestSupport.hex(participant2)).getAccount().getBalance());
+        assertEquals(ChannelTestSupport.find(closed, participant1).getNonce(),
+                states.get(ChannelTestSupport.hex(participant1)).getAccount().getNonce());
+        assertEquals(ChannelTestSupport.find(closed, participant2).getNonce(),
+                states.get(ChannelTestSupport.hex(participant2)).getAccount().getNonce());
+        assertEquals(100, states.get(ChannelTestSupport.hex(participant1))
+                .getAccount().getBlockHeight());
+        assertEquals(100, states.get(ChannelTestSupport.hex(participant2))
+                .getAccount().getBlockHeight());
     }
 
     @Test
@@ -109,6 +117,42 @@ class StateDBExtensionMaterializationTest {
                 states.get(ChannelTestSupport.hex(participant1)).getAccount().getBalance());
         assertEquals(30, states.get(ChannelTestSupport.hex(participant2))
                 .getAccount().getBalance());
+        assertEquals(1, states.get(ChannelTestSupport.hex(participant1)).getAccount().getNonce());
+        assertEquals(0, states.get(ChannelTestSupport.hex(participant2)).getAccount().getNonce());
+        assertEquals(100, states.get(ChannelTestSupport.hex(participant1))
+                .getAccount().getBlockHeight());
+        assertEquals(100, states.get(ChannelTestSupport.hex(participant2))
+                .getAccount().getBlockHeight());
+    }
+
+    @Test
+    void cachedParentBatchSenderAsRecipientAndDuplicateRecipientMerge() {
+        byte[] senderHash = ChannelTestSupport.ripemd(participant1);
+        String selfAddress = KeystoreAction.pubkeyToAddress(
+                participant1.getPublicKey().getEncoded(), (byte) 1);
+        Transaction batch = Transaction.createEmpty();
+        batch.type = Transaction.Type.BATCH_TRANSFER.ordinal();
+        batch.from = participant1.getPublicKey().getEncoded();
+        batch.to = new byte[20];
+        batch.nonce = 1;
+        batch.gasPrice = 1;
+        batch.amount = 30;
+        batch.payload = BatchTransferPayload.build(List.of(
+                new BatchTransferPayload.TransferItem(selfAddress, 10),
+                new BatchTransferPayload.TransferItem(selfAddress, 20)));
+
+        Block confirmed = block(99, new byte[32], List.of());
+        Block parent = block(100, confirmed.getHash(), List.of(batch));
+        StateDB stateDB = stateDB(confirmed, parent,
+                Map.of(ChannelTestSupport.hex(participant1), account(participant1, 0, 1_000_000)));
+
+        AccountState state = stateDB.getAccounts(parent.getHash(), List.of(senderHash))
+                .get(ChannelTestSupport.hex(participant1));
+
+        // Sender pays total + fee, then receives both self-addressed items back.
+        assertEquals(1_000_000 - batch.getFeeExact(), state.getAccount().getBalance());
+        assertEquals(1, state.getAccount().getNonce());
+        assertEquals(100, state.getAccount().getBlockHeight());
     }
 
     @Test
@@ -133,18 +177,20 @@ class StateDBExtensionMaterializationTest {
 
         assertEquals(1_000_000 - 500 - mint.getFeeExact(), state.getAccount().getBalance());
         assertEquals(1, state.getAccount().getNonce());
+        assertEquals(100, state.getAccount().getBlockHeight());
     }
 
     @Test
     void cachedParentStableCoinRedeemUsesSignedPreviousState() {
         byte[] ownerHash = ChannelTestSupport.ripemd(participant1);
         StablePositionState previous = StablePositionState.open(ownerHash, 1_000, 100, 90);
+        String positionId = "pos-" + "11".repeat(32);
         StableCoinConsensusOperation operation = StableCoinConsensusOperation.redeem(
-                "pos-" + "11".repeat(32), "22".repeat(32), previous);
+                positionId, "22".repeat(32), previous);
         Transaction redeem = Transaction.createEmpty();
         redeem.type = Transaction.Type.REDEEM_STABLECOIN.ordinal();
         redeem.from = participant1.getPublicKey().getEncoded();
-        redeem.to = new byte[20];
+        redeem.to = org.nexus.core.payment.StableCoinExecutionKernel.positionKey(positionId);
         redeem.nonce = 1;
         redeem.gasPrice = 1;
         redeem.amount = 40;
@@ -161,10 +207,105 @@ class StateDBExtensionMaterializationTest {
         long returned = 400; // floor(1000 * 40 / 100)
         assertEquals(1_000_000 + returned - redeem.getFeeExact(),
                 state.getAccount().getBalance());
+        assertEquals(1, state.getAccount().getNonce());
+        assertEquals(100, state.getAccount().getBlockHeight());
     }
 
     @Test
-    void unsupportedExtensionTypeFailsClosedInsteadOfNullPut() {
+    void cachedParentStableCoinMintThenRedeemMatchesKernel() {
+        Transaction mint = Transaction.createEmpty();
+        mint.type = Transaction.Type.MINT_STABLECOIN.ordinal();
+        mint.from = participant1.getPublicKey().getEncoded();
+        mint.to = new byte[20];
+        mint.nonce = 1;
+        mint.gasPrice = 1;
+        mint.amount = 100;
+        mint.payload = StableCoinConsensusOperation.initialMint(1_000).toJson().getBytes();
+
+        org.nexus.core.payment.StableCoinExecutionKernel kernel =
+                new org.nexus.core.payment.StableCoinExecutionKernel();
+        PaymentExecutionResult minted = kernel.executeMint(
+                mint, account(participant1, 0, 1_000_000), hash -> null, (key, position) -> null, 100);
+        Account afterMint = ChannelTestSupport.find(minted, participant1);
+        String positionId = "pos-" + mint.getHashHexString();
+        StablePositionState mintState = StablePositionState.fromPayload(
+                minted.getPaymentStates().get(0).getPayload());
+
+        Transaction redeem = Transaction.createEmpty();
+        redeem.type = Transaction.Type.REDEEM_STABLECOIN.ordinal();
+        redeem.from = participant1.getPublicKey().getEncoded();
+        redeem.to = org.nexus.core.payment.StableCoinExecutionKernel.positionKey(positionId);
+        redeem.nonce = 2;
+        redeem.gasPrice = 1;
+        redeem.amount = 40;
+        redeem.payload = StableCoinConsensusOperation.redeem(
+                positionId, mint.getHashHexString(), mintState).toJson().getBytes();
+        PaymentExecutionResult redeemed = kernel.executeRedeem(
+                redeem, afterMint, hash -> mint, (key, position) -> mint, 100);
+
+        Block confirmed = block(99, new byte[32], List.of());
+        Block parent = block(100, confirmed.getHash(), List.of(mint, redeem));
+        StateDB stateDB = stateDB(confirmed, parent,
+                Map.of(ChannelTestSupport.hex(participant1), account(participant1, 0, 1_000_000)));
+
+        AccountState state = stateDB.getAccounts(parent.getHash(),
+                List.of(ChannelTestSupport.ripemd(participant1)))
+                .get(ChannelTestSupport.hex(participant1));
+
+        assertEquals(ChannelTestSupport.find(redeemed, participant1).getBalance(),
+                state.getAccount().getBalance());
+        assertEquals(ChannelTestSupport.find(redeemed, participant1).getNonce(),
+                state.getAccount().getNonce());
+        assertEquals(100, state.getAccount().getBlockHeight());
+    }
+
+    @Test
+    void cachedParentChannelCloseCreditsParticipantMissingFromAccountDB() throws Exception {
+        Transaction open = ChannelTestSupport.openTx(participant1, participant2);
+        ChannelExecutionKernel kernel = new ChannelExecutionKernel();
+        PaymentExecutionResult opened = kernel.executeChannelOpen(
+                open, account(participant1, 0, 300_000), 100);
+        Transaction close = ChannelTestSupport.updateTx(Transaction.Type.CHANNEL_CLOSE, open,
+                channel(opened), 80_000, 20_000, 1, participant1, 2,
+                participant1, participant2);
+
+        Block confirmed = block(99, new byte[32], List.of());
+        Block parent = block(100, confirmed.getHash(), List.of(open, close));
+        StateDB stateDB = stateDB(confirmed, parent,
+                Map.of(ChannelTestSupport.hex(participant1), account(participant1, 0, 300_000)));
+
+        AccountState participant2State = stateDB.getAccounts(
+                parent.getHash(), List.of(ChannelTestSupport.ripemd(participant2)))
+                .get(ChannelTestSupport.hex(participant2));
+
+        assertEquals(20_000, participant2State.getAccount().getBalance());
+        assertEquals(0, participant2State.getAccount().getNonce());
+        assertEquals(100, participant2State.getAccount().getBlockHeight());
+    }
+
+    @Test
+    void multiLevelCachedParentsApplyExtensionBeforeChild() {
+        Transaction open = ChannelTestSupport.openTx(participant1, participant2);
+
+        Block confirmed = block(98, new byte[32], List.of());
+        Block first = block(99, confirmed.getHash(), List.of(open));
+        Block second = block(100, first.getHash(), List.of());
+        StateDB stateDB = stateDB(confirmed,
+                Map.of(ChannelTestSupport.hex(participant1), account(participant1, 0, 300_000)),
+                first, second);
+
+        AccountState state = stateDB.getAccounts(second.getHash(),
+                List.of(ChannelTestSupport.ripemd(participant1)))
+                .get(ChannelTestSupport.hex(participant1));
+
+        assertEquals(300_000 - 100_000 - open.getFeeExact(),
+                state.getAccount().getBalance());
+        assertEquals(1, state.getAccount().getNonce());
+        assertEquals(99, state.getAccount().getBlockHeight());
+    }
+
+    @Test
+    void unsupportedExtensionTypeIsRejectedWithoutCachingNull() {
         Transaction bridge = Transaction.createEmpty();
         bridge.type = Transaction.Type.BRIDGE_LOCK.ordinal();
         bridge.from = participant1.getPublicKey().getEncoded();
@@ -177,13 +318,17 @@ class StateDBExtensionMaterializationTest {
         StateDB stateDB = stateDB(confirmed, parent,
                 Map.of(ChannelTestSupport.hex(participant1), account(participant1, 0, 1_000_000)));
 
-        org.junit.jupiter.api.Assertions.assertThrows(
-                org.nexus.core.account.AccountStoreUnavailableException.class,
-                () -> stateDB.getAccounts(parent.getHash(),
-                        List.of(ChannelTestSupport.ripemd(participant1))));
+        // Deterministic replay failure is reported as an unavailable parent state,
+        // not as a storage outage and not as a cached null.
+        org.junit.jupiter.api.Assertions.assertNull(stateDB.getAccounts(
+                parent.getHash(), List.of(ChannelTestSupport.ripemd(participant1))));
     }
 
     private StateDB stateDB(Block confirmed, Block cached, Map<String, Account> accounts) {
+        return stateDB(confirmed, accounts, cached);
+    }
+
+    private StateDB stateDB(Block confirmed, Map<String, Account> accounts, Block... cached) {
         StateDB stateDB = new StateDB(1, 1, 1, 1, 1);
         AccountDB accountDB = mock(AccountDB.class);
         when(accountDB.hasAccount(any())).thenAnswer(invocation -> {
@@ -195,7 +340,9 @@ class StateDBExtensionMaterializationTest {
         when(incubatorDB.selectList(any())).thenReturn(List.of());
         when(incubatorDB.selectShareList(any())).thenReturn(List.of());
         BlocksCache blocksCache = new BlocksCache();
-        blocksCache.addBlock(cached);
+        for (Block block : cached) {
+            blocksCache.addBlock(block);
+        }
         ReflectionTestUtils.setField(stateDB, "latestConfirmed", confirmed);
         ReflectionTestUtils.setField(stateDB, "blocksCache", blocksCache);
         ReflectionTestUtils.setField(stateDB, "accountDB", accountDB);

@@ -2,7 +2,11 @@ package org.nexus.core;
 
 import org.junit.jupiter.api.Test;
 import org.nexus.consensus.finality.FinalityGadget;
+import org.nexus.core.validate.AccountRule;
+import org.nexus.core.validate.CoinbaseRule;
+import org.nexus.core.validate.Result;
 import org.nexus.db.StateDB;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -130,5 +134,54 @@ class ReorgManagerTest {
         ReorgManager reorg = new ReorgManager(stateDB, gadget, 4);
         assertTrue(reorg.handlePotentialFork(block(12, 11)));
         verify(gadget).isFinalized(eq(3L), any());
+    }
+
+    @Test
+    void rejectsForkWhenAccountValidationFailsBeforeWritingUncheckedBlocks() {
+        StateDB stateDB = forkStateDB();
+        AccountRule accountRule = mock(AccountRule.class);
+        when(accountRule.validateBlock(any())).thenReturn(Result.Error("bad account state"));
+        CoinbaseRule coinbaseRule = mock(CoinbaseRule.class);
+
+        ReorgManager reorg = new ReorgManager(stateDB, null, 32);
+        ReflectionTestUtils.setField(reorg, "accountRule", accountRule);
+        ReflectionTestUtils.setField(reorg, "coinbaseRule", coinbaseRule);
+
+        assertFalse(reorg.handlePotentialFork(block(12, 11)));
+        verify(stateDB, never()).writeBlock(any());
+        verify(stateDB, atLeast(2)).rollbackTo(anyLong());
+    }
+
+    @Test
+    void validatesEveryForkBlockBeforeWriting() {
+        StateDB stateDB = forkStateDB();
+        AccountRule accountRule = mock(AccountRule.class);
+        when(accountRule.validateBlock(any())).thenReturn(Result.SUCCESS);
+        CoinbaseRule coinbaseRule = mock(CoinbaseRule.class);
+        when(coinbaseRule.validateBlock(any())).thenReturn(Result.SUCCESS);
+
+        ReorgManager reorg = new ReorgManager(stateDB, null, 32);
+        ReflectionTestUtils.setField(reorg, "accountRule", accountRule);
+        ReflectionTestUtils.setField(reorg, "coinbaseRule", coinbaseRule);
+
+        assertTrue(reorg.handlePotentialFork(block(12, 11)));
+        verify(accountRule, times(2)).validateBlock(any());
+        verify(coinbaseRule, times(2)).validateBlock(any());
+        verify(stateDB, times(2)).writeBlock(any());
+    }
+
+    private StateDB forkStateDB() {
+        StateDB stateDB = mock(StateDB.class);
+        when(stateDB.getBestBlock()).thenReturn(block(10, 10));
+        when(stateDB.getBlock(any())).thenAnswer(inv -> {
+            byte[] h = inv.getArgument(0);
+            if (h == null || h.length != 32) return null;
+            long marker = h[0] & 0xFF;
+            if (marker == 11) return block(11, 10);
+            if (marker == 10) return block(10, 10);
+            return null;
+        });
+        when(stateDB.rollbackTo(anyLong())).thenReturn(1);
+        return stateDB;
     }
 }
