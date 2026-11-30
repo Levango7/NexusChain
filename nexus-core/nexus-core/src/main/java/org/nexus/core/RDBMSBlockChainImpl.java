@@ -20,6 +20,7 @@ package org.nexus.core;
 
 import org.apache.commons.codec.binary.Hex;
 import org.apache.commons.dbcp2.BasicDataSource;
+import com.googlecode.concurrentlinkedhashmap.ConcurrentLinkedHashMap;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.core.io.FileSystemResource;
@@ -62,6 +63,12 @@ public class RDBMSBlockChainImpl implements NexusChainBlockChain {
      * falls back to the ancestor scan so correctness never depends on the cap.
      */
     private static final int MAX_LOOKUP_CANDIDATES = 256;
+
+    /** Immutable header rows; a bounded LRU avoids repeated ancestor-walk queries. */
+    private static final int ANCESTOR_CACHE_SIZE = 50_000;
+    private final Map<String, Ancestor> ancestorCache =
+            new ConcurrentLinkedHashMap.Builder<String, Ancestor>()
+                    .maximumWeightedCapacity(ANCESTOR_CACHE_SIZE).build();
 
     private <T> T getOne(List<T> res) {
         if (res.size() == 0) {
@@ -571,10 +578,22 @@ public class RDBMSBlockChainImpl implements NexusChainBlockChain {
     }
 
     private Ancestor readAncestor(byte[] blockHash) {
-        return getOne(tmpl.query("select block_hash, hash_prev_block, height from header "
+        if (blockHash == null) {
+            return null;
+        }
+        String key = Hex.encodeHexString(blockHash);
+        Ancestor cached = ancestorCache.get(key);
+        if (cached != null) {
+            return cached;
+        }
+        Ancestor ancestor = getOne(tmpl.query("select block_hash, hash_prev_block, height from header "
                         + "where block_hash = ?", new Object[]{blockHash},
                 (rs, rowNum) -> new Ancestor(rs.getBytes("block_hash"),
                         rs.getBytes("hash_prev_block"), rs.getLong("height"))));
+        if (ancestor != null) {
+            ancestorCache.put(key, ancestor);
+        }
+        return ancestor;
     }
 
     @Override

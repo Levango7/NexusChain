@@ -47,6 +47,6 @@
 - 重组写入前校验：`ReorgManager` 在 StateDB 写锁内（`executeUnderWriteLock`）完成收集→整链 `CompositeBlockRule` 校验→回滚→写入；任一校验失败则不回滚、不写入，存储异常向上重抛，部分写入失败回滚并终止；分叉点低于已确认水位时直接拒绝。同时修正分叉链收集漏掉紧邻分叉点区块、以及 `rollbackTo` 把未持久化 forkPoint 提升为 `latestConfirmed` 的问题。需要删除持久化状态行的 `StateRootMismatchHandler` 改用显式 `rollbackToAndRewindConfirmed`，只有该路径允许回卷确认水位。
 - `AddressRule` 的地址版本字节由 0x00 修正为 0x01，与 `TransactionCheck`/`verifyAddress` 一致；此前 `CompositeBlockRule` 会拒绝所有非 DEPOSIT 交易，重组全量校验也无法通过正常分叉块。
 - `StateRootMismatchHandler` 的 rollback 模式（默认 observe）使用 `rollbackToAndRewindConfirmed`；启用前须确认 target 不高于账户持久化高度（该模式依赖删除 target 以上的状态行），否则水位可能领先数据库。
-- previous/tip 查询改为「索引候选 + 精确祖先校验」：候选按高度降序，与祖先链**同步单遍游标**（O(祖先步数+候选数)，不再每候选重启回溯）；无候选（首笔 update、未上链 mempool tx、无仓位）时 O(1) 查询返回，不再扫描到创世；>256 候选回退旧祖先扫描；未知块/缺失祖先 fail-closed。**残余激活阻断**：最老 tip 的距离仍为 O(age)，缓存父块仍按账户重放（payload 已缓存，但相关性计算为 O(账户数×交易数) 且在 StateDB 写锁内）。激活前必须补持久化链尖索引、整块单次物化或容量基准。
+- previous/tip 查询改为「索引候选 + 精确祖先校验」：候选按高度降序，与祖先链**同步单遍游标**（O(祖先步数+候选数)，不再每候选重启回溯）；无候选（首笔 update、未上链 mempool tx、无仓位）时 O(1) 查询返回，不再扫描到创世；>256 候选回退旧祖先扫描；未知块/缺失祖先 fail-closed；RDBMS 增加 50k header LRU，重复祖先查询不再落库。**残余激活阻断**：最老 tip 的首次回溯仍为 O(age)；缓存父块仍按账户重放——payload、参与方/收款人哈希已预计算（每账户 O(1) 查表，不再逐 item Base58/keccak），但仍是 O(账户数×交易数) 且在 StateDB 写锁内。激活前必须补持久化链尖索引、整块单次物化或容量基准。
 - 本 PR 只保证“未激活网络可安全合入”并移除缓存物化阻断；不宣称通道已可激活。
 - 本 ADR 不提供生产激活、真实 L1、HA、真实资金、生产容量、长期 SLA 或法务结论。
