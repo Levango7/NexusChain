@@ -432,26 +432,15 @@ public class RDBMSBlockChainImpl implements NexusChainBlockChain {
 
     @Override
     public Transaction getTransactionOnChain(byte[] blockHash, byte[] txHash) {
+        Ancestor start = readAncestor(blockHash);
+        if (start == null) {
+            throw new IllegalStateException("transaction lookup requires a known block");
+        }
         List<Transaction> candidates = findTransactionCandidates(txHash);
         if (candidates.size() > MAX_LOOKUP_CANDIDATES) {
             return scanTransactionOnChain(blockHash, txHash);
         }
-        if (candidates.isEmpty()) {
-            return null;
-        }
-        Ancestor start = readAncestor(blockHash);
-        if (start == null) {
-            return null;
-        }
-        for (Transaction candidate : candidates) {
-            if (candidate.height > start.height()) {
-                continue;
-            }
-            if (isOnAncestorChain(start, candidate.blockHash, candidate.height)) {
-                return candidate;
-            }
-        }
-        return null;
+        return firstCandidateOnAncestorChain(start, candidates);
     }
 
     private Transaction scanTransactionOnChain(byte[] blockHash, byte[] txHash) {
@@ -469,7 +458,10 @@ public class RDBMSBlockChainImpl implements NexusChainBlockChain {
                 return null;
             }
             Ancestor parent = readAncestor(current.parentHash());
-            if (parent != null && parent.height() >= current.height()) {
+            if (parent == null) {
+                throw new IllegalStateException("exact-fork lookup ancestor is missing");
+            }
+            if (parent.height() >= current.height()) {
                 throw new IllegalStateException("ancestor height is not strictly decreasing");
             }
             current = parent;
@@ -522,26 +514,15 @@ public class RDBMSBlockChainImpl implements NexusChainBlockChain {
     @Override
     public Transaction getLatestStableCoinTransaction(
             byte[] blockHash, byte[] publicKey, byte[] positionKey) {
+        Ancestor start = readAncestor(blockHash);
+        if (start == null) {
+            throw new IllegalStateException("stablecoin tip lookup requires a known block");
+        }
         List<Transaction> candidates = findStableCoinCandidates(publicKey, positionKey);
         if (candidates.size() > MAX_LOOKUP_CANDIDATES) {
             return scanLatestStableCoinTransaction(blockHash, publicKey, positionKey);
         }
-        if (candidates.isEmpty()) {
-            return null;
-        }
-        Ancestor start = readAncestor(blockHash);
-        if (start == null) {
-            return null;
-        }
-        for (Transaction candidate : candidates) {
-            if (candidate.height > start.height()) {
-                continue;
-            }
-            if (isOnAncestorChain(start, candidate.blockHash, candidate.height)) {
-                return candidate;
-            }
-        }
-        return null;
+        return firstCandidateOnAncestorChain(start, candidates);
     }
 
     private Transaction scanLatestStableCoinTransaction(
@@ -564,7 +545,10 @@ public class RDBMSBlockChainImpl implements NexusChainBlockChain {
                 return null;
             }
             Ancestor parent = readAncestor(current.parentHash());
-            if (parent != null && parent.height() >= current.height()) {
+            if (parent == null) {
+                throw new IllegalStateException("exact-fork lookup ancestor is missing");
+            }
+            if (parent.height() >= current.height()) {
                 throw new IllegalStateException("ancestor height is not strictly decreasing");
             }
             current = parent;
@@ -603,15 +587,7 @@ public class RDBMSBlockChainImpl implements NexusChainBlockChain {
         if (candidates.size() > MAX_LOOKUP_CANDIDATES) {
             return scanLatestChannelTransaction(blockHash, channelKey);
         }
-        for (Transaction candidate : candidates) {
-            if (candidate.height > start.height()) {
-                continue;
-            }
-            if (isOnAncestorChain(start, candidate.blockHash, candidate.height)) {
-                return candidate;
-            }
-        }
-        return null;
+        return firstCandidateOnAncestorChain(start, candidates);
     }
 
     private Transaction scanLatestChannelTransaction(byte[] blockHash, byte[] channelKey) {
@@ -661,23 +637,42 @@ public class RDBMSBlockChainImpl implements NexusChainBlockChain {
                         MAX_LOOKUP_CANDIDATES + 1}, new TransactionMapper());
     }
 
-    private boolean isOnAncestorChain(
-            Ancestor start, byte[] candidateBlockHash, long candidateHeight) {
+    /**
+     * Walk the exact ancestor chain once, advancing a height-descending candidate
+     * cursor in lockstep. Cost O(ancestor steps + candidates) instead of
+     * O(candidates × ancestor steps). Candidates on sibling forks never match.
+     */
+    private Transaction firstCandidateOnAncestorChain(
+            Ancestor start, List<Transaction> candidates) {
+        int index = 0;
         Ancestor cursor = start;
-        while (cursor.height() > candidateHeight) {
+        while (cursor != null) {
+            while (index < candidates.size() && candidates.get(index).height > cursor.height()) {
+                index++;
+            }
+            while (index < candidates.size() && candidates.get(index).height == cursor.height()) {
+                Transaction candidate = candidates.get(index++);
+                if (Arrays.areEqual(candidate.blockHash, cursor.blockHash())) {
+                    return candidate;
+                }
+            }
+            if (index >= candidates.size()) {
+                // No lower-height candidate remains: nothing can match below this point.
+                return null;
+            }
             if (cursor.height() == 0) {
-                return false;
+                return null;
             }
             Ancestor parent = readAncestor(cursor.parentHash());
             if (parent == null) {
-                throw new IllegalStateException("lookup ancestor is missing");
+                throw new IllegalStateException("exact-fork lookup ancestor is missing");
             }
             if (parent.height() >= cursor.height()) {
                 throw new IllegalStateException("ancestor height is not strictly decreasing");
             }
             cursor = parent;
         }
-        return Arrays.areEqual(cursor.blockHash(), candidateBlockHash);
+        return null;
     }
 
     private record Ancestor(byte[] blockHash, byte[] parentHash, long height) {
