@@ -32,7 +32,7 @@ class ReorgManagerTest {
         Block localBest = block(10, 0);
         when(stateDB.getBestBlock()).thenReturn(localBest);
 
-        ReorgManager reorg = new ReorgManager(stateDB, null, 32);
+        ReorgManager reorg = reorg(stateDB, null, 32);
         assertFalse(reorg.handlePotentialFork(block(10, 0)),
                 "同高度不分叉");
         assertFalse(reorg.handlePotentialFork(block(5, 0)),
@@ -60,7 +60,7 @@ class ReorgManagerTest {
         });
         when(stateDB.rollbackTo(anyLong())).thenReturn(1);
 
-        ReorgManager reorg = new ReorgManager(stateDB, null, 32);
+        ReorgManager reorg = reorg(stateDB, null, 32);
         Block tip = block(12, 11);  // tip 12，父块 marker=11 → 分叉链 11
         assertTrue(reorg.handlePotentialFork(tip), "更长且可回溯的分叉链应切换");
         verify(stateDB).rollbackTo(anyLong());
@@ -74,7 +74,7 @@ class ReorgManagerTest {
         when(stateDB.getBestBlock()).thenReturn(localBest);
         when(stateDB.getBlock(any())).thenReturn(null);  // 父链无法回溯
 
-        ReorgManager reorg = new ReorgManager(stateDB, null, 32);
+        ReorgManager reorg = reorg(stateDB, null, 32);
         assertFalse(reorg.handlePotentialFork(block(20, 19)),
                 "无法回溯到本地链的孤儿块不切换");
         verify(stateDB, never()).rollbackTo(anyLong());
@@ -104,7 +104,7 @@ class ReorgManagerTest {
         FinalityGadget gadget = mock(FinalityGadget.class);
         when(gadget.isFinalized(anyLong(), any())).thenReturn(true);
 
-        ReorgManager reorg = new ReorgManager(stateDB, gadget, 32);
+        ReorgManager reorg = reorg(stateDB, gadget, 32);
         Block tip = block(12, 11);
         assertFalse(reorg.handlePotentialFork(tip),
                 "已最终化分叉点必须拒绝切换（护栏）");
@@ -130,7 +130,7 @@ class ReorgManagerTest {
         when(gadget.isFinalized(anyLong(), any())).thenReturn(false);
 
         // epochLength=4：分叉点高度 10 → epoch = (10-1)/4+1 = 3（原硬编码 32 会得到 1）
-        ReorgManager reorg = new ReorgManager(stateDB, gadget, 4);
+        ReorgManager reorg = reorg(stateDB, gadget, 4);
         assertTrue(reorg.handlePotentialFork(block(12, 11)));
         verify(gadget).isFinalized(eq(3L), any());
     }
@@ -141,12 +141,12 @@ class ReorgManagerTest {
         CompositeBlockRule blockRule = mock(CompositeBlockRule.class);
         when(blockRule.validateBlock(any())).thenReturn(Result.Error("bad account state"));
 
-        ReorgManager reorg = new ReorgManager(stateDB, null, 32);
+        ReorgManager reorg = reorg(stateDB, null, 32);
         ReflectionTestUtils.setField(reorg, "blockRule", blockRule);
 
         assertFalse(reorg.handlePotentialFork(block(12, 11)));
         verify(stateDB, never()).writeBlock(any());
-        verify(stateDB, atLeast(2)).rollbackTo(anyLong());
+        verify(stateDB, never()).rollbackTo(anyLong());
     }
 
     @Test
@@ -155,12 +155,20 @@ class ReorgManagerTest {
         CompositeBlockRule blockRule = mock(CompositeBlockRule.class);
         when(blockRule.validateBlock(any())).thenReturn(Result.SUCCESS);
 
-        ReorgManager reorg = new ReorgManager(stateDB, null, 32);
+        ReorgManager reorg = reorg(stateDB, null, 32);
         ReflectionTestUtils.setField(reorg, "blockRule", blockRule);
 
         assertTrue(reorg.handlePotentialFork(block(12, 11)));
         verify(blockRule, times(2)).validateBlock(any());
         verify(stateDB, times(2)).writeBlock(any());
+    }
+
+    private ReorgManager reorg(StateDB stateDB, FinalityGadget gadget, long epochLength) {
+        ReorgManager reorg = new ReorgManager(stateDB, gadget, epochLength);
+        CompositeBlockRule allow = mock(CompositeBlockRule.class);
+        when(allow.validateBlock(any())).thenReturn(Result.SUCCESS);
+        ReflectionTestUtils.setField(reorg, "blockRule", allow);
+        return reorg;
     }
 
     private StateDB forkStateDB() {

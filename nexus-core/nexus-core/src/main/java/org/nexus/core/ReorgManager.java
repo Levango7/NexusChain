@@ -107,29 +107,29 @@ public class ReorgManager {
         log.info("Fork switch: local best={} → fork height={}, fork chain size={}, tip height={}",
                 localBest.nHeight, forkHeight, forkChain.size(), tip.nHeight);
 
-        // 5) 回滚本地分叉段（到分叉点高度；分叉点=best 时无需回滚，直接写新块）
-        stateDB.rollbackTo(forkHeight);
-        log.info("Fork switch: rolled back to height={}, writing {} blocks", forkHeight, forkChain.size());
-
-        // 6) 逐块重放校验后再写入：此前 tip 是在父块缺失阶段失败的，尚未经过
-        //    Signature/Account/Coinbase 校验，直接 writeBlock 会让未验证状态进入
-        //    缓存并被子块物化信任。校验失败时回滚到分叉点并放弃本次切换。
-        int written = 0;
+        // 5) 写入前先校验整条分叉链（不修改本地状态）：tip 是在父块缺失阶段
+        //    失败的，尚未经过 Signature/Account/Coinbase 校验；缓存中的祖先虽已
+        //    写入，也必须按同一规则复核后才允许切换。任一失败则不回滚、不写入。
         for (Block b : forkChain) {
             Result validation;
             try {
                 validation = validateForkBlock(b);
             } catch (RuntimeException e) {
                 log.error("Fork REJECTED at height {}: fork block validation failed", b.nHeight, e);
-                rollbackRejectedFork(forkHeight);
                 return false;
             }
             if (validation == null || !validation.isSuccess()) {
                 log.error("Fork REJECTED at height {}: {}", b.nHeight,
                         validation == null ? "null validation result" : validation.getMessage());
-                rollbackRejectedFork(forkHeight);
                 return false;
             }
+        }
+
+        // 6) 回滚本地分叉段后写入已验证的分叉链
+        stateDB.rollbackTo(forkHeight);
+        log.info("Fork switch: rolled back to height={}, writing {} blocks", forkHeight, forkChain.size());
+        int written = 0;
+        for (Block b : forkChain) {
             stateDB.writeBlock(b);
             written++;
         }
@@ -141,18 +141,10 @@ public class ReorgManager {
 
     private Result validateForkBlock(Block block) {
         if (blockRule == null) {
-            return Result.SUCCESS;
+            return Result.Error("block validation rule unavailable; refusing to write unvalidated fork");
         }
         Result result = blockRule.validateBlock(block);
         return result == null ? Result.Error("null validation result") : result;
-    }
-
-    private void rollbackRejectedFork(long forkHeight) {
-        try {
-            stateDB.rollbackTo(forkHeight);
-        } catch (RuntimeException e) {
-            log.error("Fork rollback after rejected validation failed at height {}", forkHeight, e);
-        }
     }
 
     /** 由检查点区块高度推导所属 epoch（与 FinalityCoordinator 语义一致：epochLength 配置注入）。 */
