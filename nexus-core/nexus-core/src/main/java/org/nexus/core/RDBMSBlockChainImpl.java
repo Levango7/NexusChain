@@ -66,7 +66,7 @@ public class RDBMSBlockChainImpl implements NexusChainBlockChain {
 
     /** Immutable header rows; a bounded LRU avoids repeated ancestor-walk queries. */
     private static final int ANCESTOR_CACHE_SIZE = 50_000;
-    private final Map<String, Ancestor> ancestorCache =
+    private Map<String, Ancestor> ancestorCache =
             new ConcurrentLinkedHashMap.Builder<String, Ancestor>()
                     .maximumWeightedCapacity(ANCESTOR_CACHE_SIZE).build();
 
@@ -95,6 +95,7 @@ public class RDBMSBlockChainImpl implements NexusChainBlockChain {
                 "drop table if exists transaction_index",
                 "drop table if exists account",
                 "drop table if exists incubator_state");
+        ancestorCache.clear();
     }
 
     // get block body

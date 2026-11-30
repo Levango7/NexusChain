@@ -18,6 +18,7 @@ import org.nexus.consensus.pow.ProposersFactory;
 import org.nexus.core.Block;
 import org.nexus.core.BlocksCache;
 import org.nexus.core.NexusChainBlockChain;
+import org.nexus.command.TransactionCheck;
 import org.nexus.core.account.Account;
 import org.nexus.core.account.AccountDB;
 import org.nexus.core.account.AccountStoreUnavailableException;
@@ -1119,7 +1120,7 @@ public class StateDB implements ApplicationListener<AccountUpdatedEvent> {
     }
 
     private static void applySenderDebit(Transaction tx, Account account, long debit) {
-        if (tx.nonce <= account.getNonce()) {
+        if (tx.nonce <= account.getNonce() || tx.nonce > TransactionCheck.MAX_TX_NONCE) {
             throw new IllegalArgumentException("cached replay sender nonce is out of range");
         }
         if (account.getBalance() < debit) {
@@ -1244,8 +1245,14 @@ public class StateDB implements ApplicationListener<AccountUpdatedEvent> {
         if (!Arrays.equals(tx.to, parsed.channelKey())) {
             throw new IllegalArgumentException("cached channel update does not address its channel key");
         }
+        String txSenderHex = Hex.encodeHexString(senderHash(tx));
+        if (!txSenderHex.equals(parsed.participant1Hex())
+                && !txSenderHex.equals(parsed.participant2Hex())) {
+            throw new IllegalArgumentException("cached channel fee payer is not a participant");
+        }
         Account account = accountState.getAccount();
-        if (!isSender(tx, account)) {
+        if (account.getPubkeyHash() == null
+                || !txSenderHex.equals(Hex.encodeHexString(account.getPubkeyHash()))) {
             return accountState;
         }
         applySenderDebit(tx, account, tx.getFeeExact());
@@ -1265,7 +1272,12 @@ public class StateDB implements ApplicationListener<AccountUpdatedEvent> {
             return accountState;
         }
         String accountHex = Hex.encodeHexString(account.getPubkeyHash());
-        boolean sender = isSender(tx, account);
+        String txSenderHex = Hex.encodeHexString(senderHash(tx));
+        if (!txSenderHex.equals(parsed.participant1Hex())
+                && !txSenderHex.equals(parsed.participant2Hex())) {
+            throw new IllegalArgumentException("cached channel fee payer is not a participant");
+        }
+        boolean sender = accountHex.equals(txSenderHex);
         boolean participant1 = accountHex.equals(parsed.participant1Hex());
         boolean participant2 = accountHex.equals(parsed.participant2Hex());
         if (!sender && !participant1 && !participant2) {
