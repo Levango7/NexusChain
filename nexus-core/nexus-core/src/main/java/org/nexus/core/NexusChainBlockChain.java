@@ -85,13 +85,13 @@ public interface NexusChainBlockChain {
 
     Transaction getTransaction(byte[] txHash);
 
-    /** Transaction contained in the exact blockHash ancestor chain, or null. */
+    /** Transaction in the exact blockHash ancestor chain, or null when absent; unknown blocks/ancestors fail closed. */
     Transaction getTransactionOnChain(byte[] blockHash, byte[] txHash);
 
-    /** Latest linked MINT/REDEEM in the exact blockHash ancestor chain, or null. */
+    /** Latest linked MINT/REDEEM in the exact ancestor chain, or null when none; unknown blocks/ancestors fail closed. */
     Transaction getLatestStableCoinTransaction(byte[] blockHash, byte[] publicKey, byte[] positionKey);
 
-    /** Latest linked CHANNEL_UPDATE/CLOSE for one channel key in the exact ancestor chain. */
+    /** Latest linked CHANNEL_UPDATE/CLOSE in the exact chain, or null when none; unknown blocks/ancestors fail closed. */
     Transaction getLatestChannelTransaction(byte[] blockHash, byte[] channelKey);
 
     void writeBlocksAsync(List<Block> blocks);

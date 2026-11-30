@@ -71,6 +71,8 @@ class RDBMSBlockChainChannelTipTest {
         assertTx(childUpdateA, chain.getLatestChannelTransaction(childA, channelKey));
         assertTx(updateA, chain.getTransactionOnChain(forkA, updateA.getHash()));
         assertNull(chain.getTransactionOnChain(forkA, updateB.getHash()));
+        assertNull(chain.getTransactionOnChain(forkA, bytes(32, 77)),
+                "a hash absent from every fork returns null without scanning");
         assertNull(chain.getLatestChannelTransaction(genesis, channelKey),
                 "CHANNEL_OPEN must never be returned as a linked channel tip");
         assertNull(chain.getLatestChannelTransaction(forkA, bytes(20, 9)));
@@ -108,14 +110,65 @@ class RDBMSBlockChainChannelTipTest {
     }
 
     @Test
+    void sameHeightSiblingTipIsNotReturnedForEmptyFork() {
+        byte[] root = bytes(32, 60);
+        byte[] forkA = bytes(32, 61);
+        byte[] forkB = bytes(32, 62);
+        insertHeader(root, new byte[32], 0, true);
+        insertHeader(forkA, root, 100, true);
+        insertHeader(forkB, root, 100, false);
+        insertTransaction(channelTx(63, Transaction.Type.CHANNEL_UPDATE), forkA, 0);
+
+        assertNull(chain.getLatestChannelTransaction(forkB, channelKey));
+    }
+
+    private static final int MAX_CANDIDATES = 256;
+
+    @Test
+    void moreThanCandidateCapFallsBackToAncestorScan() {
+        byte[] root = h32(1);
+        insertHeader(root, new byte[32], 0, true);
+        byte[] targetBlock = h32(2);
+        insertHeader(targetBlock, root, 1, true);
+        Transaction target = channelTx(100, Transaction.Type.CHANNEL_UPDATE);
+        insertTransaction(target, targetBlock, 0);
+
+        byte[] prev = targetBlock;
+        for (int height = 2; height <= 300; height++) {
+            byte[] block = h32(1000 + height);
+            insertHeader(block, prev, height, true);
+            prev = block;
+        }
+        // 257 higher-height candidates on a sibling fork force the >cap fallback.
+        for (int i = 0; i < MAX_CANDIDATES + 1; i++) {
+            byte[] sibling = h32(5000 + i);
+            insertHeader(sibling, root, 10 + i, false);
+            insertTransaction(channelTx(2000 + i, Transaction.Type.CHANNEL_UPDATE), sibling, 0);
+        }
+
+        assertTx(target, chain.getLatestChannelTransaction(prev, channelKey));
+    }
+
+    @Test
+    void transactionAndStableCoinLookupsFailClosedOnUnknownBlock() {
+        assertThrows(IllegalStateException.class,
+                () -> chain.getTransactionOnChain(bytes(32, 99), bytes(32, 98)));
+        assertThrows(IllegalStateException.class,
+                () -> chain.getLatestStableCoinTransaction(bytes(32, 99), bytes(32, 97), bytes(20, 96)));
+    }
+
+    @Test
     void unknownBlockOrMissingAncestorFailsClosed() {
         assertThrows(IllegalStateException.class,
                 () -> chain.getLatestChannelTransaction(bytes(32, 99), channelKey));
 
+        byte[] candidateBlock = bytes(32, 39);
         byte[] orphan = bytes(32, 40);
         byte[] child = bytes(32, 41);
+        insertHeader(candidateBlock, bytes(32, 97), 90, false);
         insertHeader(orphan, bytes(32, 98), 100, false);
         insertHeader(child, orphan, 101, true);
+        insertTransaction(channelTx(42, Transaction.Type.CHANNEL_UPDATE), candidateBlock, 0);
         assertThrows(IllegalStateException.class,
                 () -> chain.getLatestChannelTransaction(child, channelKey));
     }
@@ -151,6 +204,13 @@ class RDBMSBlockChainChannelTipTest {
         assertArrayEquals(expected.getHash(), actual.getHash());
         assertArrayEquals(expected.from, actual.from);
         assertArrayEquals(expected.to, actual.to);
+    }
+
+    private static byte[] h32(int seed) {
+        byte[] bytes = new byte[32];
+        bytes[0] = (byte) seed;
+        bytes[1] = (byte) (seed >>> 8);
+        return bytes;
     }
 
     private static byte[] bytes(int length, int seed) {
