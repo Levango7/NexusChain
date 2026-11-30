@@ -29,6 +29,7 @@ class ReorgManagerTest {
     @Test
     void skipsWhenTipNotHigherThanLocalBest() {
         StateDB stateDB = mock(StateDB.class);
+        executeUnderLock(stateDB);
         Block localBest = block(10, 0);
         when(stateDB.getBestBlock()).thenReturn(localBest);
 
@@ -43,6 +44,7 @@ class ReorgManagerTest {
     @Test
     void switchesToLongerConnectedFork() {
         StateDB stateDB = mock(StateDB.class);
+        executeUnderLock(stateDB);
         // 本地 best=10；tip=12，分叉链 11 → 本地 10（分叉点）
         Block localBest = block(10, 10);
         when(stateDB.getBestBlock()).thenReturn(localBest);
@@ -70,6 +72,7 @@ class ReorgManagerTest {
     @Test
     void rejectsOrphanNotConnectedToLocalChain() {
         StateDB stateDB = mock(StateDB.class);
+        executeUnderLock(stateDB);
         Block localBest = block(10, 0);
         when(stateDB.getBestBlock()).thenReturn(localBest);
         when(stateDB.getBlock(any())).thenReturn(null);  // 父链无法回溯
@@ -83,6 +86,7 @@ class ReorgManagerTest {
     @Test
     void finalityGuardRejectsSwitch() {
         StateDB stateDB = mock(StateDB.class);
+        executeUnderLock(stateDB);
         Block localBest = block(10, 10);
         when(stateDB.getBestBlock()).thenReturn(localBest);
 
@@ -115,6 +119,7 @@ class ReorgManagerTest {
     @Test
     void usesConfiguredEpochLengthForFinalityGuard() {
         StateDB stateDB = mock(StateDB.class);
+        executeUnderLock(stateDB);
         when(stateDB.getBestBlock()).thenReturn(block(10, 10));
         when(stateDB.getBlock(any())).thenAnswer(inv -> {
             byte[] h = inv.getArgument(0);
@@ -163,6 +168,13 @@ class ReorgManagerTest {
         verify(stateDB, times(2)).writeBlock(any());
     }
 
+    private static void executeUnderLock(StateDB stateDB) {
+        doAnswer(invocation -> {
+            ((Runnable) invocation.getArgument(0)).run();
+            return null;
+        }).when(stateDB).executeUnderWriteLock(any(Runnable.class));
+    }
+
     private ReorgManager reorg(StateDB stateDB, FinalityGadget gadget, long epochLength) {
         ReorgManager reorg = new ReorgManager(stateDB, gadget, epochLength);
         CompositeBlockRule allow = mock(CompositeBlockRule.class);
@@ -173,6 +185,7 @@ class ReorgManagerTest {
 
     private StateDB forkStateDB() {
         StateDB stateDB = mock(StateDB.class);
+        executeUnderLock(stateDB);
         when(stateDB.getBestBlock()).thenReturn(block(10, 10));
         when(stateDB.getBlock(any())).thenAnswer(inv -> {
             byte[] h = inv.getArgument(0);

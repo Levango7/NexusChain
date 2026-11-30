@@ -211,10 +211,9 @@ public class StateDB implements ApplicationListener<AccountUpdatedEvent> {
                 rolledBack++;
             }
             if (rolledBack > 0) {
-                // best 引用回退到分叉点（或 genesis）
-                if (cur != null) {
-                    latestConfirmed = cur;
-                }
+                // latestConfirmed 是账户已落库的边界；回滚只删除缓存块，不能把
+                // 未确认的 forkPoint 提升为 latestConfirmed，否则 getAccountUnsafe
+                // 会把它当成已落库区块并读到更早的数据库账户状态。
                 logger.info("rollbackTo({}): rolled back {} blocks, best now height {}",
                         targetHeight, rolledBack, cur == null ? 0 : cur.nHeight);
             }
@@ -826,8 +825,9 @@ public class StateDB implements ApplicationListener<AccountUpdatedEvent> {
                 // 父块不在本分叉可解析范围内：该分叉不可用，按既有约定返回 null。
                 return null;
             }
-            // 父块在缓存/已确认范围内却拿不到状态：这是状态不可得，不是账户不存在。
-            throw new AccountStoreUnavailableException(
+            // 父块在缓存/已确认范围内却拿不到状态：这是确定性重放缺口，
+            // 不是存储短时故障，交给上层按不可用链拒绝而不是无限重试。
+            throw new CachedBlockReplayException(
                     "cached block ancestor state unavailable at height " + header.nHeight);
         }
         Block block = blocksCache.getBlock(blockHash);

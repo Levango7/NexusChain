@@ -324,6 +324,46 @@ class StateDBExtensionMaterializationTest {
                 parent.getHash(), List.of(ChannelTestSupport.ripemd(participant1))));
     }
 
+    @Test
+    void cachedAncestorGapIsADeterministicReplayFailure() {
+        Block confirmed = block(98, new byte[32], List.of());
+        Block badParent = block(99, bytes(32, 77), List.of());
+        Block child = block(100, badParent.getHash(), List.of());
+        StateDB stateDB = stateDB(confirmed,
+                Map.of(ChannelTestSupport.hex(participant1), account(participant1, 0, 1_000_000)),
+                badParent, child);
+
+        org.junit.jupiter.api.Assertions.assertThrows(
+                org.nexus.db.CachedBlockReplayException.class,
+                () -> stateDB.getAccounts(child.getHash(),
+                        List.of(ChannelTestSupport.ripemd(participant1))));
+    }
+
+    @Test
+    void rollbackDoesNotPromoteAnUnconfirmedForkPointToConfirmed() {
+        Block confirmed = block(90, new byte[32], List.of());
+        Block first = block(91, confirmed.getHash(), List.of());
+        Block second = block(92, first.getHash(), List.of());
+        StateDB stateDB = new StateDB(1, 1, 1, 1, 1);
+        BlocksCache blocksCache = new BlocksCache();
+        blocksCache.addBlock(confirmed);
+        blocksCache.addBlock(first);
+        blocksCache.addBlock(second);
+        ReflectionTestUtils.setField(stateDB, "latestConfirmed", confirmed);
+        ReflectionTestUtils.setField(stateDB, "blocksCache", blocksCache);
+
+        assertEquals(1, stateDB.rollbackTo(91));
+        Block stillConfirmed = (Block) ReflectionTestUtils.getField(stateDB, "latestConfirmed");
+        assertEquals(org.apache.commons.codec.binary.Hex.encodeHexString(confirmed.getHash()),
+                org.apache.commons.codec.binary.Hex.encodeHexString(stillConfirmed.getHash()));
+    }
+
+    private static byte[] bytes(int length, int seed) {
+        byte[] bytes = new byte[length];
+        bytes[0] = (byte) seed;
+        return bytes;
+    }
+
     private StateDB stateDB(Block confirmed, Block cached, Map<String, Account> accounts) {
         return stateDB(confirmed, accounts, cached);
     }

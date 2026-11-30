@@ -1,6 +1,7 @@
 package org.nexus.core;
 
 import org.nexus.consensus.finality.FinalityGadget;
+import org.nexus.core.account.AccountStoreUnavailableException;
 import org.nexus.core.validate.CompositeBlockRule;
 import org.nexus.core.validate.Result;
 import org.nexus.db.StateDB;
@@ -8,6 +9,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
@@ -57,6 +59,14 @@ public class ReorgManager {
         if (stateDB == null || tip == null) {
             return false;
         }
+        // 收集、校验、回滚、写入必须原子：否则并发 writeBlock/rollbackTo
+        // 会让校验结论在真正切换时失效。写锁可重入，内部 StateDB 调用安全。
+        boolean[] switched = {false};
+        stateDB.executeUnderWriteLock(() -> switched[0] = handlePotentialForkLocked(tip));
+        return switched[0];
+    }
+
+    private boolean handlePotentialForkLocked(Block tip) {
         Block localBest = stateDB.getBestBlock();
         if (localBest == null) {
             return false;
@@ -114,6 +124,9 @@ public class ReorgManager {
             Result validation;
             try {
                 validation = validateForkBlock(b);
+            } catch (AccountStoreUnavailableException | DataAccessException e) {
+                // 存储短时故障：交给上层重试，不要当成无效分叉丢弃。
+                throw e;
             } catch (RuntimeException e) {
                 log.error("Fork REJECTED at height {}: fork block validation failed", b.nHeight, e);
                 return false;
@@ -129,14 +142,31 @@ public class ReorgManager {
         stateDB.rollbackTo(forkHeight);
         log.info("Fork switch: rolled back to height={}, writing {} blocks", forkHeight, forkChain.size());
         int written = 0;
-        for (Block b : forkChain) {
-            stateDB.writeBlock(b);
-            written++;
+        try {
+            for (Block b : forkChain) {
+                stateDB.writeBlock(b);
+                written++;
+            }
+        } catch (AccountStoreUnavailableException | DataAccessException e) {
+            rollbackAfterPartialWrite(forkHeight);
+            throw e;
+        } catch (RuntimeException e) {
+            rollbackAfterPartialWrite(forkHeight);
+            log.error("Fork switch aborted after partial write at height {}", forkHeight, e);
+            return false;
         }
         log.info("Fork switch completed: wrote {} blocks, best now height {}",
                 written,
                 stateDB.getBestBlock() == null ? 0 : stateDB.getBestBlock().nHeight);
         return true;
+    }
+
+    private void rollbackAfterPartialWrite(long forkHeight) {
+        try {
+            stateDB.rollbackTo(forkHeight);
+        } catch (RuntimeException e) {
+            log.error("Fork rollback after partial write failed at height {}", forkHeight, e);
+        }
     }
 
     private Result validateForkBlock(Block block) {
