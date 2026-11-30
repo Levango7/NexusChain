@@ -358,6 +358,25 @@ class StateDBExtensionMaterializationTest {
                 org.apache.commons.codec.binary.Hex.encodeHexString(stillConfirmed.getHash()));
     }
 
+    @Test
+    void rollbackWithRewindMovesConfirmedWatermarkForStateRootRepair() {
+        Block confirmed = block(90, new byte[32], List.of());
+        Block first = block(91, confirmed.getHash(), List.of());
+        Block second = block(92, first.getHash(), List.of());
+        StateDB stateDB = new StateDB(1, 1, 1, 1, 1);
+        BlocksCache blocksCache = new BlocksCache();
+        blocksCache.addBlock(confirmed);
+        blocksCache.addBlock(first);
+        blocksCache.addBlock(second);
+        ReflectionTestUtils.setField(stateDB, "latestConfirmed", confirmed);
+        ReflectionTestUtils.setField(stateDB, "blocksCache", blocksCache);
+
+        assertEquals(1, stateDB.rollbackToAndRewindConfirmed(91));
+        Block rewound = (Block) ReflectionTestUtils.getField(stateDB, "latestConfirmed");
+        assertEquals(org.apache.commons.codec.binary.Hex.encodeHexString(first.getHash()),
+                org.apache.commons.codec.binary.Hex.encodeHexString(rewound.getHash()));
+    }
+
     private static byte[] bytes(int length, int seed) {
         byte[] bytes = new byte[length];
         bytes[0] = (byte) seed;

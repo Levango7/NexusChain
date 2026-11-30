@@ -200,6 +200,19 @@ public class StateDB implements ApplicationListener<AccountUpdatedEvent> {
      * @return 实际回滚的区块数
      */
     public int rollbackTo(long targetHeight) {
+        return rollbackTo(targetHeight, false);
+    }
+
+    /**
+     * 回滚缓存并同步回卷 latestConfirmed 水位。仅供已经同步删除持久化账户/孵化器
+     * 行的 state-root 不一致处置路径使用；普通重组必须用 {@link #rollbackTo(long)}，
+     * 不能把未持久化的 forkPoint 提升为确认水位。
+     */
+    public int rollbackToAndRewindConfirmed(long targetHeight) {
+        return rollbackTo(targetHeight, true);
+    }
+
+    private int rollbackTo(long targetHeight, boolean rewindConfirmed) {
         this.readWriteLock.writeLock().lock();
         try {
             int rolledBack = 0;
@@ -211,9 +224,13 @@ public class StateDB implements ApplicationListener<AccountUpdatedEvent> {
                 rolledBack++;
             }
             if (rolledBack > 0) {
-                // latestConfirmed 是账户已落库的边界；回滚只删除缓存块，不能把
-                // 未确认的 forkPoint 提升为 latestConfirmed，否则 getAccountUnsafe
-                // 会把它当成已落库区块并读到更早的数据库账户状态。
+                if (rewindConfirmed && cur != null) {
+                    // 调用方已删除 target 以上的持久化状态行，水位必须跟随回卷。
+                    latestConfirmed = cur;
+                }
+                // 普通回滚只删除缓存块：latestConfirmed 是账户已落库的边界，
+                // 不能把未确认的 forkPoint 提升为它，否则 getAccountUnsafe 会
+                // 当成已落库区块并读到更早的数据库账户状态。
                 logger.info("rollbackTo({}): rolled back {} blocks, best now height {}",
                         targetHeight, rolledBack, cur == null ? 0 : cur.nHeight);
             }

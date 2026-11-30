@@ -107,6 +107,14 @@ public class ReorgManager {
         }
         long forkHeight = forkPoint.nHeight;
 
+        // 3.1) 不能回滚到已持久化账户水位以下：DB 没有历史行可恢复。
+        Block lastConfirmed = stateDB.getLastConfirmed();
+        if (lastConfirmed != null && forkHeight < lastConfirmed.nHeight) {
+            log.error("Fork REJECTED: fork point height {} is below confirmed height {}",
+                    forkHeight, lastConfirmed.nHeight);
+            return false;
+        }
+
         // 4) 最终化护栏（审核决策：完全禁止已最终化链段切换）
         if (finalityGadget != null && finalityGadget.isFinalized(epochOf(forkHeight), forkPoint.getHash())) {
             log.warn("Fork REJECTED (finality guard): fork point height={} is finalized; switch forbidden",

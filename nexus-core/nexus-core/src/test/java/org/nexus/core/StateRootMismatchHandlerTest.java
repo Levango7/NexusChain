@@ -78,7 +78,7 @@ class StateRootMismatchHandlerTest {
         assertEquals(1, handler.getMismatchEvents());
         assertEquals(0, handler.getRollbacksExecuted());
         assertEquals(0, handler.getBlacklistedPeers());
-        verify(stateDB, never()).rollbackTo(anyLong());
+        verify(stateDB, never()).rollbackToAndRewindConfirmed(anyLong());
         verify(accountDB, never()).deleteFromHeight(anyLong());
         verify(incubatorDB, never()).deleteFromHeight(anyLong());
         verify(peersStorage, never()).blockPeer(any());
@@ -92,14 +92,14 @@ class StateRootMismatchHandlerTest {
         handler.onStateRootMismatch(event(8));
 
         assertEquals(0, handler.getRollbacksExecuted());
-        verify(stateDB, never()).rollbackTo(anyLong());
+        verify(stateDB, never()).rollbackToAndRewindConfirmed(anyLong());
     }
 
     @Test
     void rollbackModeRollsBackStateAndBlacklistsRelatedPeers() {
         ReflectionTestUtils.setField(handler, "action", "rollback");
         when(stateDB.getBestBlock()).thenReturn(block(10));
-        when(stateDB.rollbackTo(7)).thenReturn(3);
+        when(stateDB.rollbackToAndRewindConfirmed(7)).thenReturn(3);
         Peer p1 = mock(Peer.class);
         Peer p2 = mock(Peer.class);
         when(tracker.peersAboveHeight(7)).thenReturn(new HashSet<>(Arrays.asList(p1, p2)));
@@ -107,7 +107,7 @@ class StateRootMismatchHandlerTest {
         handler.onStateRootMismatch(event(8));
 
         verify(stateDB).executeUnderWriteLock(any(Runnable.class));
-        verify(stateDB).rollbackTo(7);
+        verify(stateDB).rollbackToAndRewindConfirmed(7);
         verify(accountDB).deleteFromHeight(8);
         verify(incubatorDB).deleteFromHeight(8);
         verify(peersStorage).blockPeer(p1);
@@ -126,7 +126,7 @@ class StateRootMismatchHandlerTest {
 
         assertEquals(1, handler.getFinalityRejections());
         assertEquals(0, handler.getRollbacksExecuted());
-        verify(stateDB, never()).rollbackTo(anyLong());
+        verify(stateDB, never()).rollbackToAndRewindConfirmed(anyLong());
         verify(peersStorage, never()).blockPeer(any());
     }
 
@@ -138,7 +138,7 @@ class StateRootMismatchHandlerTest {
         handler.onStateRootMismatch(event(8));
 
         assertEquals(0, handler.getRollbacksExecuted());
-        verify(stateDB, never()).rollbackTo(anyLong());
+        verify(stateDB, never()).rollbackToAndRewindConfirmed(anyLong());
     }
 
     @Test
@@ -146,7 +146,7 @@ class StateRootMismatchHandlerTest {
         ReflectionTestUtils.setField(handler, "action", "rollback");
         ReflectionTestUtils.setField(handler, "epochLength", 4L);
         when(stateDB.getBestBlock()).thenReturn(block(10));
-        when(stateDB.rollbackTo(7)).thenReturn(3);
+        when(stateDB.rollbackToAndRewindConfirmed(7)).thenReturn(3);
 
         handler.onStateRootMismatch(event(8));
 
