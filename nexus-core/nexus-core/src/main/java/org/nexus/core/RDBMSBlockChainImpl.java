@@ -57,6 +57,12 @@ public class RDBMSBlockChainImpl implements NexusChainBlockChain {
 
     private static final Logger logger = LoggerFactory.getLogger(RDBMSBlockChainImpl.class);
 
+    /**
+     * Candidate cap for index-first fork lookups. When exceeded, the lookup
+     * falls back to the ancestor scan so correctness never depends on the cap.
+     */
+    private static final int MAX_LOOKUP_CANDIDATES = 256;
+
     private <T> T getOne(List<T> res) {
         if (res.size() == 0) {
             return null;
@@ -426,6 +432,29 @@ public class RDBMSBlockChainImpl implements NexusChainBlockChain {
 
     @Override
     public Transaction getTransactionOnChain(byte[] blockHash, byte[] txHash) {
+        List<Transaction> candidates = findTransactionCandidates(txHash);
+        if (candidates.size() > MAX_LOOKUP_CANDIDATES) {
+            return scanTransactionOnChain(blockHash, txHash);
+        }
+        if (candidates.isEmpty()) {
+            return null;
+        }
+        Ancestor start = readAncestor(blockHash);
+        if (start == null) {
+            return null;
+        }
+        for (Transaction candidate : candidates) {
+            if (candidate.height > start.height()) {
+                continue;
+            }
+            if (isOnAncestorChain(start, candidate.blockHash, candidate.height)) {
+                return candidate;
+            }
+        }
+        return null;
+    }
+
+    private Transaction scanTransactionOnChain(byte[] blockHash, byte[] txHash) {
         Ancestor current = readAncestor(blockHash);
         while (current != null) {
             Transaction transaction = getOne(tmpl.query(
@@ -446,6 +475,16 @@ public class RDBMSBlockChainImpl implements NexusChainBlockChain {
             current = parent;
         }
         return null;
+    }
+
+    private List<Transaction> findTransactionCandidates(byte[] txHash) {
+        return tmpl.query(
+                "select tx.*, ti.block_hash as block_hash, h.height as height "
+                        + "from transaction as tx inner join transaction_index as ti "
+                        + "on ti.tx_hash = tx.tx_hash inner join header as h "
+                        + "on ti.block_hash = h.block_hash where tx.tx_hash = ? "
+                        + "order by h.height desc, ti.tx_index desc limit ?",
+                new Object[]{txHash, MAX_LOOKUP_CANDIDATES + 1}, new TransactionMapper());
     }
 
     public Transaction getTransactionByTo(byte[] publicKeyHash) {
@@ -483,6 +522,30 @@ public class RDBMSBlockChainImpl implements NexusChainBlockChain {
     @Override
     public Transaction getLatestStableCoinTransaction(
             byte[] blockHash, byte[] publicKey, byte[] positionKey) {
+        List<Transaction> candidates = findStableCoinCandidates(publicKey, positionKey);
+        if (candidates.size() > MAX_LOOKUP_CANDIDATES) {
+            return scanLatestStableCoinTransaction(blockHash, publicKey, positionKey);
+        }
+        if (candidates.isEmpty()) {
+            return null;
+        }
+        Ancestor start = readAncestor(blockHash);
+        if (start == null) {
+            return null;
+        }
+        for (Transaction candidate : candidates) {
+            if (candidate.height > start.height()) {
+                continue;
+            }
+            if (isOnAncestorChain(start, candidate.blockHash, candidate.height)) {
+                return candidate;
+            }
+        }
+        return null;
+    }
+
+    private Transaction scanLatestStableCoinTransaction(
+            byte[] blockHash, byte[] publicKey, byte[] positionKey) {
         Ancestor current = readAncestor(blockHash);
         while (current != null) {
             Transaction transaction = getOne(tmpl.query(
@@ -509,6 +572,20 @@ public class RDBMSBlockChainImpl implements NexusChainBlockChain {
         return null;
     }
 
+    private List<Transaction> findStableCoinCandidates(byte[] publicKey, byte[] positionKey) {
+        return tmpl.query(
+                "select tx.*, ti.block_hash as block_hash, h.height as height "
+                        + "from transaction as tx inner join transaction_index as ti "
+                        + "on ti.tx_hash = tx.tx_hash inner join header as h "
+                        + "on ti.block_hash = h.block_hash "
+                        + "where tx.\"from\" = ? and tx.\"to\" = ? and tx.type in (?, ?) "
+                        + "order by h.height desc, ti.tx_index desc limit ?",
+                new Object[]{publicKey, positionKey,
+                        Transaction.Type.MINT_STABLECOIN.ordinal(),
+                        Transaction.Type.REDEEM_STABLECOIN.ordinal(),
+                        MAX_LOOKUP_CANDIDATES + 1}, new TransactionMapper());
+    }
+
     private Ancestor readAncestor(byte[] blockHash) {
         return getOne(tmpl.query("select block_hash, hash_prev_block, height from header "
                         + "where block_hash = ?", new Object[]{blockHash},
@@ -518,6 +595,26 @@ public class RDBMSBlockChainImpl implements NexusChainBlockChain {
 
     @Override
     public Transaction getLatestChannelTransaction(byte[] blockHash, byte[] channelKey) {
+        Ancestor start = readAncestor(blockHash);
+        if (start == null) {
+            throw new IllegalStateException("channel tip lookup requires a known block");
+        }
+        List<Transaction> candidates = findChannelCandidates(channelKey);
+        if (candidates.size() > MAX_LOOKUP_CANDIDATES) {
+            return scanLatestChannelTransaction(blockHash, channelKey);
+        }
+        for (Transaction candidate : candidates) {
+            if (candidate.height > start.height()) {
+                continue;
+            }
+            if (isOnAncestorChain(start, candidate.blockHash, candidate.height)) {
+                return candidate;
+            }
+        }
+        return null;
+    }
+
+    private Transaction scanLatestChannelTransaction(byte[] blockHash, byte[] channelKey) {
         Ancestor current = readAncestor(blockHash);
         if (current == null) {
             throw new IllegalStateException("channel tip lookup requires a known block");
@@ -548,6 +645,39 @@ public class RDBMSBlockChainImpl implements NexusChainBlockChain {
             current = parent;
         }
         return null;
+    }
+
+    private List<Transaction> findChannelCandidates(byte[] channelKey) {
+        return tmpl.query(
+                "select tx.*, ti.block_hash as block_hash, h.height as height "
+                        + "from transaction as tx inner join transaction_index as ti "
+                        + "on ti.tx_hash = tx.tx_hash inner join header as h "
+                        + "on ti.block_hash = h.block_hash where tx.\"to\" = ? "
+                        + "and tx.type in (?, ?) "
+                        + "order by h.height desc, ti.tx_index desc limit ?",
+                new Object[]{channelKey,
+                        Transaction.Type.CHANNEL_UPDATE.ordinal(),
+                        Transaction.Type.CHANNEL_CLOSE.ordinal(),
+                        MAX_LOOKUP_CANDIDATES + 1}, new TransactionMapper());
+    }
+
+    private boolean isOnAncestorChain(
+            Ancestor start, byte[] candidateBlockHash, long candidateHeight) {
+        Ancestor cursor = start;
+        while (cursor.height() > candidateHeight) {
+            if (cursor.height() == 0) {
+                return false;
+            }
+            Ancestor parent = readAncestor(cursor.parentHash());
+            if (parent == null) {
+                throw new IllegalStateException("lookup ancestor is missing");
+            }
+            if (parent.height() >= cursor.height()) {
+                throw new IllegalStateException("ancestor height is not strictly decreasing");
+            }
+            cursor = parent;
+        }
+        return Arrays.areEqual(cursor.blockHash(), candidateBlockHash);
     }
 
     private record Ancestor(byte[] blockHash, byte[] parentHash, long height) {

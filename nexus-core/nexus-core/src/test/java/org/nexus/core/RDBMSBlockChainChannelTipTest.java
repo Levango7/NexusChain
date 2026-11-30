@@ -71,6 +71,8 @@ class RDBMSBlockChainChannelTipTest {
         assertTx(childUpdateA, chain.getLatestChannelTransaction(childA, channelKey));
         assertTx(updateA, chain.getTransactionOnChain(forkA, updateA.getHash()));
         assertNull(chain.getTransactionOnChain(forkA, updateB.getHash()));
+        assertNull(chain.getTransactionOnChain(forkA, bytes(32, 77)),
+                "a hash absent from every fork returns null without scanning");
         assertNull(chain.getLatestChannelTransaction(genesis, channelKey),
                 "CHANNEL_OPEN must never be returned as a linked channel tip");
         assertNull(chain.getLatestChannelTransaction(forkA, bytes(20, 9)));
@@ -108,14 +110,30 @@ class RDBMSBlockChainChannelTipTest {
     }
 
     @Test
+    void sameHeightSiblingTipIsNotReturnedForEmptyFork() {
+        byte[] root = bytes(32, 60);
+        byte[] forkA = bytes(32, 61);
+        byte[] forkB = bytes(32, 62);
+        insertHeader(root, new byte[32], 0, true);
+        insertHeader(forkA, root, 100, true);
+        insertHeader(forkB, root, 100, false);
+        insertTransaction(channelTx(63, Transaction.Type.CHANNEL_UPDATE), forkA, 0);
+
+        assertNull(chain.getLatestChannelTransaction(forkB, channelKey));
+    }
+
+    @Test
     void unknownBlockOrMissingAncestorFailsClosed() {
         assertThrows(IllegalStateException.class,
                 () -> chain.getLatestChannelTransaction(bytes(32, 99), channelKey));
 
+        byte[] candidateBlock = bytes(32, 39);
         byte[] orphan = bytes(32, 40);
         byte[] child = bytes(32, 41);
+        insertHeader(candidateBlock, bytes(32, 97), 90, false);
         insertHeader(orphan, bytes(32, 98), 100, false);
         insertHeader(child, orphan, 101, true);
+        insertTransaction(channelTx(42, Transaction.Type.CHANNEL_UPDATE), candidateBlock, 0);
         assertThrows(IllegalStateException.class,
                 () -> chain.getLatestChannelTransaction(child, channelKey));
     }
