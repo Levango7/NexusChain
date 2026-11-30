@@ -9,6 +9,8 @@
 
 `nexus.payment.channel.activation-height` 默认 `Long.MAX_VALUE`，与 BATCH 的 `nexus.payment.extension.activation-height` 独立。代码合入不激活；BATCH 开关不得放行通道，通道开关也不得放行 BATCH 或其他扩展。
 
+本 PR 同时修正 `AddressRule` 的地址版本字节（0x00→0x01）。这是区块有效性规则变更：所有节点必须使用同版本升级，混合版本会对含非 DEPOSIT 交易的区块产生接受/拒绝分歧，不能滚动混跑。
+
 本补丁把 update/close 的 `to` 绑定到 `channelKey`，并把 previous/tip 限定在精确祖先链上，属于共识规则变更。它只能部署到**从未执行过通道交易**的网络（`activation-height` 为 `Long.MAX_VALUE` 或从未到达）。若某网络在旧格式（update/close 的 `to` 全零）下已产生已执行交易，新 tip 查询看不到这些旧交易，旧双签 payload 可能被重新包装成 close 造成二次结算；这种网络必须先生成并迁移链尖索引，或保持通道永久禁用，**换一个新的激活高度不足以修复**。部署前必须核对每个网络的通道激活配置与该链实际通道交易数。
 
 ## 2. 状态与链接
@@ -39,9 +41,12 @@
 
 ## 6. 本地验证证据
 
-- nexus-core：2100 tests，0 failures，0 errors，44 skipped；SpotBugs/FindSecBugs `BugInstance=0`。
+- nexus-core：2115 tests，0 failures，0 errors，37 skipped；SpotBugs/FindSecBugs `BugInstance=0`。
 - 真实 H2 覆盖兄弟分叉链尖、父链外交易、未知区块/缺失祖先 fail-closed；StateDB 覆盖兄弟缓存分叉与 confirmed 边界；内核/账户/打包/重放覆盖旧前态、同块分支、跨块 stale、双 close、错误 channel key、负 fee、高度冲突、lookup 返回错哈希。
-- **激活前置阻断（本 PR 未解决）**：`StateDB.getAccountUnsafe` 对缓存父块的账户物化只支持 0x00–0x0f；含 CHANNEL/BATCH/稳定币交易的未确认父块会让子块验证或出块失败（null/NPE）。必须先让缓存物化复用扩展执行（或至少 fail-closed 为可重试错误），并补“含 OPEN/UPDATE 父块 + 子块”的 `getAccounts` 集成测试。
-- **激活前置阻断（本 PR 未解决）**：previous/tip 查询为 O(祖先深度) 持久化扫描。必须补 (block, channelKey) 持久化链尖索引或完成容量基准，否则主网高度下不可用。
-- 本 PR 只保证“未激活网络可安全合入”；不宣称通道已可激活。
+- 缓存父块账户物化已覆盖 0x10–0x15（CHANNEL/BATCH/稳定币）：`StateDB.applyTransaction` 按共识内核语义重放 sender 扣款、close 双方入账、批量收款与稳定币赎回返还；payload 解析按 tx 哈希缓存，并补 batch validate/地址/总额、channel 双签与 channelKey、稳定币收款/金额等廉价不变量。确定性重放失败返回不可用父状态（不缓存、不进入存储重试 outbox），祖先状态缺口抛专用 `CachedBlockReplayException`，真实 `DataAccessException`/`AccountStoreUnavailableException` 仍保留重试语义。`StateDBExtensionMaterializationTest` 以真实内核结果对照 close 与 mint→redeem 物化，并覆盖 batch 自付自收/重复收款、缺失账户、多级缓存、祖先缺口与 unsupported type。
+- 重组写入前校验：`ReorgManager` 在 StateDB 写锁内（`executeUnderWriteLock`）完成收集→整链 `CompositeBlockRule` 校验→回滚→写入；任一校验失败则不回滚、不写入，存储异常向上重抛，部分写入失败回滚并终止；分叉点低于已确认水位时直接拒绝。同时修正分叉链收集漏掉紧邻分叉点区块、以及 `rollbackTo` 把未持久化 forkPoint 提升为 `latestConfirmed` 的问题。需要删除持久化状态行的 `StateRootMismatchHandler` 改用显式 `rollbackToAndRewindConfirmed`，只有该路径允许回卷确认水位。
+- `AddressRule` 的地址版本字节由 0x00 修正为 0x01，与 `TransactionCheck`/`verifyAddress` 一致；此前 `CompositeBlockRule` 会拒绝所有非 DEPOSIT 交易，重组全量校验也无法通过正常分叉块。
+- `StateRootMismatchHandler` 的 rollback 模式（默认 observe）使用 `rollbackToAndRewindConfirmed`；启用前须确认 target 不高于账户持久化高度（该模式依赖删除 target 以上的状态行），否则水位可能领先数据库。
+- **激活前置阻断（本 PR 未解决）**：previous/tip 查询为 O(祖先深度) 持久化扫描；缓存父块仍按账户重放（payload 已缓存，但相关性计算为 O(账户数×交易数) 且在 StateDB 写锁内）。激活前必须补持久化链尖索引、整块单次物化或容量基准。
+- 本 PR 只保证“未激活网络可安全合入”并移除缓存物化阻断；不宣称通道已可激活。
 - 本 ADR 不提供生产激活、真实 L1、HA、真实资金、生产容量、长期 SLA 或法务结论。

@@ -29,6 +29,7 @@ import org.springframework.dao.DataAccessException;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
+import org.nexus.db.CachedBlockReplayException;
 import org.nexus.db.StateDB;
 import org.nexus.merkletree.MerkleTreeManager;
 
@@ -163,6 +164,10 @@ public class PendingBlocksManager {
                 if (!processChain(chain)) {
                     break;
                 }
+            } catch (CachedBlockReplayException e) {
+                // 确定性重放失败不是存储短时故障：不能进 outbox 无限重试。
+                logger.error("pending chain replay failed deterministically; dropping this batch", e);
+                return;
             } catch (DataAccessException | AccountStoreUnavailableException e) {
                 // 不能在 @Async 方法里把存储异常抛给默认异常处理器：
                 // 那样链已经从 BlocksCache 弹出，且调用方拿不到任何重试信号。

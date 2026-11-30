@@ -127,7 +127,7 @@ public class StateRootMismatchHandler {
         try {
             int[] counts = new int[3]; // [0] rolledBack, [1] deletedAccounts, [2] deletedIncubators
             stateDB.executeUnderWriteLock(() -> {
-                counts[0] = stateDB.rollbackTo(target);
+                counts[0] = stateDB.rollbackToAndRewindConfirmed(target);
                 if (accountDB != null) {
                     counts[1] = accountDB.deleteFromHeight(target + 1);
                 }
