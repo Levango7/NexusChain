@@ -49,6 +49,7 @@ class WebhookDeliveryServiceTest {
     private WebhookSignatureService signatureService;
     private InMemoryDeadLetterQueueService dlqService;
     private RestTemplate restTemplate;
+    private WebhookUrlValidator urlValidator;
     private WebhookDeliveryService deliveryService;
 
     private static final String SECRET = "test_webhook_secret";
@@ -60,6 +61,7 @@ class WebhookDeliveryServiceTest {
         signatureService = new WebhookSignatureService();
         dlqService = new InMemoryDeadLetterQueueService();
         restTemplate = mock(RestTemplate.class);
+        urlValidator = mock(WebhookUrlValidator.class);
 
         // retryService 默认配置：max 5 次，awaitRetry 立即返回（不阻塞测试）
         when(retryService.getMaxRetries()).thenReturn(5);
@@ -71,7 +73,7 @@ class WebhookDeliveryServiceTest {
 
         deliveryService = new WebhookDeliveryService(
                 repository, retryService, signatureService, dlqService,
-                restTemplate, SECRET, mock(WebhookUrlValidator.class));
+                restTemplate, SECRET, urlValidator);
     }
 
     private Map<String, Object> samplePayload() {
@@ -425,6 +427,8 @@ class WebhookDeliveryServiceTest {
         record.setMerchantId(1001L);
         record.setNotifyUrl("https://merchant.example/webhook");
         record.setPayload("{\"event\":\"payment.succeeded\",\"payment_id\":\"pay_" + deliveryId + "\"}");
+        record.setEventType("payment.succeeded");
+        record.setActiveKey("pay_" + deliveryId + ":payment.succeeded");
         record.setSignature("sig123");
         record.setStatus(WebhookDeliveryStatus.PENDING);
         record.setAttemptCount(0);
@@ -443,6 +447,7 @@ class WebhookDeliveryServiceTest {
 
         assertTrue(delivered);
         assertEquals(WebhookDeliveryStatus.DELIVERED, record.getStatus());
+        assertNull(record.getActiveKey(), "终态必须释放 active_key");
         assertNotNull(record.getDeliveredAt());
         assertNull(record.getNextAttemptAt(), "DELIVERED 不再需要下次尝试时间");
         assertNull(record.getLastError());
@@ -480,6 +485,7 @@ class WebhookDeliveryServiceTest {
 
         assertFalse(delivered);
         assertEquals(WebhookDeliveryStatus.DEAD_LETTER, record.getStatus());
+        assertNull(record.getActiveKey(), "死信必须释放 active_key");
         assertEquals(6, record.getAttemptCount());
         assertNotNull(record.getDeadLetteredAt());
         assertNull(record.getNextAttemptAt(), "死信不再被扫描");
@@ -496,11 +502,32 @@ class WebhookDeliveryServiceTest {
 
         assertFalse(delivered);
         assertEquals(WebhookDeliveryStatus.DEAD_LETTER, record.getStatus());
+        assertNull(record.getActiveKey(), "死信必须释放 active_key");
         assertEquals(1, record.getAttemptCount());
         assertNull(record.getNextAttemptAt(), "毒消息必须停止调度");
         assertNotNull(record.getLastError());
         verify(restTemplate, never())
                 .exchange(anyString(), any(HttpMethod.class), any(HttpEntity.class), any(Class.class));
         assertEquals(1, dlqService.size(), "毒消息应写一条死信");
+    }
+
+    @Test
+    @DisplayName("attemptOnce: 投递前 notify_url 复核失败（DNS 重绑定）→ 死信且不发请求")
+    void attemptOnce_unsafeUrlAtDelivery_deadLetteredWithoutHttp() {
+        doThrow(new IllegalArgumentException("resolved to private address"))
+                .when(urlValidator).validate("https://merchant.example/webhook");
+        WebhookDeliveryRecord record = pendingRecord("d_unsafe");
+
+        boolean delivered = deliveryService.attemptOnce(record);
+
+        assertFalse(delivered);
+        assertEquals(WebhookDeliveryStatus.DEAD_LETTER, record.getStatus());
+        assertNull(record.getActiveKey(), "死信必须释放 active_key");
+        assertNull(record.getNextAttemptAt());
+        assertNotNull(record.getLastError());
+        assertTrue(record.getLastError().contains("private address"));
+        verify(restTemplate, never())
+                .exchange(anyString(), any(HttpMethod.class), any(HttpEntity.class), any(Class.class));
+        assertEquals(1, dlqService.size());
     }
 }

@@ -2,9 +2,9 @@ package org.nexus.gateway.config;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Primary;
 import org.springframework.http.client.ClientHttpRequestFactory;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.web.client.RestTemplate;
@@ -66,18 +66,37 @@ public class RestTemplateConfig {
      * 共享的连接池化 RestTemplate Bean。
      *
      * <p>使用 {@link JdkClientHttpRequestFactory} 包装 JDK {@link java.net.http.HttpClient}，
-     * 启用连接池（keep-alive 复用）。{@code @ConditionalOnMissingBean} 保证测试可注入
-     * 自定义 RestTemplate（如 WireMock）。</p>
+     * 启用连接池（keep-alive 复用）。Bean 名为 {@code restTemplate} 且 {@code @Primary}；
+     * 测试需要 WireMock 时按该名称替换 Bean，不要依赖类型条件（与 webhook 专用 Bean 共存）。</p>
      *
      * @return 共享的 RestTemplate 实例（连接池化）
      */
-    @Bean
-    @ConditionalOnMissingBean
+    @Bean("restTemplate")
+    @Primary
     public RestTemplate restTemplate() {
         RestTemplate rt = new RestTemplate(buildPooledRequestFactory());
         log.info("Pooled RestTemplate initialized with JDK HttpClient: connectTimeout={}ms, readTimeout={}ms",
                 CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS);
         return rt;
+    }
+
+    /**
+     * Webhook 专用 RestTemplate：<b>不跟随重定向</b>。
+     *
+     * <p>商户 notify_url 经过 SSRF 校验后仍可能返回 302/307 指向内网或云元数据；
+     * 通用 RestTemplate 的 {@code Redirect.NORMAL} 会代替调用方跳转，绕过初始校验。
+     * 这里改用独立 HttpClient，3xx 作为非 2xx 失败交给重试/死信，绝不自动跳转。</p>
+     */
+    @Bean("webhookRestTemplate")
+    public RestTemplate webhookRestTemplate() {
+        HttpClient httpClient = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofMillis(CONNECT_TIMEOUT_MS))
+                .followRedirects(HttpClient.Redirect.NEVER)
+                .build();
+        JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(httpClient);
+        factory.setReadTimeout(Duration.ofMillis(READ_TIMEOUT_MS));
+        log.info("Webhook RestTemplate initialized with redirects=NEVER");
+        return new RestTemplate(factory);
     }
 
     /**
