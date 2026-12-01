@@ -2,7 +2,6 @@ package org.nexus.gateway.config;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Primary;
@@ -67,14 +66,13 @@ public class RestTemplateConfig {
      * 共享的连接池化 RestTemplate Bean。
      *
      * <p>使用 {@link JdkClientHttpRequestFactory} 包装 JDK {@link java.net.http.HttpClient}，
-     * 启用连接池（keep-alive 复用）。{@code @ConditionalOnMissingBean} 保证测试可注入
-     * 自定义 RestTemplate（如 WireMock）。</p>
+     * 启用连接池（keep-alive 复用）。Bean 名为 {@code restTemplate} 且 {@code @Primary}；
+     * 测试需要 WireMock 时按该名称替换 Bean，不要依赖类型条件（与 webhook 专用 Bean 共存）。</p>
      *
      * @return 共享的 RestTemplate 实例（连接池化）
      */
-    @Bean
+    @Bean("restTemplate")
     @Primary
-    @ConditionalOnMissingBean
     public RestTemplate restTemplate() {
         RestTemplate rt = new RestTemplate(buildPooledRequestFactory());
         log.info("Pooled RestTemplate initialized with JDK HttpClient: connectTimeout={}ms, readTimeout={}ms",

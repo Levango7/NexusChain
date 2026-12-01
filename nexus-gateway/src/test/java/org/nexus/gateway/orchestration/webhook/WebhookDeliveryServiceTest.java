@@ -427,6 +427,8 @@ class WebhookDeliveryServiceTest {
         record.setMerchantId(1001L);
         record.setNotifyUrl("https://merchant.example/webhook");
         record.setPayload("{\"event\":\"payment.succeeded\",\"payment_id\":\"pay_" + deliveryId + "\"}");
+        record.setEventType("payment.succeeded");
+        record.setActiveKey("pay_" + deliveryId + ":payment.succeeded");
         record.setSignature("sig123");
         record.setStatus(WebhookDeliveryStatus.PENDING);
         record.setAttemptCount(0);
@@ -445,6 +447,7 @@ class WebhookDeliveryServiceTest {
 
         assertTrue(delivered);
         assertEquals(WebhookDeliveryStatus.DELIVERED, record.getStatus());
+        assertNull(record.getActiveKey(), "终态必须释放 active_key");
         assertNotNull(record.getDeliveredAt());
         assertNull(record.getNextAttemptAt(), "DELIVERED 不再需要下次尝试时间");
         assertNull(record.getLastError());
@@ -482,6 +485,7 @@ class WebhookDeliveryServiceTest {
 
         assertFalse(delivered);
         assertEquals(WebhookDeliveryStatus.DEAD_LETTER, record.getStatus());
+        assertNull(record.getActiveKey(), "死信必须释放 active_key");
         assertEquals(6, record.getAttemptCount());
         assertNotNull(record.getDeadLetteredAt());
         assertNull(record.getNextAttemptAt(), "死信不再被扫描");
@@ -498,6 +502,7 @@ class WebhookDeliveryServiceTest {
 
         assertFalse(delivered);
         assertEquals(WebhookDeliveryStatus.DEAD_LETTER, record.getStatus());
+        assertNull(record.getActiveKey(), "死信必须释放 active_key");
         assertEquals(1, record.getAttemptCount());
         assertNull(record.getNextAttemptAt(), "毒消息必须停止调度");
         assertNotNull(record.getLastError());
@@ -517,6 +522,7 @@ class WebhookDeliveryServiceTest {
 
         assertFalse(delivered);
         assertEquals(WebhookDeliveryStatus.DEAD_LETTER, record.getStatus());
+        assertNull(record.getActiveKey(), "死信必须释放 active_key");
         assertNull(record.getNextAttemptAt());
         assertNotNull(record.getLastError());
         assertTrue(record.getLastError().contains("private address"));

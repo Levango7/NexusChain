@@ -49,6 +49,17 @@ public class ThreePhaseExecutionTemplate {
     @Value("${nexus.walletservice.execution.phase2-timeout-seconds:30}")
     private long phase2TimeoutSeconds = 30;
 
+    /**
+     * 阶段2 专用有界线程池：链调用是阻塞 IO，不能占用 ForkJoinPool.commonPool
+     * （会拖慢其他提现/parallel stream，且 cancel 会中断共享 worker）。
+     */
+    private static final java.util.concurrent.ExecutorService PHASE2_EXECUTOR =
+            java.util.concurrent.Executors.newFixedThreadPool(8, runnable -> {
+                Thread thread = new Thread(runnable, "wallet-phase2-exec");
+                thread.setDaemon(true);
+                return thread;
+            });
+
     public ThreePhaseExecutionTemplate(PlatformTransactionManager transactionManager) {
         this.phaseTransactionTemplate = new TransactionTemplate(transactionManager);
         this.phaseTransactionTemplate.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
@@ -71,25 +82,29 @@ public class ThreePhaseExecutionTemplate {
 
         OnChainResult result;
         CompletableFuture<OnChainResult> phase2Future = null;
+        long timeoutSeconds = phase2TimeoutSeconds > 0 ? phase2TimeoutSeconds : 30L;
         try {
             phase2Future = CompletableFuture.supplyAsync(() -> {
                 OnChainResult r = onChainExecute.apply(record);
                 return r != null ? r : OnChainResult.executedUnverified(
                         "onChainExecute returned null; outcome indeterminate, manual reconciliation required",
                         false);
-            });
-            result = phase2Future.get(phase2TimeoutSeconds, TimeUnit.SECONDS);
+            }, PHASE2_EXECUTOR);
+            result = phase2Future.get(timeoutSeconds, TimeUnit.SECONDS);
         } catch (TimeoutException te) {
             if (phase2Future != null) {
                 phase2Future.cancel(true);
             }
             log.error("Phase 2 timeout after {}s (outcome indeterminate, manual reconciliation required): "
-                    + "idempotencyKey={}", phase2TimeoutSeconds, request.getIdempotencyKey());
+                    + "idempotencyKey={}", timeoutSeconds, request.getIdempotencyKey());
             result = OnChainResult.executedUnverified(
-                    "on-chain execution timeout after " + phase2TimeoutSeconds
+                    "on-chain execution timeout after " + timeoutSeconds
                             + "s; outcome indeterminate, manual reconciliation required", false);
         } catch (InterruptedException ie) {
             Thread.currentThread().interrupt();
+            if (phase2Future != null) {
+                phase2Future.cancel(true);
+            }
             log.error("Phase 2 interrupted (outcome indeterminate): idempotencyKey={}",
                     request.getIdempotencyKey());
             result = OnChainResult.executedUnverified(

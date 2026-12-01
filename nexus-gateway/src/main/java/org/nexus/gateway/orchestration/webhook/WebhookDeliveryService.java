@@ -220,6 +220,15 @@ public class WebhookDeliveryService {
             deadLetterUnsafeUrl(record, e);
             return false;
         }
+        String key = activeKey(record.getPaymentId(), record.getEventType());
+        if (key != null && record.getActiveKey() == null) {
+            WebhookDeliveryRecord active = repository.findByActiveKey(key).orElse(null);
+            if (active != null && !active.getDeliveryId().equals(record.getDeliveryId())) {
+                deadLetterConflict(record, key);
+                return false;
+            }
+            record.setActiveKey(key);
+        }
         record.setLastAttemptAt(Instant.now());
 
         String lastError;
@@ -233,6 +242,7 @@ public class WebhookDeliveryService {
                 record.setStatus(WebhookDeliveryStatus.DELIVERED);
                 record.setActiveKey(null);
                 record.setDeliveredAt(Instant.now());
+                record.setDeadLetteredAt(null);
                 record.setLastError(null);
                 record.setNextAttemptAt(null);
                 repository.save(record);
@@ -338,6 +348,31 @@ public class WebhookDeliveryService {
     }
 
     /**
+     * 旧记录试图重挂 active_key，但同 payment/event 已有别的 active 行：
+     * 当前行已失去投递归属，直接死信，避免调度器热循环。
+     */
+    private void deadLetterConflict(WebhookDeliveryRecord record, String key) {
+        String error = "active delivery conflict: " + key;
+        record.setStatus(WebhookDeliveryStatus.DEAD_LETTER);
+        record.setActiveKey(null);
+        record.setDeadLetteredAt(Instant.now());
+        record.setNextAttemptAt(null);
+        record.setLastError(truncate(error, 1024));
+        repository.save(record);
+        if (paymentMetrics != null) {
+            paymentMetrics.webhookFailed();
+        }
+        try {
+            deadLetterSender.sendToDeadLetter(DeadLetterMessage.fromRecord(record, error));
+        } catch (RuntimeException e) {
+            log.error("Failed to send conflict webhook to DLQ: deliveryId={}, error={}",
+                    record.getDeliveryId(), e.getMessage(), e);
+        }
+        log.error("Webhook active-key conflict, dead-lettered stale row: deliveryId={}, key={}",
+                record.getDeliveryId(), key);
+    }
+
+    /**
      * {@link #deliver} 与 {@link #enqueue} 共享的入队准备逻辑。
      *
      * @return {@code record} 为 null 表示跳过；{@code created=false} 表示命中去重/幂等，
@@ -430,13 +465,43 @@ public class WebhookDeliveryService {
         // SSRF 防护：死信重投同样校验回调 URL
         urlValidator.validate(message.getNotifyUrl());
 
+        // 先解析 payload/事件键，再改状态：避免“状态已提交、active_key 冲突”的
+        // 中间态让调度器以 RETRYING+NULL 键重复投递。
+        Map<String, Object> payload = deserializePayload(message.getPayload());
+        String eventType = payload.get("event") != null
+                ? String.valueOf(payload.get("event"))
+                : (payload.get("eventType") != null ? String.valueOf(payload.get("eventType")) : null);
+
         WebhookDeliveryRecord record = repository.findById(message.getDeliveryId()).orElse(null);
+        if (record != null) {
+            if (record.getStatus() != WebhookDeliveryStatus.DEAD_LETTER) {
+                throw new IllegalStateException(
+                        "only DEAD_LETTER records can be replayed: deliveryId=" + message.getDeliveryId()
+                                + ", status=" + record.getStatus());
+            }
+            if (eventType == null || eventType.isBlank()) {
+                eventType = record.getEventType();
+            }
+        }
+        String paymentId = record != null ? record.getPaymentId() : message.getPaymentId();
+        String key = activeKey(paymentId, eventType);
+        if (key != null) {
+            WebhookDeliveryRecord active = repository.findByActiveKey(key).orElse(null);
+            if (active != null && (record == null
+                    || !active.getDeliveryId().equals(record.getDeliveryId()))) {
+                throw new IllegalStateException(
+                        "another active delivery already owns payment/event: " + key);
+            }
+        }
+
         if (record == null) {
             log.warn("Replay: delivery record not found, creating new one: deliveryId={}",
                     message.getDeliveryId());
             record = new WebhookDeliveryRecord();
             record.setDeliveryId(message.getDeliveryId());
             record.setPaymentId(message.getPaymentId());
+            record.setEventType(eventType);
+            record.setActiveKey(key);
             record.setMerchantId(message.getMerchantId());
             record.setNotifyUrl(message.getNotifyUrl());
             record.setPayload(message.getPayload());
@@ -444,26 +509,19 @@ public class WebhookDeliveryService {
             record.setStatus(WebhookDeliveryStatus.PENDING);
             record.setAttemptCount(0);
             record.setNextAttemptAt(Instant.now());
-            record = repository.save(record);
         } else {
+            record.setEventType(eventType);
+            record.setActiveKey(key);
             record.setStatus(WebhookDeliveryStatus.RETRYING);
             record.setDeadLetteredAt(null);
             record.setNextAttemptAt(Instant.now());
+        }
+        try {
             record = repository.save(record);
+        } catch (org.springframework.dao.DataIntegrityViolationException e) {
+            throw new IllegalStateException(
+                    "active delivery conflict while replaying deliveryId=" + message.getDeliveryId(), e);
         }
-
-        Map<String, Object> payload = deserializePayload(record.getPayload());
-        if (record.getEventType() == null || record.getEventType().isBlank()) {
-            Object event = payload.get("event");
-            if (event != null) {
-                record.setEventType(String.valueOf(event));
-            }
-        }
-        if (record.getStatus() == WebhookDeliveryStatus.PENDING
-                || record.getStatus() == WebhookDeliveryStatus.RETRYING) {
-            record.setActiveKey(activeKey(record.getPaymentId(), record.getEventType()));
-        }
-        record = repository.save(record);
         return executeWithRetry(record, payload);
     }
 
@@ -519,6 +577,7 @@ public class WebhookDeliveryService {
                     record.setStatus(WebhookDeliveryStatus.DELIVERED);
                     record.setActiveKey(null);
                     record.setDeliveredAt(Instant.now());
+                record.setDeadLetteredAt(null);
                     record.setLastError(null);
                     record.setNextAttemptAt(null);
                     record = repository.save(record);
@@ -541,20 +600,20 @@ public class WebhookDeliveryService {
                         attempt + 1, record.getDeliveryId(), e.getMessage());
             }
 
-            // 更新状态为 RETRYING（若还不是）
-            if (record.getStatus() != WebhookDeliveryStatus.RETRYING) {
-                record.setStatus(WebhookDeliveryStatus.RETRYING);
-            }
-            record.setActiveKey(activeKey(record.getPaymentId(), record.getEventType()));
             record.setLastError(lastError);
             // 同步路径若在退避等待中崩溃，调度器仍须能按 next_attempt_at 接管；
             // 只把状态置 RETRYING 而不写时间会让记录永远不再被捞取。
-            // 只有还会重试时才计算退避：WebhookRetryService.computeDelayMs(maxRetries)
-            // 会抛 IllegalArgumentException，导致最后一次失败进不了 DEAD_LETTER。
+            // 最后一次失败直接与 DEAD_LETTER 一次落库，避免“RETRYING+NULL 键”
+            // 的中间态在崩溃时既不可调度又阻塞后续同事件入队。
             if (attempt < maxRetries) {
+                record.setStatus(WebhookDeliveryStatus.RETRYING);
+                record.setActiveKey(activeKey(record.getPaymentId(), record.getEventType()));
                 record.setNextAttemptAt(Instant.now().plusMillis(
                         retryService.computeDelayMs(attempt)));
             } else {
+                record.setStatus(WebhookDeliveryStatus.DEAD_LETTER);
+                record.setActiveKey(null);
+                record.setDeadLetteredAt(Instant.now());
                 record.setNextAttemptAt(null);
             }
             record = repository.save(record);
@@ -715,9 +774,20 @@ public class WebhookDeliveryService {
             return record;
         }
 
+        // 重挂 active_key 前先确认没有别的 active 行；否则 save 冲突会让状态与投递脱节。
+        String key = activeKey(record.getPaymentId(), record.getEventType());
+        if (key != null) {
+            WebhookDeliveryRecord active = repository.findByActiveKey(key).orElse(null);
+            if (active != null && !active.getDeliveryId().equals(record.getDeliveryId())) {
+                throw new IllegalStateException(
+                        "another active delivery already owns payment/event: " + key);
+            }
+        }
+
         // 状态转为 RETRYING
         record.setStatus(WebhookDeliveryStatus.RETRYING);
-        record.setActiveKey(activeKey(record.getPaymentId(), record.getEventType()));
+        record.setDeadLetteredAt(null);
+        record.setActiveKey(key);
         record = repository.save(record);
 
         Map<String, Object> payload = deserializePayload(record.getPayload());

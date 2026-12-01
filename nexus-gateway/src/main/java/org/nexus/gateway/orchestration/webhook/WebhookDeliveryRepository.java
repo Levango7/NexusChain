@@ -45,6 +45,9 @@ public interface WebhookDeliveryRepository extends JpaRepository<WebhookDelivery
     Optional<WebhookDeliveryRecord> findFirstByPaymentIdAndEventTypeOrderByCreatedAtDesc(
             String paymentId, String eventType);
 
+    /** 按有效投递唯一键查询（多副本/重投冲突检查）。 */
+    Optional<WebhookDeliveryRecord> findByActiveKey(String activeKey);
+
     /**
      * 独立调度器的取数查询（R11）：取到期记录，批量上限 50。
      *
