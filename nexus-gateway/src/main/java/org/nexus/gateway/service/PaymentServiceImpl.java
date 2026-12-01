@@ -169,6 +169,18 @@ public class PaymentServiceImpl implements PaymentService {
     /** TCC 分布式事务管理器（Wave 10）。可为 null（测试环境降级）。 */
     private final TccTransactionManager tccTransactionManager;
 
+    /**
+     * 审批退款仓储：用于跨退款通道（直通 Refund / 审批 RefundRequest）的累计额度核对。
+     * 可选注入，避免改动既有测试构造器；生产环境由 Spring 注入。
+     */
+    private org.nexus.gateway.refund.RefundRequestRepository refundRequestRepository;
+
+    @Autowired(required = false)
+    public void setRefundRequestRepository(
+            org.nexus.gateway.refund.RefundRequestRepository refundRequestRepository) {
+        this.refundRequestRepository = refundRequestRepository;
+    }
+
     @Autowired
     public PaymentServiceImpl(PaymentOrderRepository orderRepository,
                               RefundRepository refundRepository,
@@ -617,12 +629,20 @@ public class PaymentServiceImpl implements PaymentService {
             // 总额 + 本次金额不得超过订单金额；FAILED 不占额度。
             java.math.BigDecimal activeRefunds =
                     refundRepository.sumActiveRefundsByOrderId(orderId);
-            if (activeRefunds.add(amount).compareTo(order.getAmount()) > 0) {
+            // 跨通道额度：审批通道的 RefundRequest 与直通 Refund 是两张表，
+            // 只查本表会让“先提审批单、再走直通退款”各退全额。两表合计必须 <= 订单金额。
+            java.math.BigDecimal approvalActive = refundRequestRepository != null
+                    ? java.util.Optional.ofNullable(
+                            refundRequestRepository.sumPendingRefundsByOrderId(orderId))
+                            .orElse(java.math.BigDecimal.ZERO)
+                    : java.math.BigDecimal.ZERO;
+            java.math.BigDecimal totalActive = activeRefunds.add(approvalActive);
+            if (totalActive.add(amount).compareTo(order.getAmount()) > 0) {
                 log.warn("SECURITY: cumulative refund limit exceeded: orderId={}, "
-                                + "activeRefunds={}, requested={}, orderAmount={}",
-                        orderId, activeRefunds, amount, order.getAmount());
+                                + "directActive={}, approvalActive={}, requested={}, orderAmount={}",
+                        orderId, activeRefunds, approvalActive, amount, order.getAmount());
                 throw new IllegalArgumentException(
-                        "Refund would exceed cumulative limit: active=" + activeRefunds
+                        "Refund would exceed cumulative limit: active=" + totalActive
                                 + " + requested=" + amount + " > orderAmount=" + order.getAmount());
             }
 
@@ -726,14 +746,22 @@ public class PaymentServiceImpl implements PaymentService {
                                             + "refundNo={}, orderId={}, approvalId={}, error={}",
                                     refund.getRefundNo(), orderId, onChainResult.getApprovalId(),
                                     onChainResult.getError());
-                        } else {
+                        } else if (onChainResult.isFailed()) {
+                            // 只有契约确立的“确定未动账”才可以回滚到 PAID 允许重试。
                             refund.setStatus(Refund.RefundStatus.FAILED);
-                            // 链上转账失败：回滚订单状态到 PAID，允许后续重试退款
-                            // refund 失败 → 资金未转出，无需链上补偿
                             OrderStateMachine.transition(latestOrder, PaymentOrder.OrderStatus.PAID);
                             refundSpan.attr("payment.refund.status", "FAILED").error(null);
                             log.error("Refund transfer failed for order: {}, reason: {}",
                                     latestOrder.getOrderNo(), onChainResult.getError());
+                        } else {
+                            // PENDING_CONFIRMATION / 未来新增状态：未确认 ≠ 失败。
+                            // 保持订单 REFUND_PENDING（额度占用），转人工核对，禁止自动重退。
+                            refund.setStatus(Refund.RefundStatus.RECONCILIATION_NEEDED);
+                            refundSpan.attr("payment.refund.status", "RECONCILIATION_NEEDED").error(null);
+                            log.error("CRITICAL: refund outcome unconfirmed (status={}); marked "
+                                            + "RECONCILIATION_NEEDED (no auto-retry): refundNo={}, orderId={}, error={}",
+                                    onChainResult.getStatus(), refund.getRefundNo(), orderId,
+                                    onChainResult.getError());
                         }
                         orderRepository.save(latestOrder);
                         Refund saved = refundRepository.save(refund);
@@ -775,17 +803,17 @@ public class PaymentServiceImpl implements PaymentService {
      * <p>In production, merchant key material comes from secure storage (HSM/KMS/Vault).
      * If the merchant keypair is not configured, the refund cannot be signed and this
      * method fails loudly with {@link IllegalStateException} — no synthetic hash is ever
-     * produced. If the wallet service is unavailable during the transfer call, the
-     * underlying exception is propagated to the caller (three-phase template) so that
-     * the refund is correctly marked FAILED rather than silently treated as success.</p>
+     * produced. If the wallet/signing service call throws after submission, the
+     * exception is propagated to the three-phase template, which marks the refund
+     * as outcome-unknown (RECONCILIATION_NEEDED), never as a definite failure.</p>
      *
      * <p>大额退款（signing-service 返回 2001）不再被误判为失败：本方法返回
      * {@link OnChainResult#awaitingApproval(String)}，阶段3 把退款置
      * {@code AWAITING_APPROVAL}，审批通过后由 {@code PaymentRefundApprovalReconciler}
-     * 继续推进。签名失败（确定未动账）仍抛异常，由阶段3 落 FAILED。</p>
+     * 继续推进。只有 {@code SigningOutcome.isFailed()}（确定未动账）才返回 FAILED。</p>
      *
-     * @throws IllegalStateException 平台签名公钥/审批执行服务未配置（fail-closed）
-     * @throws RuntimeException      签名服务调用异常（B-01 修复：绝不吞异常返回 null）
+     * @throws RuntimeException 签名服务调用异常/结果未知（资金可能已出，由三阶段模板标记
+     *                          RECONCILIATION_NEEDED，禁止自动重试）
      */
     private OnChainResult executeRefundTransfer(PaymentOrder order, String receiverPubkeyHash,
                                                 BigDecimal amount, String refundNo, String asset) {
@@ -796,17 +824,19 @@ public class PaymentServiceImpl implements PaymentService {
         String platformPubkey = gatewayConfig.getExchangeWallet().getPlatformPubkey();
 
         if (platformPubkey == null || platformPubkey.isBlank()) {
-            throw new IllegalStateException("Exchange-wallet platformPubkey not configured; "
-                    + "refund cannot be signed without the platform hot-wallet key");
+            // 未进入签名环节 ⇒ 确定未动账，可按 FAILED 安全重试。
+            return OnChainResult.failure("Exchange-wallet platformPubkey not configured; "
+                    + "refund cannot be signed without the platform hot-wallet key", false);
         }
         if (signingApprovalExecutionService == null) {
-            // fail-closed：没有审批执行服务就无法区分 2001 与失败，绝不能退回旧行为。
-            throw new IllegalStateException(
-                    "SigningApprovalExecutionService not injected; refund execution refused");
+            // fail-closed：没有审批执行服务就无法区分 2001 与失败，且尚未签名 ⇒ 确定未动账。
+            return OnChainResult.failure(
+                    "SigningApprovalExecutionService not injected; refund execution refused", false);
         }
 
         // B-01 修复：不再吞掉异常返回 null（调用方会误以为退款成功）。
-        // 记录错误日志后将异常向上抛出，由三阶段模板捕获并将退款标记为 FAILED。
+        // 签名服务调用异常可能发生在签名/广播之后，资金状态未知 ⇒ 向上抛出，
+        // 由三阶段模板标记 RECONCILIATION_NEEDED（非终态、禁止自动重放）。
         // requestKey 与 PaymentRefundApprovalReconciler 使用的键一致，保证同一笔退款
         // 的审批链接只有一条、重试能推进到已执行结果。
         String requestKey = "execution:REFUND:refundNo:" + refundNo;
@@ -826,8 +856,10 @@ public class PaymentServiceImpl implements PaymentService {
             return OnChainResult.executedUnverified(outcome.approvalId(), outcome.error());
         }
         if (outcome.isFailed()) {
-            throw new IllegalStateException(outcome.error() == null
-                    ? "refund transfer failed" : outcome.error());
+            // SigningOutcome.isFailed 的契约是「确定未动账」（declaresNotExecuted /
+            // 审批拒绝/过期等），因此可安全落 FAILED 并允许重试。
+            return OnChainResult.failure(outcome.error() == null
+                    ? "refund transfer failed" : outcome.error(), false);
         }
         return OnChainResult.awaitingApproval(outcome.approvalId());
     }

@@ -3,8 +3,9 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <!-- 安全基线：仅允许同源资源，二维码由后端生成，不依赖外部 CDN。 -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; object-src 'none'; base-uri 'self'">
     <title>NexusChain 收银台</title>
-    <script src="https://cdn.jsdelivr.net/npm/qrcode@1.5.3/build/qrcode.min.js"></script>
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body {
@@ -141,7 +142,6 @@
             <div id="scanSection">
                 <div class="qr-section">
                     <img id="qrImage" alt="支付二维码" class="hidden">
-                    <canvas id="qrCanvas" class="hidden"></canvas>
                 </div>
                 <div class="qr-hint" id="qrHint">请使用 NexusChain 钱包 App 扫码支付</div>
 
@@ -181,8 +181,8 @@ let checkoutToken = null;
 let orderData = null;
 let pollInterval = null;
 let expiryTimer = null;
-let qrContent = null;
 let currentTab = 'scan';
+let pollFailures = 0;
 
 // Parse token from URL
 (function init() {
@@ -236,48 +236,30 @@ function renderOrder() {
 
 async function loadQrCode() {
     try {
-        // 调用扫码支付 API 生成二维码
-        const res = await fetch(API_BASE + '/api/v1/qr/generate', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ orderId: orderData.id })
-        });
-
-        if (res.ok) {
-            const data = await res.json();
-            if (data.qrImage) {
-                // 显示后端生成的 Base64 二维码图片
-                const img = document.getElementById('qrImage');
-                img.src = 'data:image/png;base64,' + data.qrImage;
-                img.classList.remove('hidden');
-                document.getElementById('qrCanvas').classList.add('hidden');
-                qrContent = data.qrContent;
-                showScanStatus('waiting', '📱', '等待扫码支付...');
-                return;
-            }
+        // 二维码由后端生成：内容中的 token 是订单专属 qrCodeToken，前端不接触该令牌
+        const res = await fetch(API_BASE + '/api/v1/checkout/qr?token=' + encodeURIComponent(checkoutToken));
+        if (!res.ok) {
+            fallbackToManualQr('二维码生成失败，请使用手动支付');
+            return;
         }
-        // 后端 API 不可用时，使用前端 JS 库生成二维码（降级方案）
-        generateFrontendQrCode();
+        const data = await res.json();
+        if (!data.qrImage) {
+            fallbackToManualQr('二维码生成失败，请使用手动支付');
+            return;
+        }
+        const img = document.getElementById('qrImage');
+        img.src = 'data:image/png;base64,' + data.qrImage;
+        img.classList.remove('hidden');
+        showScanStatus('waiting', '📱', '等待扫码支付...');
     } catch (e) {
-        // 网络错误时降级到前端生成
-        generateFrontendQrCode();
+        fallbackToManualQr('二维码加载失败，请使用手动支付');
     }
 }
 
-function generateFrontendQrCode() {
-    // 降级方案：使用前端 qrcode.js 库生成二维码
-    const qrData = 'nexus:pay?orderId=' + orderData.id + '&token=' + (orderData.qrCodeToken || checkoutToken) + '&amount=' + orderData.amount + '&symbol=' + (orderData.tokenSymbol || 'NEX') + '&payee=' + orderData.payeeAddress;
-    qrContent = qrData;
-    const canvas = document.getElementById('qrCanvas');
-    canvas.classList.remove('hidden');
-    document.getElementById('qrImage').classList.add('hidden');
-    QRCode.toCanvas(canvas, qrData, { width: 200, margin: 1 }, function(err) {
-        if (err) {
-            console.error('QR generation failed:', err);
-            setStatus('error', '二维码生成失败，请使用手动支付');
-        }
-    });
-    showScanStatus('waiting', '📱', '等待扫码支付...');
+/** 二维码不可用时切到手动支付，并给出可见提示。 */
+function fallbackToManualQr(message) {
+    switchTab('manual');
+    setStatus('error', message);
 }
 
 function switchTab(tab) {
@@ -324,8 +306,12 @@ function startPolling() {
     pollInterval = setInterval(async function() {
         try {
             const res = await fetch(API_BASE + '/api/v1/checkout/status?token=' + encodeURIComponent(checkoutToken));
-            if (!res.ok) return;
+            if (!res.ok) {
+                notePollFailure();
+                return;
+            }
             const data = await res.json();
+            pollFailures = 0;
             if (data.status === 'PAID') {
                 clearInterval(pollInterval);
                 clearInterval(expiryTimer);
@@ -343,8 +329,18 @@ function startPolling() {
                 showScanStatus('failed', '⏰', '订单已过期');
                 setStatus('error', '订单已过期，请返回商户重新下单');
             }
-        } catch (e) { /* ignore polling errors */ }
+        } catch (e) {
+            notePollFailure();
+        }
     }, 3000);
+}
+
+/** 轮询连续失败时给出可见反馈，但不中断轮询（网络恢复后自动继续）。 */
+function notePollFailure() {
+    pollFailures += 1;
+    if (pollFailures === 3) {
+        showScanStatus('waiting', '⚠️', '网络异常，正在重试…');
+    }
 }
 
 async function confirmPay() {
@@ -357,7 +353,7 @@ async function confirmPay() {
     const btn = document.getElementById('payBtn');
     btn.disabled = true;
     btn.textContent = '处理中...';
-    setStatus('pending', '<span class="spinner"></span>正在提交支付...');
+    setStatus('pending', '正在提交支付...', true);
 
     try {
         const res = await fetch(API_BASE + '/api/v1/orders/' + orderData.id + '/pay', {
@@ -368,7 +364,7 @@ async function confirmPay() {
         const result = await res.json();
 
         if (result.status === 'PENDING' || result.status === 'PAYING') {
-            setStatus('pending', '<span class="spinner"></span>等待链上确认，请向收款地址转账 ' + orderData.amount + ' NEX');
+            setStatus('pending', '等待链上确认，请向收款地址转账 ' + orderData.amount + ' NEX', true);
             showScanStatus('paying', '⏳', '支付处理中，等待链上确认...');
         } else if (result.status === 'FAILED') {
             setStatus('error', result.message || '支付失败');
@@ -383,10 +379,20 @@ async function confirmPay() {
     }
 }
 
-function setStatus(type, html) {
+/**
+ * 更新状态栏。消息一律按纯文本写入，禁止拼接 HTML——
+ * 服务端 message / chainTxHash / 金额都可能包含商户可控内容。
+ */
+function setStatus(type, message, showSpinner) {
     const bar = document.getElementById('statusBar');
     bar.className = 'status-bar ' + type;
-    bar.innerHTML = html;
+    bar.textContent = '';
+    if (showSpinner) {
+        const spinner = document.createElement('span');
+        spinner.className = 'spinner';
+        bar.appendChild(spinner);
+    }
+    bar.appendChild(document.createTextNode(message));
 }
 
 function showError(msg) {

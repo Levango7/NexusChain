@@ -18,8 +18,8 @@ import static org.mockito.Mockito.*;
  *
  * <p>测试策略：通过 deliver() 方法间接测试 private 的最终性检查逻辑。
  * 当 finalityStatus 低于阈值时，deliver() 在 urlValidator.validate() 之后、
- * repository.findByPaymentIdAndStatus() 之前返回 null（被抑制）。
- * 当 finalityStatus 达到阈值时，deliver() 继续执行到 repository.findByPaymentIdAndStatus()。</p>
+ * repository.findFirstByPaymentIdAndEventTypeOrderByCreatedAtDesc() 之前返回 null（被抑制）。
+ * 当 finalityStatus 达到阈值时，deliver() 继续执行到 repository.findFirstByPaymentIdAndEventTypeOrderByCreatedAtDesc()。</p>
  */
 class WebhookDeliveryServiceFinalityTest {
 
@@ -68,7 +68,7 @@ class WebhookDeliveryServiceFinalityTest {
 
         assertNull(result, "UNKNOWN 低于 OPTIMISTIC 阈值，应被抑制");
         verify(urlValidator).validate("https://example.com/webhook");
-        verify(repository, never()).findByPaymentIdAndStatus(any(), any());
+        verify(repository, never()).findFirstByPaymentIdAndEventTypeOrderByCreatedAtDesc(any(), any());
     }
 
     @Test
@@ -80,7 +80,7 @@ class WebhookDeliveryServiceFinalityTest {
                 payloadWithFinality("OPTIMISTIC"), "payment.succeeded");
 
         assertNull(result, "OPTIMISTIC 低于 FINALIZED 阈值，应被抑制");
-        verify(repository, never()).findByPaymentIdAndStatus(any(), any());
+        verify(repository, never()).findFirstByPaymentIdAndEventTypeOrderByCreatedAtDesc(any(), any());
     }
 
     @Test
@@ -92,7 +92,7 @@ class WebhookDeliveryServiceFinalityTest {
                 payloadWithFinality("FINALIZING"), "payment.succeeded");
 
         assertNull(result, "FINALIZING 低于 FINALIZED 阈值，应被抑制");
-        verify(repository, never()).findByPaymentIdAndStatus(any(), any());
+        verify(repository, never()).findFirstByPaymentIdAndEventTypeOrderByCreatedAtDesc(any(), any());
     }
 
     @Test
@@ -104,7 +104,7 @@ class WebhookDeliveryServiceFinalityTest {
                 payloadWithFinality("UNKNOWN"), "payment.succeeded");
 
         assertNull(result, "UNKNOWN 低于 FINALIZING 阈值，应被抑制");
-        verify(repository, never()).findByPaymentIdAndStatus(any(), any());
+        verify(repository, never()).findFirstByPaymentIdAndEventTypeOrderByCreatedAtDesc(any(), any());
     }
 
     // ==================== 不被抑制场景（finalityStatus 达到阈值） ====================
@@ -114,7 +114,7 @@ class WebhookDeliveryServiceFinalityTest {
         WebhookDeliveryService service = createService("OPTIMISTIC");
         WebhookDeliveryRecord existingRecord = new WebhookDeliveryRecord();
         existingRecord.setDeliveryId("existing");
-        when(repository.findByPaymentIdAndStatus("pay-001", "payment.succeeded"))
+        when(repository.findFirstByPaymentIdAndEventTypeOrderByCreatedAtDesc("pay-001", "payment.succeeded"))
                 .thenReturn(Optional.of(existingRecord));
 
         WebhookDeliveryRecord result = service.deliver(
@@ -123,7 +123,7 @@ class WebhookDeliveryServiceFinalityTest {
 
         assertNotNull(result, "OPTIMISTIC 达到 OPTIMISTIC 阈值，不应被抑制");
         assertEquals("existing", result.getDeliveryId());
-        verify(repository).findByPaymentIdAndStatus("pay-001", "payment.succeeded");
+        verify(repository).findFirstByPaymentIdAndEventTypeOrderByCreatedAtDesc("pay-001", "payment.succeeded");
     }
 
     @Test
@@ -131,7 +131,7 @@ class WebhookDeliveryServiceFinalityTest {
         WebhookDeliveryService service = createService("OPTIMISTIC");
         WebhookDeliveryRecord existingRecord = new WebhookDeliveryRecord();
         existingRecord.setDeliveryId("existing");
-        when(repository.findByPaymentIdAndStatus("pay-001", "payment.succeeded"))
+        when(repository.findFirstByPaymentIdAndEventTypeOrderByCreatedAtDesc("pay-001", "payment.succeeded"))
                 .thenReturn(Optional.of(existingRecord));
 
         WebhookDeliveryRecord result = service.deliver(
@@ -139,7 +139,7 @@ class WebhookDeliveryServiceFinalityTest {
                 payloadWithFinality("FINALIZING"), "payment.succeeded");
 
         assertNotNull(result, "FINALIZING 达到 OPTIMISTIC 阈值，不应被抑制");
-        verify(repository).findByPaymentIdAndStatus("pay-001", "payment.succeeded");
+        verify(repository).findFirstByPaymentIdAndEventTypeOrderByCreatedAtDesc("pay-001", "payment.succeeded");
     }
 
     @Test
@@ -147,7 +147,7 @@ class WebhookDeliveryServiceFinalityTest {
         WebhookDeliveryService service = createService("OPTIMISTIC");
         WebhookDeliveryRecord existingRecord = new WebhookDeliveryRecord();
         existingRecord.setDeliveryId("existing");
-        when(repository.findByPaymentIdAndStatus("pay-001", "payment.succeeded"))
+        when(repository.findFirstByPaymentIdAndEventTypeOrderByCreatedAtDesc("pay-001", "payment.succeeded"))
                 .thenReturn(Optional.of(existingRecord));
 
         WebhookDeliveryRecord result = service.deliver(
@@ -155,7 +155,7 @@ class WebhookDeliveryServiceFinalityTest {
                 payloadWithFinality("FINALIZED"), "payment.succeeded");
 
         assertNotNull(result, "FINALIZED 达到 OPTIMISTIC 阈值，不应被抑制");
-        verify(repository).findByPaymentIdAndStatus("pay-001", "payment.succeeded");
+        verify(repository).findFirstByPaymentIdAndEventTypeOrderByCreatedAtDesc("pay-001", "payment.succeeded");
     }
 
     @Test
@@ -163,7 +163,7 @@ class WebhookDeliveryServiceFinalityTest {
         WebhookDeliveryService service = createService("FINALIZED");
         WebhookDeliveryRecord existingRecord = new WebhookDeliveryRecord();
         existingRecord.setDeliveryId("existing");
-        when(repository.findByPaymentIdAndStatus("pay-001", "payment.succeeded"))
+        when(repository.findFirstByPaymentIdAndEventTypeOrderByCreatedAtDesc("pay-001", "payment.succeeded"))
                 .thenReturn(Optional.of(existingRecord));
 
         WebhookDeliveryRecord result = service.deliver(
@@ -171,7 +171,7 @@ class WebhookDeliveryServiceFinalityTest {
                 payloadWithFinality("FINALIZED"), "payment.succeeded");
 
         assertNotNull(result, "FINALIZED 达到 FINALIZED 阈值，不应被抑制");
-        verify(repository).findByPaymentIdAndStatus("pay-001", "payment.succeeded");
+        verify(repository).findFirstByPaymentIdAndEventTypeOrderByCreatedAtDesc("pay-001", "payment.succeeded");
     }
 
     @Test
@@ -179,7 +179,7 @@ class WebhookDeliveryServiceFinalityTest {
         WebhookDeliveryService service = createService("FINALIZING");
         WebhookDeliveryRecord existingRecord = new WebhookDeliveryRecord();
         existingRecord.setDeliveryId("existing");
-        when(repository.findByPaymentIdAndStatus("pay-001", "payment.succeeded"))
+        when(repository.findFirstByPaymentIdAndEventTypeOrderByCreatedAtDesc("pay-001", "payment.succeeded"))
                 .thenReturn(Optional.of(existingRecord));
 
         WebhookDeliveryRecord result = service.deliver(
@@ -187,7 +187,7 @@ class WebhookDeliveryServiceFinalityTest {
                 payloadWithFinality("FINALIZING"), "payment.succeeded");
 
         assertNotNull(result, "FINALIZING 达到 FINALIZING 阈值，不应被抑制");
-        verify(repository).findByPaymentIdAndStatus("pay-001", "payment.succeeded");
+        verify(repository).findFirstByPaymentIdAndEventTypeOrderByCreatedAtDesc("pay-001", "payment.succeeded");
     }
 
     // ==================== fail-open 场景 ====================
@@ -197,7 +197,7 @@ class WebhookDeliveryServiceFinalityTest {
         WebhookDeliveryService service = createService("OPTIMISTIC");
         WebhookDeliveryRecord existingRecord = new WebhookDeliveryRecord();
         existingRecord.setDeliveryId("existing");
-        when(repository.findByPaymentIdAndStatus("pay-001", "payment.succeeded"))
+        when(repository.findFirstByPaymentIdAndEventTypeOrderByCreatedAtDesc("pay-001", "payment.succeeded"))
                 .thenReturn(Optional.of(existingRecord));
 
         WebhookDeliveryRecord result = service.deliver(
@@ -205,7 +205,7 @@ class WebhookDeliveryServiceFinalityTest {
                 payloadWithFinality("INVALID_STATUS"), "payment.succeeded");
 
         assertNotNull(result, "未知 finalityStatus 字符串不应被抑制（fail-open）");
-        verify(repository).findByPaymentIdAndStatus("pay-001", "payment.succeeded");
+        verify(repository).findFirstByPaymentIdAndEventTypeOrderByCreatedAtDesc("pay-001", "payment.succeeded");
     }
 
     @Test
@@ -213,7 +213,7 @@ class WebhookDeliveryServiceFinalityTest {
         WebhookDeliveryService service = createService("FINALIZED");
         WebhookDeliveryRecord existingRecord = new WebhookDeliveryRecord();
         existingRecord.setDeliveryId("existing");
-        when(repository.findByPaymentIdAndStatus("pay-001", "payment.succeeded"))
+        when(repository.findFirstByPaymentIdAndEventTypeOrderByCreatedAtDesc("pay-001", "payment.succeeded"))
                 .thenReturn(Optional.of(existingRecord));
 
         Map<String, Object> payload = Map.of("event", "payment.succeeded", "orderId", 1L);
@@ -223,7 +223,7 @@ class WebhookDeliveryServiceFinalityTest {
                 payload, "payment.succeeded");
 
         assertNotNull(result, "payload 中没有 finalityStatus 字段不应被抑制");
-        verify(repository).findByPaymentIdAndStatus("pay-001", "payment.succeeded");
+        verify(repository).findFirstByPaymentIdAndEventTypeOrderByCreatedAtDesc("pay-001", "payment.succeeded");
     }
 
     // ==================== 默认阈值（测试构造器） ====================
@@ -241,7 +241,7 @@ class WebhookDeliveryServiceFinalityTest {
                 payloadWithFinality("UNKNOWN"), "payment.succeeded");
 
         assertNull(suppressed, "测试构造器默认 OPTIMISTIC 阈值，UNKNOWN 应被抑制");
-        verify(repository, never()).findByPaymentIdAndStatus(any(), any());
+        verify(repository, never()).findFirstByPaymentIdAndEventTypeOrderByCreatedAtDesc(any(), any());
     }
 
     // ==================== 阈值级别映射验证 ====================
@@ -288,7 +288,7 @@ class WebhookDeliveryServiceFinalityTest {
                 payloadWithFinality("UNKNOWN"), "payment.succeeded");
 
         assertNull(result, "非法阈值配置 fail-secure 为 FINALIZED，UNKNOWN 应被抑制");
-        verify(repository, never()).findByPaymentIdAndStatus(any(), any());
+        verify(repository, never()).findFirstByPaymentIdAndEventTypeOrderByCreatedAtDesc(any(), any());
     }
 
     @Test
@@ -302,6 +302,6 @@ class WebhookDeliveryServiceFinalityTest {
                 payloadWithFinality("OPTIMISTIC"), "payment.succeeded");
 
         assertNull(result, "非法阈值配置 fail-secure 为 FINALIZED，OPTIMISTIC 应被抑制");
-        verify(repository, never()).findByPaymentIdAndStatus(any(), any());
+        verify(repository, never()).findFirstByPaymentIdAndEventTypeOrderByCreatedAtDesc(any(), any());
     }
 }

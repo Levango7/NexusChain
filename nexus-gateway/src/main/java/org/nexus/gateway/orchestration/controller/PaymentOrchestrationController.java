@@ -80,8 +80,22 @@ public class PaymentOrchestrationController {
     @PostMapping
     public ResponseEntity<Map<String, Object>> createPayment(@RequestBody Map<String, Object> body,
                                                                HttpServletRequest httpRequest) {
+        // R2（2026-11-24）：幂等必须默认生效。缺少/空白 request_id 直接 400，
+        // 不得先建单（否则资金写接口可被无幂等调用）。
+        String requestId = body.get("request_id") == null ? null : String.valueOf(body.get("request_id"));
+        if (requestId == null || requestId.isBlank()) {
+            return ResponseEntity.badRequest().build();
+        }
         Long merchantId = ownershipGuard.requireMerchantId(httpRequest);
-        long amount = Long.parseLong(String.valueOf(body.get("amount")));
+requestId = requireMaxLength("request_id", requestId, 128);
+        // R8（2026-11-24）：金额缺失/非整数/非正数/超上限必须在下单与渠道调用前快速失败，
+        // 否则 Long.parseLong 抛 NumberFormatException 变成 500。
+        Long parsedAmount = parseAmount(body.get("amount"));
+        if (parsedAmount == null) {
+            return ResponseEntity.badRequest()
+                    .body(Map.of("error", "amount must be a positive integer within limit"));
+        }
+        long amount = parsedAmount;
         String currency = requireMaxLength("currency", String.valueOf(body.getOrDefault("currency", "NEX")), 16);
         String description = requireMaxLength(
                 "description", String.valueOf(body.getOrDefault("description", "")), 512);
@@ -89,8 +103,6 @@ public class PaymentOrchestrationController {
                 "notify_url", body.containsKey("notify_url") ? String.valueOf(body.get("notify_url")) : null, 512);
         String metadata = requireMaxLength(
                 "metadata", body.containsKey("metadata") ? String.valueOf(body.get("metadata")) : null, 1024);
-        String requestId = requireMaxLength(
-                "request_id", body.containsKey("request_id") ? String.valueOf(body.get("request_id")) : null, 128);
         // P0 修复（2026-10-09）：链上支付必需的两端地址。此前完全没被读取，
         // 导致 chain/consortium 连接器永远拿不到收款地址（必失败后静默落到 mock）。
         String payerAddress = requireMaxLength(
@@ -404,6 +416,26 @@ public class PaymentOrchestrationController {
     }
 
     // === Helpers ===
+
+    /** 单笔金额上限（最小货币单位的整数）。超过视为异常入参而非业务金额。 */
+    private static final long MAX_AMOUNT = 10_000_000_000_000L;
+
+    /**
+     * 解析金额入参：缺失、非整数文本、非正数或超上限一律返回 {@code null}，
+     * 由调用方转换为 400。
+     */
+    private static Long parseAmount(Object rawAmount) {
+        if (rawAmount == null) {
+            return null;
+        }
+        long value;
+        try {
+            value = Long.parseLong(String.valueOf(rawAmount).trim());
+        } catch (NumberFormatException e) {
+            return null;
+        }
+        return value > 0 && value <= MAX_AMOUNT ? value : null;
+    }
 
     private Map<String, Object> toResponse(OrchestratedPayment p) {
         Map<String, Object> m = new LinkedHashMap<>();

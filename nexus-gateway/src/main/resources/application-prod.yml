@@ -116,3 +116,11 @@ nexus.security:
   # 5 分钟重放窗口内可跨 Pod 重放。
   jwt:
     require-secret: true
+# === 租户隔离严格模式（fail-closed）===
+# 开启后所有 /api/v1/**（除明确排除项）必须携带有效的 X-Tenant-Api-Key，
+# 缺失即 401（业务码 40102）。当前仓库没有租户/密钥的启动初始化，存量商户也
+# 未发放该头；因此生产默认保持兼容模式，避免升级即 401 全挂。
+# 运维在完成“租户建档 + 每商户发放 tenant key + 客户端/SDK 注入”后，
+# 显式设 NEX_TENANT_REQUIRE_API_KEY=true 并灰度验证。
+nexus.tenant:
+  require-api-key: ${NEX_TENANT_REQUIRE_API_KEY:false}

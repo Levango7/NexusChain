@@ -4,6 +4,7 @@ import org.nexus.gateway.MerchantService;
 import org.nexus.gateway.model.Merchant;
 import org.nexus.gateway.model.PaymentOrder;
 import org.nexus.gateway.repository.PaymentOrderRepository;
+import org.nexus.gateway.security.MerchantOwnershipException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -263,16 +264,26 @@ public class SandboxSimulationService {
      *   <li>REFUND_COMPLETED — sets status to REFUNDED</li>
      * </ul></p>
      *
-     * @param orderNo   target order number
-     * @param eventType webhook event type: "PAYMENT_SUCCESS", "PAYMENT_FAILURE", or "REFUND_COMPLETED"
+     * @param orderNo           target order number
+     * @param eventType         webhook event type: "PAYMENT_SUCCESS", "PAYMENT_FAILURE", or "REFUND_COMPLETED"
+     * @param callerMerchantId  authenticated caller's merchant id; {@code null} skips the ownership
+     *                          check (admin/system caller)
      * @return the updated PaymentOrder
      * @throws IllegalArgumentException if the order is not found or event type is invalid
+     * @throws MerchantOwnershipException if the order belongs to a different merchant
      */
-    public PaymentOrder simulateWebhookDelivery(String orderNo, String eventType) {
-        log.info("[SANDBOX] Simulating webhook delivery: orderNo={}, eventType={}", orderNo, eventType);
+    public PaymentOrder simulateWebhookDelivery(String orderNo, String eventType, Long callerMerchantId) {
+        log.info("[SANDBOX] Simulating webhook delivery: orderNo={}, eventType={}, callerMerchantId={}",
+                orderNo, eventType, callerMerchantId);
 
         PaymentOrder order = paymentOrderRepository.findByOrderNo(orderNo)
                 .orElseThrow(() -> new IllegalArgumentException("Order not found: " + orderNo));
+
+        if (callerMerchantId != null && !callerMerchantId.equals(order.getMerchantId())) {
+            // 归属不匹配时必须在任何写入之前失败，响应不泄露归属者信息。
+            throw new MerchantOwnershipException(
+                    "Access denied: order " + orderNo + " does not belong to the authenticated merchant");
+        }
 
         switch (eventType.toUpperCase()) {
             case "PAYMENT_SUCCESS":

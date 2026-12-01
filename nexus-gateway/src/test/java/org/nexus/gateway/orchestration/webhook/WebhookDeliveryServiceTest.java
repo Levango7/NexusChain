@@ -86,7 +86,7 @@ class WebhookDeliveryServiceTest {
     @Test
     @DisplayName("deliver: 成功投递，状态 DELIVERED")
     void deliver_success_statusDelivered() {
-        when(repository.findByPaymentIdAndStatus(anyString(), anyString()))
+        when(repository.findFirstByPaymentIdAndEventTypeOrderByCreatedAtDesc(anyString(), anyString()))
                 .thenReturn(Optional.empty());
         when(restTemplate.exchange(anyString(), any(HttpMethod.class), any(HttpEntity.class), any(Class.class)))
                 .thenReturn(new ResponseEntity<>("{}", HttpStatus.OK));
@@ -105,7 +105,7 @@ class WebhookDeliveryServiceTest {
     @Test
     @DisplayName("deliver: 携带 v2 X-NexusChain-Signature 请求头（绑定 deliveryId+timestamp）")
     void deliver_carriesSignatureHeader() {
-        when(repository.findByPaymentIdAndStatus(anyString(), anyString()))
+        when(repository.findFirstByPaymentIdAndEventTypeOrderByCreatedAtDesc(anyString(), anyString()))
                 .thenReturn(Optional.empty());
         when(restTemplate.exchange(anyString(), any(HttpMethod.class), any(HttpEntity.class), any(Class.class)))
                 .thenReturn(new ResponseEntity<>("{}", HttpStatus.OK));
@@ -134,7 +134,7 @@ class WebhookDeliveryServiceTest {
     @Test
     @DisplayName("deliver: 重试耗尽后转入死信队列，状态 DEAD_LETTER")
     void deliver_retryExhausted_deadLettered() {
-        when(repository.findByPaymentIdAndStatus(anyString(), anyString()))
+        when(repository.findFirstByPaymentIdAndEventTypeOrderByCreatedAtDesc(anyString(), anyString()))
                 .thenReturn(Optional.empty());
         when(restTemplate.exchange(anyString(), any(HttpMethod.class), any(HttpEntity.class), any(Class.class)))
                 .thenThrow(new RuntimeException("Connection refused"));
@@ -162,7 +162,7 @@ class WebhookDeliveryServiceTest {
         existing.setDeliveryId("existing_001");
         existing.setPaymentId("pay_003");
         existing.setStatus(WebhookDeliveryStatus.DELIVERED);
-        when(repository.findByPaymentIdAndStatus(eq("pay_003"), eq("payment.succeeded")))
+        when(repository.findFirstByPaymentIdAndEventTypeOrderByCreatedAtDesc(eq("pay_003"), eq("payment.succeeded")))
                 .thenReturn(Optional.of(existing));
 
         WebhookDeliveryRecord result = deliveryService.deliver(
@@ -189,7 +189,7 @@ class WebhookDeliveryServiceTest {
     @Test
     @DisplayName("deliver: 重试过程中成功，状态 DELIVERED")
     void deliver_retryThenSuccess_statusDelivered() {
-        when(repository.findByPaymentIdAndStatus(anyString(), anyString()))
+        when(repository.findFirstByPaymentIdAndEventTypeOrderByCreatedAtDesc(anyString(), anyString()))
                 .thenReturn(Optional.empty());
         when(restTemplate.exchange(anyString(), any(HttpMethod.class), any(HttpEntity.class), any(Class.class)))
                 .thenThrow(new RuntimeException("Connection refused")) // attempt 0 fails
@@ -259,7 +259,7 @@ class WebhookDeliveryServiceTest {
     @Test
     @DisplayName("deliver: 非 2xx 响应触发重试")
     void deliver_non2xxTriggersRetry() {
-        when(repository.findByPaymentIdAndStatus(anyString(), anyString()))
+        when(repository.findFirstByPaymentIdAndEventTypeOrderByCreatedAtDesc(anyString(), anyString()))
                 .thenReturn(Optional.empty());
         when(restTemplate.exchange(anyString(), any(HttpMethod.class), any(HttpEntity.class), any(Class.class)))
                 .thenReturn(new ResponseEntity<>("error", HttpStatus.INTERNAL_SERVER_ERROR));
@@ -282,7 +282,7 @@ class WebhookDeliveryServiceTest {
         delivered.setDeliveryId("d1");
         delivered.setPaymentId("pay_001");
         delivered.setStatus(WebhookDeliveryStatus.DELIVERED);
-        when(repository.findByPaymentIdAndStatus("pay_001", "payment.succeeded"))
+        when(repository.findFirstByPaymentIdAndEventTypeOrderByCreatedAtDesc("pay_001", "payment.succeeded"))
                 .thenReturn(Optional.of(delivered));
 
         assertTrue(deliveryService.isAlreadyDelivered("pay_001", "payment.succeeded"));
@@ -291,7 +291,7 @@ class WebhookDeliveryServiceTest {
     @Test
     @DisplayName("isAlreadyDelivered: 未投递的记录返回 false")
     void isAlreadyDelivered_notDelivered_returnsFalse() {
-        when(repository.findByPaymentIdAndStatus("pay_001", "payment.succeeded"))
+        when(repository.findFirstByPaymentIdAndEventTypeOrderByCreatedAtDesc("pay_001", "payment.succeeded"))
                 .thenReturn(Optional.empty());
 
         assertFalse(deliveryService.isAlreadyDelivered("pay_001", "payment.succeeded"));
@@ -304,7 +304,7 @@ class WebhookDeliveryServiceTest {
         retrying.setDeliveryId("d1");
         retrying.setPaymentId("pay_001");
         retrying.setStatus(WebhookDeliveryStatus.RETRYING);
-        when(repository.findByPaymentIdAndStatus("pay_001", "payment.succeeded"))
+        when(repository.findFirstByPaymentIdAndEventTypeOrderByCreatedAtDesc("pay_001", "payment.succeeded"))
                 .thenReturn(Optional.of(retrying));
 
         assertFalse(deliveryService.isAlreadyDelivered("pay_001", "payment.succeeded"));
@@ -317,7 +317,7 @@ class WebhookDeliveryServiceTest {
         deadLetter.setDeliveryId("d1");
         deadLetter.setPaymentId("pay_001");
         deadLetter.setStatus(WebhookDeliveryStatus.DEAD_LETTER);
-        when(repository.findByPaymentIdAndStatus("pay_001", "payment.succeeded"))
+        when(repository.findFirstByPaymentIdAndEventTypeOrderByCreatedAtDesc("pay_001", "payment.succeeded"))
                 .thenReturn(Optional.of(deadLetter));
 
         assertFalse(deliveryService.isAlreadyDelivered("pay_001", "payment.succeeded"));
@@ -326,22 +326,22 @@ class WebhookDeliveryServiceTest {
     @Test
     @DisplayName("deliver: 幂等校验跳过已成功投递的 eventId")
     void deliver_idempotentSkip_alreadyDeliveredEvent() {
-        // 第一次查询（findByPaymentIdAndStatus）返回空（没有已投递记录）
-        // 但第二次查询（幂等校验 isAlreadyDelivered）返回 DELIVERED 记录
+        // 去重查询直接命中 DELIVERED 记录：返回既有记录，不再发起 HTTP，也不重复落库。
         WebhookDeliveryRecord delivered = new WebhookDeliveryRecord();
         delivered.setDeliveryId("d_existing");
         delivered.setPaymentId("pay_007");
         delivered.setStatus(WebhookDeliveryStatus.DELIVERED);
 
-        when(repository.findByPaymentIdAndStatus(eq("pay_007"), eq("payment.succeeded")))
-                .thenReturn(Optional.empty())       // 第一次：去重检查（没有已投递记录）
-                .thenReturn(Optional.of(delivered)); // 第二次：幂等校验（发现已成功投递）
+        when(repository.findFirstByPaymentIdAndEventTypeOrderByCreatedAtDesc(
+                eq("pay_007"), eq("payment.succeeded")))
+                .thenReturn(Optional.of(delivered));
 
         WebhookDeliveryRecord result = deliveryService.deliver(
                 "pay_007", 1001L, "https://merchant.example/webhook",
                 samplePayload(), "payment.succeeded");
 
-        assertNull(result, "Should skip delivery when already delivered (idempotent)");
+        assertSame(delivered, result, "已投递事件应跳过并返回既有记录");
+        verify(repository, never()).save(any(WebhookDeliveryRecord.class));
         verify(restTemplate, never()).exchange(anyString(), any(HttpMethod.class), any(HttpEntity.class), any(Class.class));
     }
 
@@ -414,5 +414,93 @@ class WebhookDeliveryServiceTest {
         assertNotNull(result);
         assertEquals(WebhookDeliveryStatus.DEAD_LETTER, result.getStatus());
         assertEquals(1, dlqService.size(), "Should send to DLQ");
+    }
+
+    // ─── R11：attemptOnce（独立调度器单次尝试） ─────────────────────────────
+
+    private WebhookDeliveryRecord pendingRecord(String deliveryId) {
+        WebhookDeliveryRecord record = new WebhookDeliveryRecord();
+        record.setDeliveryId(deliveryId);
+        record.setPaymentId("pay_" + deliveryId);
+        record.setMerchantId(1001L);
+        record.setNotifyUrl("https://merchant.example/webhook");
+        record.setPayload("{\"event\":\"payment.succeeded\",\"payment_id\":\"pay_" + deliveryId + "\"}");
+        record.setSignature("sig123");
+        record.setStatus(WebhookDeliveryStatus.PENDING);
+        record.setAttemptCount(0);
+        record.setNextAttemptAt(Instant.now().minusSeconds(1));
+        return record;
+    }
+
+    @Test
+    @DisplayName("attemptOnce: 2xx 成功置 DELIVERED，清空 nextAttemptAt")
+    void attemptOnce_success_marksDelivered() {
+        when(restTemplate.exchange(anyString(), any(HttpMethod.class), any(HttpEntity.class), any(Class.class)))
+                .thenReturn(new ResponseEntity<>("{}", HttpStatus.OK));
+        WebhookDeliveryRecord record = pendingRecord("d_attempt_ok");
+
+        boolean delivered = deliveryService.attemptOnce(record);
+
+        assertTrue(delivered);
+        assertEquals(WebhookDeliveryStatus.DELIVERED, record.getStatus());
+        assertNotNull(record.getDeliveredAt());
+        assertNull(record.getNextAttemptAt(), "DELIVERED 不再需要下次尝试时间");
+        assertNull(record.getLastError());
+    }
+
+    @Test
+    @DisplayName("attemptOnce: 失败置 RETRYING，attemptCount+1 并按 computeDelayMs 排下次")
+    void attemptOnce_failure_schedulesRetry() {
+        when(retryService.shouldRetry(1)).thenReturn(true);
+        when(retryService.computeDelayMs(1)).thenReturn(1_000L);
+        when(restTemplate.exchange(anyString(), any(HttpMethod.class), any(HttpEntity.class), any(Class.class)))
+                .thenThrow(new RuntimeException("Connection refused"));
+        WebhookDeliveryRecord record = pendingRecord("d_attempt_retry");
+
+        boolean delivered = deliveryService.attemptOnce(record);
+
+        assertFalse(delivered);
+        assertEquals(WebhookDeliveryStatus.RETRYING, record.getStatus());
+        assertEquals(1, record.getAttemptCount(), "失败一次 attemptCount 应 +1");
+        assertNotNull(record.getLastError());
+        assertNotNull(record.getNextAttemptAt(), "重试中必须安排下次尝试时间");
+        assertNotNull(record.getLastAttemptAt());
+    }
+
+    @Test
+    @DisplayName("attemptOnce: 重试耗尽置 DEAD_LETTER，投 DLQ")
+    void attemptOnce_exhausted_deadLettered() {
+        when(retryService.shouldRetry(6)).thenReturn(false);
+        when(restTemplate.exchange(anyString(), any(HttpMethod.class), any(HttpEntity.class), any(Class.class)))
+                .thenThrow(new RuntimeException("Connection refused"));
+        WebhookDeliveryRecord record = pendingRecord("d_attempt_dead");
+        record.setAttemptCount(5);
+
+        boolean delivered = deliveryService.attemptOnce(record);
+
+        assertFalse(delivered);
+        assertEquals(WebhookDeliveryStatus.DEAD_LETTER, record.getStatus());
+        assertEquals(6, record.getAttemptCount());
+        assertNotNull(record.getDeadLetteredAt());
+        assertNull(record.getNextAttemptAt(), "死信不再被扫描");
+        assertEquals(1, dlqService.size(), "重试耗尽应写一条死信");
+    }
+
+    @Test
+    @DisplayName("attemptOnce: payload 无法解析 → 直接死信，不每 5 秒热循环")
+    void attemptOnce_poisonPayload_deadLetteredWithoutHttp() {
+        WebhookDeliveryRecord record = pendingRecord("d_poison");
+        record.setPayload("{not-json");
+
+        boolean delivered = deliveryService.attemptOnce(record);
+
+        assertFalse(delivered);
+        assertEquals(WebhookDeliveryStatus.DEAD_LETTER, record.getStatus());
+        assertEquals(1, record.getAttemptCount());
+        assertNull(record.getNextAttemptAt(), "毒消息必须停止调度");
+        assertNotNull(record.getLastError());
+        verify(restTemplate, never())
+                .exchange(anyString(), any(HttpMethod.class), any(HttpEntity.class), any(Class.class));
+        assertEquals(1, dlqService.size(), "毒消息应写一条死信");
     }
 }

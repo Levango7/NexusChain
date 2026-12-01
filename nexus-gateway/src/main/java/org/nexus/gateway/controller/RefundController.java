@@ -13,6 +13,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.bind.annotation.*;
 
 import java.math.BigDecimal;
@@ -120,11 +122,18 @@ public class RefundController {
             return ResponseEntity.badRequest().body(Map.of("error", "refundId is required and must be valid"));
         }
 
-        // P0-7 修复：审批人身份从认证上下文获取，不信任请求体
-        String approver = resolveApprover(request, body);
-        // P0-4：退款单必须属于认证商户（fail-closed）
-        Long callerMerchantId = ownershipGuard.requireMerchantId(request);
-        requireRefundOwnership(callerMerchantId, refundId);
+        // P0-7 修复：审批人身份从认证上下文获取，不信任请求体。
+        // R1：ROLE_ADMIN 走管理员通道——跳过商户归属守卫，以管理员身份作为审批人；
+        // 商户路径行为保持不变（自审批由服务层拦截）。
+        String approver;
+        if (isAdminCaller()) {
+            approver = resolveAdminActor();
+        } else {
+            approver = resolveApprover(request, body);
+            // P0-4：退款单必须属于认证商户（fail-closed）
+            Long callerMerchantId = ownershipGuard.requireMerchantId(request);
+            requireRefundOwnership(callerMerchantId, refundId);
+        }
         boolean approved = asBoolean(body.get("approved"));
         String reason = asString(body.get("reason"));
 
@@ -149,15 +158,41 @@ public class RefundController {
     @PostMapping("/{id}/execute")
     public ResponseEntity<RefundRequest> executeRefund(@PathVariable Long id,
                                                        HttpServletRequest request) {
-        // P0-4：退款单必须属于认证商户（fail-closed）
-        Long callerMerchantId = ownershipGuard.requireMerchantId(request);
-        requireRefundOwnership(callerMerchantId, id);
+        // P0-4：退款单必须属于认证商户（fail-closed）；R1：管理员通道跳过该守卫
+        if (!isAdminCaller()) {
+            Long callerMerchantId = ownershipGuard.requireMerchantId(request);
+            requireRefundOwnership(callerMerchantId, id);
+        }
         log.info("Refund execute: refundId={}", id);
         RefundRequest result = refundApprovalService.executeRefund(id);
         return ResponseEntity.ok(result);
     }
 
     // --- 内部工具方法 ---
+
+    /** 管理员角色名（JwtAuthenticationFilter 以 ROLE_ 前缀填入 authorities）。 */
+    private static final String ROLE_ADMIN = "ROLE_ADMIN";
+
+    /**
+     * R1：当前调用方是否为携带 ROLE_ADMIN 的管理员（来自 JWT 认证上下文）。
+     */
+    private boolean isAdminCaller() {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth == null || !auth.isAuthenticated() || auth.getAuthorities() == null) {
+            return false;
+        }
+        return auth.getAuthorities().stream()
+                .anyMatch(a -> ROLE_ADMIN.equals(a.getAuthority()));
+    }
+
+    /**
+     * R1：管理员通道的审批人身份取 JWT subject，缺失时回退 "admin"。
+     */
+    private String resolveAdminActor() {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        String name = auth == null ? null : auth.getName();
+        return (name == null || name.isBlank()) ? "admin" : name;
+    }
 
     /**
      * P0-4：校验退款单归属。加载退款请求并比对 merchantId，

@@ -31,6 +31,9 @@ public enum ErrorCode {
     // 403xx - Ownership (P0-4 IDOR hardening)
     RESOURCE_NOT_OWNED(40320, "Resource does not belong to the authenticated merchant"),
 
+    // 403xx - Refund approval separation of duties (R1)
+    SELF_APPROVAL_FORBIDDEN(40330, "Self-approval is forbidden for refunds"),
+
     // 409xx - Conflict / State
     ILLEGAL_STATE_TRANSITION(40900, "Illegal state transition"),
     ORDER_ALREADY_PAID(40901, "Order already paid"),

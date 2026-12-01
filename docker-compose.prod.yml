@@ -221,6 +221,9 @@ services:
       - NEXUS_METRICS_TOKEN=${NEXUS_METRICS_TOKEN:?prod 必需：禁止占位默认值}
       # 轮换期旧 token（PLAN-077）；默认空=仅 current。
       - NEXUS_METRICS_TOKEN_PREVIOUS=${NEXUS_METRICS_TOKEN_PREVIOUS:-}
+      # 服务间 JWT：wallet → gateway /api/v1/execution/** 需 ROLE_SERVICE；
+      # 未注入时 wallet 用进程内随机密钥，调用必 403（fail-closed）。
+      - JWT_SECRET=${JWT_SECRET:?prod 必需：与 gateway 共享（服务间执行入口鉴权）}
       - SPRING_PROFILES_ACTIVE=prod
       - NEX_NACOS_SERVER=nacos:8848
       - NEX_SEATA_SERVER=seata:8091

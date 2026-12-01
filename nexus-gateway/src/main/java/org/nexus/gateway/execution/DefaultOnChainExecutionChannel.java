@@ -31,8 +31,9 @@ import java.util.concurrent.ConcurrentMap;
  * <ol>
  *   <li>校验 {@link TransactionRequest} 关键字段</li>
  *   <li>幂等检查：相同 requestId 已有结果则直接返回</li>
- *   <li>sandbox / mock 模式判定（platformPubkey 未配置 或 skipConfirmation=true）：
- *       生成模拟 txHash 并直接返回 SUCCESS（标记 simulated=true）</li>
+ *   <li>sandbox / mock 模式判定（sandbox-enabled=true 或 skipConfirmation=true）：
+ *       生成模拟 txHash 并直接返回 SUCCESS（标记 simulated=true）；
+ *       生产缺 platformPubkey 且未开 sandbox 时 fail-closed，绝不伪造成功</li>
  *   <li>生产模式：将 toAddress 转为 pubkeyHash → 调用
  *       {@link SigningApprovalExecutionService#signOrAwait} 完成签名 + 广播
  *       （大额返回 2001 时落审批链接并返回 AWAITING_APPROVAL）→ 轮询
@@ -41,10 +42,11 @@ import java.util.concurrent.ConcurrentMap;
  * </ol>
  *
  * <h3>sandbox 模式</h3>
- * <p>当 {@code nexus.exchange-wallet.platform-pubkey} 未配置（空）或
+ * <p>仅当 {@code nexus.chain.sandbox-enabled=true} 或
  * {@code nexus.chain.skip-confirmation=true} 时进入 sandbox 模式，不调用真实
  * 签名服务与链上节点，返回 "SIMULATED-..." 形式的模拟交易哈希，便于本地与
- * 测试环境运行。结果以 {@link TransactionResult#isSimulated()} = true 标记。</p>
+ * 测试环境运行。结果以 {@link TransactionResult#isSimulated()} = true 标记。
+ * “platformPubkey 为空”不再隐式进入 sandbox：生产漏配公钥必须失败。</p>
  *
  * <h3>幂等性</h3>
  * <p>基于 {@link TransactionRequest#getRequestId()} 在进程内缓存<b>已拿到 txHash</b> 的执行结果；
@@ -107,6 +109,15 @@ public class DefaultOnChainExecutionChannel implements OnChainExecutionChannel {
         if (isSandboxMode()) {
             result = executeSandbox(request);
         } else {
+            String platformPubkey = gatewayConfig.getExchangeWallet().getPlatformPubkey();
+            if (platformPubkey == null || platformPubkey.isBlank()) {
+                // 生产/非 sandbox 模式缺平台公钥：绝不能隐式伪造 SIMULATED 成功。
+                // 尚未进入签名环节 ⇒ 确定未动账（confirmedNotExecuted=true）。
+                log.error("Fail-closed: platformPubkey not configured and sandbox is disabled; "
+                        + "refusing execution requestId={}", request.getRequestId());
+                return TransactionResult.failure(
+                        "platform pubkey not configured; sandbox disabled", false, true);
+            }
             result = executeProduction(request);
         }
 
@@ -191,16 +202,17 @@ public class DefaultOnChainExecutionChannel implements OnChainExecutionChannel {
      * platformPubkey 未配置 或 skipConfirmation=true。
      */
     private boolean isSandboxMode() {
-        String platformPubkey = gatewayConfig.getExchangeWallet().getPlatformPubkey();
-        boolean pubkeyMissing = platformPubkey == null || platformPubkey.isEmpty();
+        // 只有显式开关才允许模拟成功。历史上“platformPubkey 为空即 sandbox”
+        // 使 prod 漏配公钥时静默返回 SIMULATED 成功，资金账实分离；该隐式路径已移除。
+        boolean sandboxEnabled = gatewayConfig.getChain().isSandboxEnabled();
         boolean skipConfirm = gatewayConfig.getChain().isSkipConfirmation();
-        if (pubkeyMissing) {
-            log.debug("sandbox mode active: platformPubkey not configured");
+        if (sandboxEnabled) {
+            log.debug("sandbox mode active: nexus.chain.sandbox-enabled=true");
         }
         if (skipConfirm) {
             log.debug("sandbox mode active: skipConfirmation=true");
         }
-        return pubkeyMissing || skipConfirm;
+        return sandboxEnabled || skipConfirm;
     }
 
     /**

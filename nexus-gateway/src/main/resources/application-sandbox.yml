@@ -66,6 +66,9 @@ nexus:
   chain:
     rpc-url: http://localhost:3000
     skip-confirmation: true
+  # 集成测试不启动后台监控线程
+  chain-monitor:
+    enabled: false
   consortium:
     rpc-url: http://localhost:8080
     skip-confirmation: true

@@ -62,9 +62,13 @@ class OrderIdempotencyRaceTest {
     }
 
     private static CreateOrderRequest request(String idempotencyKey) {
+        return request(idempotencyKey, "1");
+    }
+
+    private static CreateOrderRequest request(String idempotencyKey, String merchantId) {
         CreateOrderRequest req = new CreateOrderRequest();
         req.setIdempotencyKey(idempotencyKey);
-        req.setMerchantId("1");
+        req.setMerchantId(merchantId);
         req.setAmount(java.math.BigDecimal.TEN);
         req.setNotifyUrl("https://merchant.example/notify");
         // 显式指定有效期，避免依赖 GatewayConfig 的默认值
@@ -110,8 +114,9 @@ class OrderIdempotencyRaceTest {
     void completedKeyReturnsExistingOrder() {
         PaymentOrder existing = new PaymentOrder();
         existing.setId(42L);
+        existing.setMerchantId(1L);
         when(orderRepository.findById(42L)).thenReturn(Optional.of(existing));
-        idempotencyStore.put("key-done", "42");
+        idempotencyStore.put("1:key-done", "42");
 
         PaymentOrder result = service.createOrder(request("key-done"));
 
@@ -120,10 +125,66 @@ class OrderIdempotencyRaceTest {
     }
 
     @Test
+    @DisplayName("R2 兼容：裸 key 旧映射归属当前商户时命中并回填命名空间映射")
+    void legacyRawKeyIsMigratedWhenOwned() {
+        PaymentOrder existing = new PaymentOrder();
+        existing.setId(42L);
+        existing.setMerchantId(1L);
+        when(orderRepository.findById(42L)).thenReturn(Optional.of(existing));
+        idempotencyStore.put("legacy-key", "42");
+
+        PaymentOrder result = service.createOrder(request("legacy-key", "1"));
+
+        assertSame(existing, result);
+        assertEquals("42", idempotencyStore.get("1:legacy-key"));
+        verify(orderRepository, never()).save(any(PaymentOrder.class));
+    }
+
+    @Test
+    @DisplayName("R2 兼容：裸 key 旧映射归属他人时忽略旧映射，不泄露也不误拒")
+    void legacyRawKeyOfOtherMerchantIsIgnored() {
+        PaymentOrder other = new PaymentOrder();
+        other.setId(42L);
+        other.setMerchantId(2L);
+        when(orderRepository.findById(42L)).thenReturn(Optional.of(other));
+        idempotencyStore.put("legacy-key", "42");
+
+        PaymentOrder created = service.createOrder(request("legacy-key", "1"));
+
+        assertNotNull(created);
+        assertNotSame(other, created);
+        verify(orderRepository).save(any(PaymentOrder.class));
+    }
+
+    @Test
+    @DisplayName("幂等键按商户隔离：不同商户使用同 raw key 各自建单")
+    void sameRawKeyIsIsolatedByMerchant() {
+        assertNotNull(service.createOrder(request("shared-key", "1")));
+        assertNotNull(service.createOrder(request("shared-key", "2")));
+
+        verify(orderRepository, times(2)).save(any(PaymentOrder.class));
+    }
+
+    @Test
+    @DisplayName("幂等命中订单归属不符：抛 MerchantOwnershipException 且不返回订单")
+    void idempotencyHitForAnotherMerchantIsRejected() {
+        PaymentOrder otherMerchantOrder = new PaymentOrder();
+        otherMerchantOrder.setId(42L);
+        otherMerchantOrder.setMerchantId(2L);
+        when(orderRepository.findById(42L)).thenReturn(Optional.of(otherMerchantOrder));
+        idempotencyStore.put("1:key-cross", "42");
+
+        assertThrows(org.nexus.gateway.security.MerchantOwnershipException.class,
+                () -> service.createOrder(request("key-cross")));
+
+        verify(orderRepository, never()).save(any(PaymentOrder.class));
+    }
+
+    @Test
     @DisplayName("占位中（IN_FLIGHT）：拒绝且绝不创建第二单")
     void inFlightKeyIsRejectedWithoutCreating() {
         // 模拟另一并发请求已占位但尚未回填真实订单号
-        idempotencyStore.putIfAbsent("key-inflight", "__IN_FLIGHT__");
+        idempotencyStore.putIfAbsent("1:key-inflight", "__IN_FLIGHT__");
 
         assertThrows(IllegalStateException.class, () -> service.createOrder(request("key-inflight")));
 
@@ -140,7 +201,7 @@ class OrderIdempotencyRaceTest {
         assertThrows(RuntimeException.class, () -> service.createOrder(req));
 
         // 占位必须已释放：否则该 key 永久卡在 IN_FLIGHT，后续请求全部被拒且无法自愈
-        assertNull(idempotencyStore.get("key-retry"), "失败后占位必须被清除");
+        assertNull(idempotencyStore.get("1:key-retry"), "失败后占位必须被清除");
 
         // 恢复后重试应成功（而不是再次抛「in flight」）
         reset(orderRepository);

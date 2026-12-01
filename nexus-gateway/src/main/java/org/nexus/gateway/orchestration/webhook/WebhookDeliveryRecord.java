@@ -44,6 +44,15 @@ public class WebhookDeliveryRecord {
     @Column(nullable = false, length = 64)
     private String paymentId;
 
+    /**
+     * 事件类型（如 {@code payment.succeeded}、{@code PAYMENT_CONFIRMED}）。
+     *
+     * <p>与 {@code paymentId} 组成去重键：同一支付 + 同一事件只允许一条有效投递。
+     * 历史行（V111 之前）为 NULL，不参与新去重。</p>
+     */
+    @Column(name = "event_type", length = 64)
+    private String eventType;
+
     @Column(nullable = false)
     private Long merchantId;
 
@@ -64,6 +73,13 @@ public class WebhookDeliveryRecord {
     private String lastError;
 
     private Instant lastAttemptAt;
+
+    /**
+     * 下次允许尝试投递的时间（R11）：独立调度器只捞取
+     * {@code status ∈ {PENDING, RETRYING} 且 nextAttemptAt <= now} 的记录。
+     */
+    @Column(name = "next_attempt_at")
+    private Instant nextAttemptAt;
 
     private Instant deliveredAt;
 
@@ -92,6 +108,9 @@ public class WebhookDeliveryRecord {
     public String getPaymentId() { return paymentId; }
     public void setPaymentId(String paymentId) { this.paymentId = paymentId; }
 
+    public String getEventType() { return eventType; }
+    public void setEventType(String eventType) { this.eventType = eventType; }
+
     public Long getMerchantId() { return merchantId; }
     public void setMerchantId(Long merchantId) { this.merchantId = merchantId; }
 
@@ -112,6 +131,9 @@ public class WebhookDeliveryRecord {
 
     public Instant getLastAttemptAt() { return lastAttemptAt; }
     public void setLastAttemptAt(Instant lastAttemptAt) { this.lastAttemptAt = lastAttemptAt; }
+
+    public Instant getNextAttemptAt() { return nextAttemptAt; }
+    public void setNextAttemptAt(Instant nextAttemptAt) { this.nextAttemptAt = nextAttemptAt; }
 
     public Instant getDeliveredAt() { return deliveredAt; }
     public void setDeliveredAt(Instant deliveredAt) { this.deliveredAt = deliveredAt; }

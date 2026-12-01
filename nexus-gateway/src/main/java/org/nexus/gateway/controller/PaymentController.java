@@ -118,10 +118,14 @@ public class PaymentController {
      */
     @Operation(summary = "Initiate a refund")
     @PostMapping("/orders/{id}/refund")
-    public ResponseEntity<Refund> refund(@PathVariable Long id, @RequestBody RefundRequest request,
-                                         HttpServletRequest httpRequest) {
+    public ResponseEntity<?> refund(@PathVariable Long id, @RequestBody RefundRequest request,
+                                    HttpServletRequest httpRequest) {
         requireOrderOwnership(id, httpRequest);
-        Refund refund = paymentService.refund(id, request.getAmount(), request.getReason());
+        BigDecimal amount = request.getAmount();
+        if (amount == null || amount.signum() <= 0) {
+            return ResponseEntity.badRequest().body(Map.of("error", "refund amount must be positive"));
+        }
+        Refund refund = paymentService.refund(id, amount, request.getReason());
         return ResponseEntity.status(HttpStatus.CREATED).body(refund);
     }
 

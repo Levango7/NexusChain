@@ -136,7 +136,8 @@ class PaymentE2EIntegrationTest {
         // 返回 201 CREATED。此处对齐控制器实际契约。
         String resp = mockMvc.perform(post("/api/v1/payments")
                 .contentType(MediaType.APPLICATION_JSON)
-                .content("{\"amount\":\"100\",\"currency\":\"USDC\",\"merchant_id\":\"1\"}"))
+                .content("{\"amount\":\"100\",\"currency\":\"USDC\",\"merchant_id\":\"1\","
+                        + "\"request_id\":\"e2e-create-1\"}"))
                 .andExpect(status().isCreated())
                 .andReturn().getResponse().getContentAsString();
         assertTrue(resp.contains("paymentId") || resp.contains("id"));
@@ -151,7 +152,8 @@ class PaymentE2EIntegrationTest {
     void largeAmountPayment() throws Exception {
         String resp = mockMvc.perform(post("/api/v1/payments")
                 .contentType(MediaType.APPLICATION_JSON)
-                .content("{\"amount\":\"1000000\",\"currency\":\"USDC\",\"merchant_id\":\"1\"}"))
+                .content("{\"amount\":\"1000000\",\"currency\":\"USDC\",\"merchant_id\":\"1\","
+                        + "\"request_id\":\"e2e-large-1\"}"))
                 .andReturn().getResponse().getContentAsString();
         assertNotNull(resp);
     }
@@ -160,7 +162,8 @@ class PaymentE2EIntegrationTest {
     void paymentTimeoutDoesNotCrash() throws Exception {
         String resp = mockMvc.perform(post("/api/v1/payments")
                 .contentType(MediaType.APPLICATION_JSON)
-                .content("{\"amount\":\"50\",\"currency\":\"USDC\",\"merchant_id\":\"1\"}"))
+                .content("{\"amount\":\"50\",\"currency\":\"USDC\",\"merchant_id\":\"1\","
+                        + "\"request_id\":\"e2e-timeout-1\"}"))
                 .andReturn().getResponse().getContentAsString();
         assertNotNull(resp);
     }
@@ -169,7 +172,8 @@ class PaymentE2EIntegrationTest {
     void duplicatePaymentHandled() throws Exception {
         String resp = mockMvc.perform(post("/api/v1/payments")
                 .contentType(MediaType.APPLICATION_JSON)
-                .content("{\"amount\":\"100\",\"currency\":\"USDC\",\"merchant_id\":\"1\",\"idempotencyKey\":\"dup-001\"}"))
+                .content("{\"amount\":\"100\",\"currency\":\"USDC\",\"merchant_id\":\"1\",\"idempotencyKey\":\"dup-001\","
+                        + "\"request_id\":\"e2e-dup-1\"}"))
                 .andReturn().getResponse().getContentAsString();
         assertNotNull(resp);
     }

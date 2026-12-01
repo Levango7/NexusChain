@@ -125,7 +125,20 @@ public class WebConfig implements WebMvcConfigurer {
                         // 签名审批决策（#50 收口）：运维用离线签发的 JWT 调用，没有商户
                         // API Key。鉴权在两层：网关方法级 hasRole('ADMIN') + 下游
                         // signing-service 的角色与审批人白名单，故此处只放行进 JWT 链。
-                        "/api/v1/signing/approvals/**"
+                        "/api/v1/signing/approvals/**",
+                        // R1 退款管理员通道：管理员只有 JWT、没有商户 API Key，
+                        // 审批/执行端点必须放行到 Spring Security 的 ROLE_ADMIN 判定。
+                        // 商户路径仍经商户拦截器（本排除仅针对方法体自行判定身份的
+                        // 两条管理员入口；发起退款 POST /api/v1/refunds 不变）。
+                        "/api/v1/refunds/approve",
+                        "/api/v1/refunds/*/execute",
+                        // 服务间链上执行入口：调用方是 wallet-service（共享 JWT），
+                        // 没有商户 API Key。鉴权在方法安全层 ROLE_SERVICE/ROLE_ADMIN，
+                        // 绝不能因商户 API Key 放行而把平台热钱包执行能力暴露给商户。
+                        "/api/v1/execution/**",
+                        // Webhook 投递管理/重放是跨租户运维面，只允许 ROLE_ADMIN JWT；
+                        // 不能因商户 API Key 放行而泄露其他商户回调记录/伪造平台签名。
+                        "/api/v1/webhook-admin/**"
                 );
 
         // A2: payment orchestration now requires BOTH merchant API-key auth (above)
@@ -140,7 +153,12 @@ public class WebConfig implements WebMvcConfigurer {
                         // 签名与防重放。/api/v2/payments/batch（批量建单）与
                         // /api/v2/orders/**（建单 / pay / refund）均为资金写操作，
                         // 必须与 v1 同等要求请求签名。
-                        "/api/v2/payments/**", "/api/v2/orders/**");
+                        "/api/v2/payments/**", "/api/v2/orders/**")
+                // R1：管理员退款审批/执行只带 JWT，无法提供商户 HMAC 签名，
+                // 故两条管理员入口从签名链排除（商户路径仍要求签名）。
+                .excludePathPatterns(
+                        "/api/v1/refunds/approve",
+                        "/api/v1/refunds/*/execute");
 
         // === P4-T6 多租户改造：租户 API Key 鉴权 + 租户级限流 ===
         // 顺序：先鉴权（填充 TenantContext），再限流（按租户配额判定）
@@ -152,7 +170,9 @@ public class WebConfig implements WebMvcConfigurer {
                         "/api/v1/webhooks/**",
                         "/api/v1/merchants/**",
                         "/api/v2/merchants/**",
-                        "/api/v2/tenants/**"        // 租户管理 API（admin 鉴权）
+                        "/api/v2/tenants/**",       // 租户管理 API（admin 鉴权）
+                        "/api/v1/execution/**",     // 服务间执行入口（JWT ROLE_SERVICE）
+                        "/api/v1/webhook-admin/**"  // 运维投递管理（JWT ROLE_ADMIN）
                 );
 
         registry.addInterceptor(tenantRateLimiter)

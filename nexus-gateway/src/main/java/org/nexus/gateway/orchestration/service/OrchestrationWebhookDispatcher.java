@@ -212,18 +212,16 @@ public class OrchestrationWebhookDispatcher {
             try {
                 Map<String, Object> payload = buildPayload(payment);
                 String statusEvent = "payment." + payment.getStatus().name().toLowerCase();
-                var record = deliveryService.deliver(
+                // R11：只入队，不在事件线程/本调度器里同步投递。
+                // 同步 deliver() 会与 WebhookDispatchScheduler 竞争同一条 PENDING 记录，
+                // 慢回调或首投失败时造成重复投递。
+                var record = deliveryService.enqueue(
                         payment.getId(), payment.getMerchantId(), payment.getNotifyUrl(),
                         payload, statusEvent);
                 if (record != null) {
                     webhookSpan.attr("webhook.delivery.id", record.getDeliveryId())
                             .attr("webhook.delivery.status", record.getStatus().name())
                             .attr("webhook.attempt", record.getAttemptCount());
-                    if (record.getStatus() == org.nexus.gateway.orchestration.webhook.WebhookDeliveryStatus.DELIVERED) {
-                        webhookSpan.success();
-                    } else {
-                        webhookSpan.error(null);
-                    }
                 }
             } catch (RuntimeException e) {
                 log.error("Webhook delivery via WebhookDeliveryService failed: paymentId={}, error={}",

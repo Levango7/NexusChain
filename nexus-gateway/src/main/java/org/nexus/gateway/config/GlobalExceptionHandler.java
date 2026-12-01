@@ -2,6 +2,7 @@ package org.nexus.gateway.config;
 
 import org.nexus.gateway.dto.ApiResponse;
 import org.nexus.gateway.dto.ErrorCode;
+import org.nexus.gateway.dto.SelfApprovalForbiddenException;
 import org.nexus.gateway.security.MerchantOwnershipException;
 import org.nexus.gateway.util.LogSanitizer;
 import org.slf4j.Logger;
@@ -19,6 +20,7 @@ public class GlobalExceptionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
 
+
     @ExceptionHandler(IllegalArgumentException.class)
     public ResponseEntity<ApiResponse<Void>> handleIllegalArgument(IllegalArgumentException e) {
         log.warn("Bad request: {}", e.getMessage());
@@ -30,6 +32,20 @@ public class GlobalExceptionHandler {
         log.warn("State conflict: {}", e.getMessage());
         return ResponseEntity.status(HttpStatus.CONFLICT)
                 .body(ApiResponse.error(ErrorCode.ILLEGAL_STATE_TRANSITION.getCode(), e.getMessage()));
+    }
+
+    /**
+     * 退款自审批拦截（R1）：退款发起商户不得审批自己的退款单。
+     *
+     * <p>业务码固定 40330（design.md §2.2 I-REFUND@1 rev2），message 保留
+     * "self-approval forbidden" 供调用方识别。</p>
+     */
+    @ExceptionHandler(SelfApprovalForbiddenException.class)
+    public ResponseEntity<ApiResponse<Void>> handleSelfApproval(
+            SelfApprovalForbiddenException e) {
+        log.warn("Self-approval forbidden [{}]", LogSanitizer.stripControlChars(e.getMessage()));
+        return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                .body(ApiResponse.error(ErrorCode.SELF_APPROVAL_FORBIDDEN.getCode(), e.getMessage()));
     }
 
     @ExceptionHandler(MerchantOwnershipException.class)

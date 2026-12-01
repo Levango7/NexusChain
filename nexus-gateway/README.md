@@ -54,7 +54,7 @@ SDK 对外提供 Java / TypeScript / Python / Go 四语言接入。
 | 开放平台 | `apikey` `webhook` `developer` `apiversion` `export` | API Key 生命周期；Webhook 订阅与投递（重试/死信/追踪）；开发者门户；版本治理；数据导出 | W6/W8 |
 | 资金管理 | `account` `transaction` `fundtransfer` `fundreport` `reserve` `voidreversal` `escrow` | 三类型账户（BALANCE/FROZEN/RESERVE）；TCC/Saga 分布式事务；资金调拨与归集；备付金；自动提现；资金报表；撤销冲正；担保交易/预授权 | W10/W11 |
 | 支付安全 | `security` | 字段加密、重放防护、3DS、支付密码 | W12 |
-| 智能路由 | `orchestration.routing` | 多目标策略、渠道健康度、降级与跨渠道补偿、A/B 实验、决策审计、商户画像、异常监控 | W16 |
+| 规则路由（启发式评分） | `orchestration.routing` | 多目标策略、渠道健康度、降级与跨渠道补偿、A/B 分流、决策审计、商户画像、异常监控 | W16 |
 
 ## API 概览
 

@@ -50,6 +50,13 @@ public class WalletTransactionResult {
     @JsonProperty("simulated")
     private boolean simulated;
 
+    /**
+     * 是否“确定未动账”（gateway TransactionResult.confirmedNotExecuted 的透传）。
+     * false 表示失败但资金可能已出，custody 不得按确定失败回滚。
+     */
+    @JsonProperty("confirmedNotExecuted")
+    private boolean confirmedNotExecuted;
+
     /** 大额签名待审批时的审批请求 ID */
     @JsonProperty("approvalId")
     private String approvalId;
@@ -92,6 +99,11 @@ public class WalletTransactionResult {
     public boolean isSimulated() { return simulated; }
     public void setSimulated(boolean simulated) { this.simulated = simulated; }
 
+    public boolean isConfirmedNotExecuted() { return confirmedNotExecuted; }
+    public void setConfirmedNotExecuted(boolean confirmedNotExecuted) {
+        this.confirmedNotExecuted = confirmedNotExecuted;
+    }
+
     public String getApprovalId() { return approvalId; }
     public void setApprovalId(String approvalId) { this.approvalId = approvalId; }
 
@@ -102,6 +114,7 @@ public class WalletTransactionResult {
         WalletTransactionResult that = (WalletTransactionResult) o;
         return confirmations == that.confirmations
                 && simulated == that.simulated
+                && confirmedNotExecuted == that.confirmedNotExecuted
                 && Objects.equals(txHash, that.txHash)
                 && status == that.status
                 && Objects.equals(error, that.error)
@@ -110,6 +123,6 @@ public class WalletTransactionResult {
 
     @Override
     public int hashCode() {
-        return Objects.hash(txHash, status, confirmations, error, simulated, approvalId);
+        return Objects.hash(txHash, status, confirmations, error, simulated, confirmedNotExecuted, approvalId);
     }
 }

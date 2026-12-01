@@ -4,7 +4,7 @@ import org.nexus.gateway.account.AccountService;
 import org.nexus.gateway.config.GatewayConfig;
 import org.nexus.gateway.model.PaymentOrder;
 import org.nexus.gateway.orchestration.settlement.FinalityLevelUtils;
-import org.nexus.gateway.model.FinalityStatus;
+import org.nexus.gateway.orchestration.webhook.WebhookDeliveryService;
 import org.nexus.gateway.repository.PaymentOrderRepository;
 import org.nexus.gateway.webhook.WebhookUrlValidator;
 import org.slf4j.Logger;
@@ -12,48 +12,37 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.ApplicationEventPublisher;
-import org.springframework.http.*;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.event.TransactionPhase;
 import org.springframework.transaction.event.TransactionalEventListener;
-import org.springframework.web.client.RestTemplate;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
-import javax.crypto.Mac;
-import javax.crypto.spec.SecretKeySpec;
 import java.math.BigDecimal;
-import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Map;
 
 /**
- * Listens for payment lifecycle events and sends webhook notifications to merchants.
+ * Listens for payment lifecycle events and notifies merchants.
  * Runs asynchronously to avoid blocking the payment confirmation flow.
- *
- * <p>性能优化（任务 #310）：注入共享的连接池化 RestTemplate，
- * 替代 {@code new RestTemplate()} 创建的无连接池实例。</p>
  *
  * <p>A1 修复（2026-08-31 交付前审计）：投递目标优先取订单持久化的
  * notifyUrl（商户下单时提供的真实回调地址）；无订单级地址时回退配置的
  * callback-url（原行为，内部链事件回环），保持向后兼容。</p>
+ *
+ * <p>R9（2026-11-24）：回调投递改为委托 {@link WebhookDeliveryService} ——
+ * 落库驱动、可重试可重放；本类不再自行发起 HTTP 和内存递归重试。</p>
  */
 @Component
 public class PaymentEventListener {
 
     private static final Logger log = LoggerFactory.getLogger(PaymentEventListener.class);
 
-
-    private final RestTemplate restTemplate;
     private final GatewayConfig gatewayConfig;
     private final PaymentOrderRepository orderRepository;
     /**
      * P1（2026-09-17 修复）：商户 notifyUrl 的出站 SSRF 校验器。
      *
-     * <p>该校验器早已存在（2026-08-29 审计引入），但此前**只被
-     * WebhookDeliveryService 使用**，本类（另一条回调投递链路）绕过了它 ——
-     * 商户下单时可填任意 notifyUrl，网关会直接对其发起出站请求，
+     * <p>商户下单时可填任意 notifyUrl，网关会直接对其发起出站请求，
      * 构成 SSRF（探测内网 / 云元数据 169.254.169.254 / 触发内网写操作）。</p>
      */
     private final WebhookUrlValidator urlValidator;
@@ -77,29 +66,34 @@ public class PaymentEventListener {
      */
     private final ApplicationEventPublisher eventPublisher;
 
-    /** Deterministic (sorted-key) JSON mapper; must match WebhookController's canonical form. */
-    private static final ObjectMapper CANONICAL_MAPPER = new ObjectMapper()
-            .configure(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS, true);
+    /**
+     * R9：Webhook 持久化投递服务。落库 + 重试 + 死信由该服务统一负责，
+     * 本类只做事件到投递请求的映射。
+     */
+    private final WebhookDeliveryService webhookDeliveryService;
 
     @Autowired
-    public PaymentEventListener(GatewayConfig gatewayConfig, RestTemplate restTemplate,
+    public PaymentEventListener(GatewayConfig gatewayConfig,
                                 PaymentOrderRepository orderRepository,
                                 WebhookUrlValidator urlValidator,
                                 AccountService accountService,
                                 ApplicationEventPublisher eventPublisher,
-                                @Value("${nexus.webhook.finality-threshold:OPTIMISTIC}") String finalityThreshold) {
+                                @Value("${nexus.webhook.finality-threshold:OPTIMISTIC}") String finalityThreshold,
+                                WebhookDeliveryService webhookDeliveryService) {
         this.gatewayConfig = gatewayConfig;
-        this.restTemplate = restTemplate;
         this.orderRepository = orderRepository;
         this.urlValidator = urlValidator;
         this.accountService = accountService;
         this.eventPublisher = eventPublisher;
         this.finalityThreshold = finalityThreshold;
+        this.webhookDeliveryService = webhookDeliveryService;
     }
 
-    /** 测试用兼容构造器：保留无连接池 RestTemplate，finalityThreshold 默认 OPTIMISTIC。 */
-    public PaymentEventListener(GatewayConfig gatewayConfig, PaymentOrderRepository orderRepository) {
-        this(gatewayConfig, new RestTemplate(), orderRepository, new WebhookUrlValidator(), null, null, "OPTIMISTIC");
+    /** 测试用兼容构造器：finalityThreshold 默认 OPTIMISTIC。 */
+    public PaymentEventListener(GatewayConfig gatewayConfig, PaymentOrderRepository orderRepository,
+                                WebhookDeliveryService webhookDeliveryService) {
+        this(gatewayConfig, orderRepository, new WebhookUrlValidator(), null, null, "OPTIMISTIC",
+                webhookDeliveryService);
     }
 
     /**
@@ -146,7 +140,7 @@ public class PaymentEventListener {
                 ? event.getFinalityStatus().name() : "UNKNOWN");
         payload.put("timestamp", System.currentTimeMillis());
 
-        sendWebhook(event.getMerchantId(), payload);
+        sendWebhook(event.getMerchantId(), payload, String.valueOf(event.getOrderId()));
     }
 
     /**
@@ -181,7 +175,10 @@ public class PaymentEventListener {
         payload.put("chainTxHash", event.getChainTxHash());
         payload.put("timestamp", System.currentTimeMillis());
 
-        sendWebhook(event.getMerchantId(), payload);
+        String paymentId = event.getRefundNo() != null && !event.getRefundNo().isBlank()
+                ? event.getRefundNo()
+                : String.valueOf(event.getOrderId());
+        sendWebhook(event.getMerchantId(), payload, paymentId);
     }
 
     /**
@@ -254,12 +251,18 @@ public class PaymentEventListener {
     }
 
     /**
-     * Send webhook callback to the merchant's notify URL with HMAC signature.
+     * 把事件映射为一次 Webhook 入队请求（R11）。
      *
-     * <p>短期项 #4c（2026-09-17）：签名升级为 v2——绑定 deliveryId + 时间戳 +
-     * canonical payload（接收方可校验时间戳头并拒绝过期重放）。</p>
+     * <p>签名、状态落库由 {@link WebhookDeliveryService#enqueue} 负责，HTTP 投递与
+     * 退避重试由独立调度器推进 —— 本方法只落一条 {@code PENDING} 记录，不阻塞事件线程。
+     * {@code enqueue} 返回 null 表示「无 URL / finality 抑制 / 去重命中」，
+     * 属于成功跳过而非失败。</p>
+     *
+     * @param merchantId 商户 ID
+     * @param payload    投递 payload
+     * @param paymentId  投递去重键（支付取 orderId 字符串，退款取 refundNo）
      */
-    private void sendWebhook(Long merchantId, Map<String, Object> payload) {
+    private void sendWebhook(Long merchantId, Map<String, Object> payload, String paymentId) {
         // Step 3：投递前检查 finalityStatus 是否达到阈值
         String finalityStatusStr = (String) payload.get("finalityStatus");
         if (finalityStatusStr != null && shouldSuppressByFinality(finalityStatusStr)) {
@@ -269,118 +272,19 @@ public class PaymentEventListener {
         }
 
         String callbackUrl = resolveCallbackUrl((Long) payload.get("orderId"));
-        String secret = gatewayConfig.getWebhook().getCallbackSecret();
-
         if (callbackUrl == null || callbackUrl.isEmpty()) {
             log.debug("No webhook callback URL configured, skipping notification");
             return;
         }
 
-        // 同一事件的首次投递与全部重试共用 deliveryId（接收方可幂等去重）
-        String deliveryId = java.util.UUID.randomUUID().toString().replace("-", "");
-        try {
-            // Sign the deterministic, sorted-key canonical form so verification
-            // (WebhookController.canonicalize) produces an identical string.
-            String canonical = canonicalize(payload);
-            HttpHeaders headers = new HttpHeaders();
-            headers.setContentType(MediaType.APPLICATION_JSON);
-
-            // v2 签名：时间戳先入头再参与签名（与接收端验证字节级一致）
-            if (secret != null && !secret.isEmpty()) {
-                String timestamp = java.time.Instant.now().toString();
-                headers.set("X-NexusChain-Timestamp", timestamp);
-                headers.set("X-NexusChain-Delivery-Id", deliveryId);
-                String signature = "v2:" + computeSignature(
-                        canonicalV2(deliveryId, timestamp, canonical), secret);
-                headers.set("X-NexusChain-Signature", signature);
-            }
-            headers.set("X-NexusChain-Event", (String) payload.get("eventType"));
-
-            HttpEntity<Map<String, Object>> request = new HttpEntity<>(payload, headers);
-            ResponseEntity<String> resp = restTemplate.postForEntity(callbackUrl, request, String.class);
-
-            log.info("Webhook sent: merchant={}, event={}, status={}",
-                    merchantId, payload.get("eventType"), resp.getStatusCode().value());
-        } catch (RuntimeException e) {
-            log.error("Webhook delivery failed: merchant={}, error={}", merchantId, e.getMessage());
-            retryWebhook(callbackUrl, payload, secret, deliveryId, 1);
-        }
-    }
-
-
-    /**
-     * Retry webhook delivery with exponential backoff (max 3 attempts).
-     */
-    private void retryWebhook(String url, Map<String, Object> payload, String secret, String deliveryId, int attempt) {
-        if (attempt > 3) {
-            log.error("Webhook delivery permanently failed after 3 retries, url={}", url);
+        if (webhookDeliveryService == null) {
+            log.warn("WebhookDeliveryService not available, skipping webhook delivery: "
+                    + "merchant={}, paymentId={}", merchantId, paymentId);
             return;
         }
-        try {
-            Thread.sleep((long) Math.pow(2, attempt) * 1000);
-            HttpHeaders headers = new HttpHeaders();
-            headers.setContentType(MediaType.APPLICATION_JSON);
-            if (secret != null && !secret.isEmpty()) {
-                // v2：重试沿用同一 deliveryId、按当次时间戳重签
-                String timestamp = java.time.Instant.now().toString();
-                headers.set("X-NexusChain-Timestamp", timestamp);
-                headers.set("X-NexusChain-Delivery-Id", deliveryId);
-                headers.set("X-NexusChain-Signature", "v2:" + computeSignature(
-                        canonicalV2(deliveryId, timestamp, canonicalize(payload)), secret));
-            }
-            HttpEntity<Map<String, Object>> request = new HttpEntity<>(payload, headers);
-            restTemplate.postForEntity(url, request, String.class);
-            log.info("Webhook retry succeeded on attempt {}", attempt);
-        } catch (InterruptedException ie) {
-            Thread.currentThread().interrupt();
-        } catch (RuntimeException e) {
-            log.warn("Webhook retry attempt {} failed: {}", attempt, e.getMessage());
-            retryWebhook(url, payload, secret, deliveryId, attempt + 1);
-        }
-    }
-    private String computeSignature(String payload, String secret) {
-        try {
-            Mac mac = Mac.getInstance("HmacSHA256");
-            mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
-            byte[] hash = mac.doFinal(payload.getBytes(StandardCharsets.UTF_8));
-            StringBuilder sb = new StringBuilder();
-            for (byte b : hash) {
-                sb.append(String.format("%02x", b));
-            }
-            return sb.toString();
-        } catch (java.security.GeneralSecurityException e) {
-            throw new RuntimeException("Failed to compute webhook signature", e);
-        }
-    }
 
-    /**
-     * v2 canonical（短期项 #4c）：与 WebhookSignatureService.canonicalV2 同构。
-     * NXCW|len:deliveryId|len:timestamp|len:canonicalJson（长度 = UTF-8 字节数）。
-     */
-    private static String canonicalV2(String deliveryId, String timestamp, String canonicalJson) {
-        StringBuilder sb = new StringBuilder(64);
-        sb.append("NXCW|");
-        appendField(sb, deliveryId);
-        appendField(sb, timestamp);
-        appendField(sb, canonicalJson);
-        return sb.toString();
-    }
-
-    private static void appendField(StringBuilder sb, String value) {
-        String v = value == null ? "" : value;
-        sb.append(v.getBytes(StandardCharsets.UTF_8).length).append(':').append(v).append('|');
-    }
-
-    /**
-     * Serialize the payload to a deterministic, sorted-key JSON string. Must match
-     * the canonical form used by WebhookController so signing and verification are symmetric.
-     */
-    private String canonicalize(Map<String, Object> payload) {
-        try {
-            return CANONICAL_MAPPER.writeValueAsString(payload);
-        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
-            throw new RuntimeException("Failed to canonicalize webhook payload", e);
-        }
+        String eventType = (String) payload.get("eventType");
+        webhookDeliveryService.enqueue(paymentId, merchantId, callbackUrl, payload, eventType);
     }
 
     // ─── Step 3：FinalityStatus 阈值检查（委托 FinalityLevelUtils） ─────────

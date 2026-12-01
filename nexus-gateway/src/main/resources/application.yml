@@ -249,6 +249,15 @@ nexus:
     rpc-url: ${NEX_CHAIN_RPC_URL:http://localhost:19585}
     chain-id: 1
     confirmations: 12
+    # 仅 dev/sandbox 显式开启；生产必须 false。缺平台公钥且未开启时执行接口 fail-closed，
+    # 绝不靠“公钥为空”隐式伪造 SIMULATED 成功。
+    sandbox-enabled: ${NEXUS_CHAIN_SANDBOX_ENABLED:false}
+    skip-confirmation: ${NEXUS_CHAIN_SKIP_CONFIRMATION:false}
+
+  # 链上监控：应用就绪后启动定时采集（默认开启；sandbox 显式关闭）。
+  # 采集实现见 GatewayChainMetricsProvider，只上报 core RPC 可验证的指标。
+  chain-monitor:
+    enabled: ${NEXUS_CHAIN_MONITOR_ENABLED:true}
 
   # Consortium (PoA sidechain) node configuration.
   # Consortium node listens on 8080 by default (nexus-consortium application.yml:
@@ -419,6 +428,12 @@ nexus:
     # false（默认，兼容期）：同时接受 v1（仅 payload）与 v2；
     # true（生产迁移完成后）：仅接受 v2（v1 可无限重放，不具新鲜度）。
     require-v2: ${NEXUS_WEBHOOK_REQUIRE_V2:false}
+    # === R11：独立投递调度器 ===
+    # 订单/退款事件只落 PENDING 记录并立即返回；HTTP 投递与退避重试由调度器推进，
+    # 进程重启后未完成投递仍可继续（ShedLock 保证多副本串行）。
+    dispatch:
+      enabled: true
+      poll-interval-ms: 5000
     # === P4-T5：Webhook 重试与死信队列增强 ===
     # 死信队列存储：memory（默认，fail-safe）| kafka（生产显式 opt-in）。
     # 原默认 kafka + 装配 matchIfMissing=true ⇒ 裸跑无 Kafka 也会选中 Kafka 实现，
@@ -481,21 +496,22 @@ nexus:
         small: ["consortium", "chain"]
         large: ["chain", "consortium"]
 
-    # === P4-T4：AI 驱动路由引擎 ===
-    # 在规则路由之上增加 AI 路由策略，按历史指标（成功率/延迟/成本）打分排序。
-    # 通过 A/B 测试框架分流对比 AI 组与规则组，模型异常或样本不足时降级到规则路由。
+    # === P4-T4：规则 / 启发式路由引擎（非 ML 推理） ===
+    # 在规则路由之上增加启发式加权评分，按历史指标（成功率/延迟/成本）排序。
+    # 通过 A/B 分流对比实验组与规则组；样本不足或指标异常时降级到规则路由。
+    # 注意：此处没有模型文件、训练或推理，对外不得表述为「AI 驱动」。
     ai:
       enabled: true
-      # 模型类型：heuristic（启发式加权评分，无外部 ML 依赖）
+      # 策略类型：heuristic（启发式加权评分，无外部 ML 依赖）
       model-type: heuristic
       ab-test:
         enabled: true
-        # 分配到 AI 路由的流量百分比（0=全规则，100=全AI）
+        # 分配到启发式路由的流量百分比（0=全规则，100=全启发式）
         ai-traffic-percentage: 10
       metrics:
         # 滑动窗口大小（每个 connector 保留的最近事件数）
         window-size: 1000
-        # 模型推理最小样本数（冷启动保护，低于此值降级到规则路由）
+        # 冷启动保护：低于此样本数时降级到规则路由
         min-samples: 10
 
   # === P4-T6：多租户改造 ===
@@ -503,6 +519,11 @@ nexus:
   # 并按 tenantId 隔离数据/限流/计费。关闭时拦截器直接放行（兼容单租户模式）。
   tenant:
     enabled: true
+    # 租户 API Key 严格模式（fail-closed）：
+    #   true  → 缺失 X-Tenant-Api-Key 的请求直接返回 401 + 40102；
+    #   false → 保持向后兼容（缺头放行，带头则校验）。
+    # 生产默认也保持 false；完成租户建档、密钥发放与客户端注入后由运维显式开启。
+    require-api-key: false
     # 默认限流配额（租户未配置 TenantConfig 时降级使用）
     default-rate-limit-per-second: 100
     default-rate-limit-per-minute: 6000
@@ -535,7 +556,7 @@ nexus:
       # 是否启用定时对账（测试环境可关闭）
       enabled: true
       # 低5 改进：阶段2（链上执行）超时时间（秒）
-      # 链上广播 + 入池通常 <10s，30s 留充足余量。超时后标记 FAILED 触发补偿。
+      # 链上广播 + 入池通常 <10s，30s 留充足余量。超时后标记“结果不可核对”，转人工核对，绝不按确定失败重试。
       phase2-timeout-seconds: 30
 
   # === P0 修复（v2.55.0）：日终对账自动化 ===
@@ -552,6 +573,15 @@ nexus:
     sanction-list-path: ${NEXUS_SANCTION_LIST_PATH:}
 
   reconciliation:
+    # === 链上对账数据源（2026-11 对账换源） ===
+    # core = 逐笔查询 nexus-core 交易状态构造真实链上视图（生产默认，且关闭结算引擎自回填）；
+    # memory = 原内存/DB 回填实现（仅测试/演示）。
+    # 换源只改此键，无需改 settlement 模块。
+    source: ${NEXUS_RECONCILIATION_SOURCE:core}
+
+    # 对账扫描窗口（天）：只扫描该窗口内创建的 PAID 订单，避免全表扫描（R19）
+    window-days: ${NEXUS_RECONCILIATION_WINDOW_DAYS:7}
+
     daily:
       # 开关（资金安全动作，默认开）
       enabled: true
@@ -581,6 +611,16 @@ nexus:
   execution:
     # 阶段2 链上执行超时（秒），与 gatewayservice.execution.phase2-timeout-seconds 同义
     phase2-timeout-seconds: 30
+    # 悬挂执行记录收敛间隔（毫秒），ExecutionReconciler 定时扫描
+    reconcile-interval-ms: 60000
+    # 执行尝试超过该秒数仍未确认即视为悬挂，转下次查询
+    stuck-threshold-seconds: 300
+    # 单条执行记录的最大查询次数，达到上限置 EXECUTION_UNKNOWN（非终态，需人工核对）
+    max-checks: 20
+    # 终态（CONFIRMED/FAILED）台账保留天数，超过后由 cleanupTerminal 分批删除（R20）
+    retention-days: ${NEXUS_EXECUTION_RETENTION_DAYS:30}
+    # 台账保留清理调度 cron（Spring 6 六字段：秒 分 时 日 月 周）
+    cleanup-cron: "0 45 3 * * *"
 
   # 低6 改进：补偿服务批量处理参数
   compensation:

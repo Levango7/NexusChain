@@ -108,6 +108,7 @@ class OrchestrationE2ETest {
                         "currency": "NEX",
                         "description": "E2E Test: Mock Payment",
                         "merchant_id": "1",
+                        "request_id": "e2e-mock-1",
                         "routing": { "preferred_connector": "mock" }
                     }
                     """))
@@ -222,7 +223,8 @@ class OrchestrationE2ETest {
                         "amount": 10000,
                         "currency": "NEX",
                         "description": "E2E Test: Auto-routed NEX payment",
-                        "merchant_id": "1"
+                        "merchant_id": "1",
+                        "request_id": "e2e-auto-route-1"
                     }
                     """))
                 .andExpect(status().isCreated())
@@ -242,7 +244,8 @@ class OrchestrationE2ETest {
                         "amount": 9900,
                         "currency": "USD",
                         "description": "E2E Test: USD payment fallback",
-                        "merchant_id": "1"
+                        "merchant_id": "1",
+                        "request_id": "e2e-non-nex-1"
                     }
                     """))
                 .andExpect(status().isCreated())
@@ -259,7 +262,7 @@ class OrchestrationE2ETest {
         mockMvc.perform(post("/api/v1/payments")
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("""
-                    { "currency": "NEX", "description": "no amount" }
+                    { "currency": "NEX", "description": "no amount", "request_id": "e2e-no-amount-1" }
                     """))
                 .andExpect(status().is4xxClientError());
     }
