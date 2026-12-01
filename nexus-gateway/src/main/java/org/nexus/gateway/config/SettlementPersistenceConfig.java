@@ -37,6 +37,11 @@ import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
  *
  * <p>独立 {@code @Configuration} 而非注解在启动类上：避免启动类与持久化切面耦合，
  * 且便于集成测试以 {@code @ContextConfiguration(classes = ...)} 复用。</p>
+ *
+ * <p>对账数据源 bean 不在本类定义，见
+ * {@code org.nexus.gateway.reconciliation.ReconciliationSourceConfig}：
+ * 本类位于 {@code config} 切片，若在此返回 {@code reconciliation} 包类型会引入
+ * {@code config → reconciliation} 依赖并与 {@code audit → config} 形成包循环。</p>
  */
 @Configuration
 @EnableJpaRepositories(basePackages = {

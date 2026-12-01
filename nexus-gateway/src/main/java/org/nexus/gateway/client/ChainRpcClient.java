@@ -15,6 +15,7 @@ import org.springframework.web.util.UriComponentsBuilder;
 
 import java.math.BigDecimal;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 /**
  * HTTP client for NexusChain Core node RPC endpoints.
@@ -31,6 +32,10 @@ import java.util.Map;
 public class ChainRpcClient {
 
     private static final Logger log = LoggerFactory.getLogger(ChainRpcClient.class);
+
+    private static final String IDEMPOTENCY_KEY_HEADER = "X-Idempotency-Key";
+    /** 与 V109.request_key VARCHAR(160) 对齐：1~160 字符，首字符为字母/数字。 */
+    private static final Pattern IDEMPOTENCY_KEY_PATTERN = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9:_-]{0,159}$");
 
     private final RestTemplate restTemplate;
     private final GatewayConfig gatewayConfig;
@@ -159,15 +164,44 @@ public class ChainRpcClient {
      *
      * @param signedTxHex signed transaction hex string
      * @return true if broadcast was accepted
+     * @deprecated 无生产调用方（仅测试使用）。gateway 的链上写入经
+     *     {@code SigningApprovalExecutionService}（requestKey 幂等 + V109 唯一约束 +
+     *     V110 阻塞闸口）完成；core 的 {@code /rpc/v1/transaction/broadcast} 是保留未启用
+     *     端点（固定 501/5010）。保留仅为历史兼容，请勿用于新的资金路径。
+     * @deprecated 等价于 {@code broadcastTransaction(signedTxHex, null)}；需要携带幂等键时
+     *     使用双参重载。
      */
-
+    @Deprecated
     @CircuitBreaker(name = "chainNode", fallbackMethod = "broadcastTransactionFallback")
     @Retry(name = "chainNode")
     public boolean broadcastTransaction(String signedTxHex) {
+        return doBroadcast(signedTxHex, null);
+    }
+
+    /**
+     * Broadcast a signed transaction, optionally carrying an idempotency key.
+     * RPC: POST /sendTransaction (form: traninfo={hex}, header: X-Idempotency-Key)
+     *
+     * <p>合法幂等键（1~160 字符，形如 {@code ^[A-Za-z0-9][A-Za-z0-9:_-]{0,159}$}）写入
+     * {@code X-Idempotency-Key} 请求头；空/空白视为未提供，请求头不发送；非法值被丢弃并
+     * 记录 WARN（只记长度，不记键值），请求本身照常发出。同一调用重试期间头值不变。</p>
+     *
+     * @param signedTxHex     signed transaction hex string
+     * @param idempotencyKey  optional idempotency key
+     * @return true if broadcast was accepted
+     */
+    @CircuitBreaker(name = "chainNode", fallbackMethod = "broadcastTransactionFallback")
+    @Retry(name = "chainNode")
+    public boolean broadcastTransaction(String signedTxHex, String idempotencyKey) {
+        return doBroadcast(signedTxHex, idempotencyKey);
+    }
+
+    private boolean doBroadcast(String signedTxHex, String idempotencyKey) {
         try {
             String url = gatewayConfig.getChain().getRpcUrl() + "/sendTransaction";
             HttpHeaders headers = new HttpHeaders();
             headers.setContentType(MediaType.APPLICATION_FORM_URLENCODED);
+            setIdempotencyKey(headers, idempotencyKey);
 
             MultiValueMap<String, String> params = new LinkedMultiValueMap<>();
             params.add("traninfo", signedTxHex);
@@ -186,6 +220,17 @@ public class ChainRpcClient {
         } catch (RuntimeException e) {
             log.warn("Failed to broadcast transaction: {}", e.getMessage());
             return false;
+        }
+    }
+
+    private void setIdempotencyKey(HttpHeaders headers, String idempotencyKey) {
+        if (idempotencyKey == null || idempotencyKey.isBlank()) {
+            return;
+        }
+        if (IDEMPOTENCY_KEY_PATTERN.matcher(idempotencyKey).matches()) {
+            headers.set(IDEMPOTENCY_KEY_HEADER, idempotencyKey);
+        } else {
+            log.warn("Ignoring invalid idempotency key (len={})", idempotencyKey.length());
         }
     }
 
@@ -323,6 +368,11 @@ public class ChainRpcClient {
     }
 
     private boolean broadcastTransactionFallback(String signedTxHex, Throwable t) {
+        log.warn("Circuit breaker fallback: broadcastTransaction, cause={}", t.getMessage());
+        return false;
+    }
+
+    private boolean broadcastTransactionFallback(String signedTxHex, String idempotencyKey, Throwable t) {
         log.warn("Circuit breaker fallback: broadcastTransaction, cause={}", t.getMessage());
         return false;
     }

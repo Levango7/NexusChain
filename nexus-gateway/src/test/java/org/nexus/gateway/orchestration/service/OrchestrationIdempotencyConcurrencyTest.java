@@ -188,11 +188,12 @@ class OrchestrationIdempotencyConcurrencyTest {
     }
 
     @Test
-    @DisplayName("无 requestId 的请求不参与占位")
-    void blankRequestIdBypassesClaim() {
-        assertTrue(store.tryClaim(null));
-        assertTrue(store.tryClaim(" "));
+    @DisplayName("空白 requestId fail-closed：不能占位")
+    void blankRequestIdCannotClaim() {
+        assertFalse(store.tryClaim(null));
+        assertFalse(store.tryClaim(" "));
         assertNull(store.checkDuplicate(null));
+        assertNull(store.checkDuplicate(" "));
         store.releaseClaim(null);
     }
 }

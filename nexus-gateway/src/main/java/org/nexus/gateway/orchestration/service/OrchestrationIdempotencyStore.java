@@ -59,7 +59,8 @@ public class OrchestrationIdempotencyStore {
      * @return true = 本请求是唯一胜者，可以继续动账；false = 已有占位或已完成映射
      */
     public boolean tryClaim(String requestId) {
-        if (requestId == null || requestId.isBlank()) return true;
+        // R2（2026-11-24）：空白键无法保证幂等，fail-closed 拒绝占位。
+        if (requestId == null || requestId.isBlank()) return false;
         return backing.putIfAbsent(requestId, IN_FLIGHT);
     }
 

@@ -20,7 +20,8 @@ import static org.mockito.Mockito.*;
 /**
  * {@link TenantApiKeyInterceptor} 单元测试（P4-T6 多租户改造）。
  *
- * <p>覆盖有效/无效/缺失 API Key 场景，以及多租户功能开关、TenantContext 清理。</p>
+ * <p>覆盖有效/无效/缺失 API Key 场景、多租户功能开关、严格模式（fail-closed）
+ * 以及 TenantContext 清理。</p>
  */
 @ExtendWith(MockitoExtension.class)
 class TenantApiKeyInterceptorTest {
@@ -30,11 +31,13 @@ class TenantApiKeyInterceptorTest {
 
     private TenantApiKeyInterceptor interceptor;
     private TenantApiKeyInterceptor disabledInterceptor;
+    private TenantApiKeyInterceptor strictInterceptor;
 
     @BeforeEach
     void setUp() {
-        interceptor = new TenantApiKeyInterceptor(tenantService, true);
-        disabledInterceptor = new TenantApiKeyInterceptor(tenantService, false);
+        interceptor = new TenantApiKeyInterceptor(tenantService, true, false);
+        disabledInterceptor = new TenantApiKeyInterceptor(tenantService, false, false);
+        strictInterceptor = new TenantApiKeyInterceptor(tenantService, true, true);
     }
 
     @AfterEach
@@ -96,6 +99,7 @@ class TenantApiKeyInterceptorTest {
         assertTrue(result);
         assertEquals(200, response.getStatus());
         assertNull(TenantContext.getCurrentTenantId());
+        verifyNoInteractions(tenantService);
     }
 
     @Test
@@ -112,7 +116,71 @@ class TenantApiKeyInterceptorTest {
     }
 
     @Test
-    @DisplayName("多租户禁用时：直接放行")
+    @DisplayName("严格模式下缺失 API Key：返回 401 + 40102")
+    void strictModeMissingApiKeyReturns401() throws Exception {
+        MockHttpServletRequest request = new MockHttpServletRequest();
+        MockHttpServletResponse response = new MockHttpServletResponse();
+
+        boolean result = strictInterceptor.preHandle(request, response, null);
+
+        assertFalse(result);
+        assertEquals(401, response.getStatus());
+        String body = response.getContentAsString();
+        assertTrue(body.contains("40102"), "业务码应为 40102，实际响应：" + body);
+        assertTrue(body.contains("Tenant API key required"), "提示语不符，实际响应：" + body);
+        assertNull(TenantContext.getCurrentTenantId());
+        verifyNoInteractions(tenantService);
+    }
+
+    @Test
+    @DisplayName("严格模式下空 API Key：返回 401 + 40102")
+    void strictModeEmptyApiKeyReturns401() throws Exception {
+        MockHttpServletRequest request = new MockHttpServletRequest();
+        request.addHeader(TenantApiKeyInterceptor.TENANT_API_KEY_HEADER, "");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+
+        boolean result = strictInterceptor.preHandle(request, response, null);
+
+        assertFalse(result);
+        assertEquals(401, response.getStatus());
+        assertTrue(response.getContentAsString().contains("40102"));
+        assertNull(TenantContext.getCurrentTenantId());
+    }
+
+    @Test
+    @DisplayName("严格模式下有效 API Key：正常放行")
+    void strictModeValidApiKeyPasses() throws Exception {
+        MockHttpServletRequest request = new MockHttpServletRequest();
+        request.addHeader(TenantApiKeyInterceptor.TENANT_API_KEY_HEADER, "valid-key");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+
+        when(tenantService.validateApiKey("valid-key"))
+                .thenReturn(Optional.of(activeTenant("t-1", "valid-key")));
+
+        boolean result = strictInterceptor.preHandle(request, response, null);
+
+        assertTrue(result);
+        assertEquals("t-1", TenantContext.getCurrentTenantId());
+    }
+
+    @Test
+    @DisplayName("严格模式下无效 API Key：返回 401 + 40101")
+    void strictModeInvalidApiKeyReturns401() throws Exception {
+        MockHttpServletRequest request = new MockHttpServletRequest();
+        request.addHeader(TenantApiKeyInterceptor.TENANT_API_KEY_HEADER, "invalid-key");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+
+        when(tenantService.validateApiKey("invalid-key")).thenReturn(Optional.empty());
+
+        boolean result = strictInterceptor.preHandle(request, response, null);
+
+        assertFalse(result);
+        assertEquals(401, response.getStatus());
+        assertTrue(response.getContentAsString().contains("40101"));
+    }
+
+    @Test
+    @DisplayName("多租户禁用时：直接放行（严格模式亦不生效）")
     void disabledTenantSkipsAuth() throws Exception {
         MockHttpServletRequest request = new MockHttpServletRequest();
         request.addHeader(TenantApiKeyInterceptor.TENANT_API_KEY_HEADER, "any-key");

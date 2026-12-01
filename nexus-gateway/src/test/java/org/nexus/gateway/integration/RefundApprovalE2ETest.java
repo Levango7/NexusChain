@@ -7,22 +7,28 @@ import org.nexus.gateway.model.PaymentOrder;
 import org.nexus.gateway.orchestration.connectors.ChainConnector;
 import org.nexus.gateway.refund.RefundApprovalService;
 import org.nexus.gateway.refund.RefundRequest;
+import org.nexus.gateway.dto.SelfApprovalForbiddenException;
 import org.nexus.gateway.security.MerchantOwnershipGuard;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.http.MediaType;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import io.micrometer.tracing.Tracer;
 
 import java.math.BigDecimal;
+import java.util.List;
 import java.util.Optional;
 
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
@@ -163,5 +169,44 @@ class RefundApprovalE2ETest {
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"orderId\":1,\"amount\":\"25.00\",\"originalAmount\":\"100.00\"}"))
                 .andExpect(status().isCreated());
+    }
+
+    // --- R1：管理员通道（仅 JWT，无商户 API Key / HMAC 签名） ---
+
+    @Test @Order(7)
+    void adminApprovesWithoutMerchantCredentials() throws Exception {
+        mockMvc.perform(post("/api/v1/refunds/approve")
+                .with(authentication(adminAuth()))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"refundId\":1,\"approved\":true}"))
+                .andExpect(status().isOk());
+        // 管理员身份（JWT subject）作为审批人，且不要求商户归属上下文
+        verify(refundApprovalService).approveRefund(1L, "ops-admin");
+    }
+
+    @Test @Order(8)
+    void adminExecutesWithoutMerchantCredentials() throws Exception {
+        mockMvc.perform(post("/api/v1/refunds/1/execute")
+                .with(authentication(adminAuth())))
+                .andExpect(status().isOk());
+    }
+
+    @Test @Order(9)
+    void selfApprovalMapsToForbidden403() throws Exception {
+        when(refundApprovalService.approveRefund(anyLong(), anyString()))
+                .thenThrow(new SelfApprovalForbiddenException("self-approval forbidden: merchant 1"));
+        mockMvc.perform(post("/api/v1/refunds/approve")
+                .requestAttr(MERCHANT_ATTR, 1L)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"refundId\":1,\"approved\":true}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(40330))
+                .andExpect(jsonPath("$.message").value(
+                        org.hamcrest.Matchers.containsString("self-approval forbidden")));
+    }
+
+    private static UsernamePasswordAuthenticationToken adminAuth() {
+        return new UsernamePasswordAuthenticationToken(
+                "ops-admin", null, List.of(new SimpleGrantedAuthority("ROLE_ADMIN")));
     }
 }

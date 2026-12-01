@@ -53,6 +53,10 @@ public class ArchitectureRulesTest {
     private static final String COMPENSATION_SERVICE_FQN =
             "org.nexus.gateway.execution.CompensationService";
 
+    /** 测试类：构造 CompensationService 时 mock clearing 仓储（仅测试依赖） */
+    private static final String COMPENSATION_SEMANTICS_TEST_FQN =
+            "org.nexus.gateway.execution.CompensationServiceSemanticsTest";
+
     /** OpenApiV2ConsistencyTest 全限定名（apiversion 包中的包级私有测试类） */
     private static final String OPENAPI_CONSISTENCY_TEST_FQN =
             "org.nexus.gateway.apiversion.OpenApiV2ConsistencyTest";
@@ -61,6 +65,11 @@ public class ArchitectureRulesTest {
     private static final DescribedPredicate<JavaClass> IS_COMPENSATION_SERVICE =
             DescribedPredicate.describe("is CompensationService",
                     javaClass -> COMPENSATION_SERVICE_FQN.equals(javaClass.getName()));
+
+    /** 谓词：匹配 CompensationService 资金语义测试（构造器需要 mock clearing 仓储） */
+    private static final DescribedPredicate<JavaClass> IS_COMPENSATION_SEMANTICS_TEST =
+            DescribedPredicate.describe("is CompensationServiceSemanticsTest",
+                    javaClass -> COMPENSATION_SEMANTICS_TEST_FQN.equals(javaClass.getName()));
 
     /** 谓词：匹配 clearing 包下的所有类（含 SettlementBatch / SettlementBatchRepository 等） */
     private static final DescribedPredicate<JavaClass> IS_IN_CLEARING_PACKAGE =
@@ -125,6 +134,9 @@ public class ArchitectureRulesTest {
         // 豁免 2：CompensationService 访问 clearing 包中所有类型（SettlementBatchRepository /
         // SettlementBatch / SettlementBatch$BatchStatus 等）读取结算批次执行补偿
         .ignoreDependency(IS_COMPENSATION_SERVICE, IS_IN_CLEARING_PACKAGE)
+        // 测试类为构造 CompensationService 而 mock clearing 仓储；与 OpenApiV2ConsistencyTest 同型，
+        // 仅测试代码依赖，不构成生产循环。
+        .ignoreDependency(IS_COMPENSATION_SEMANTICS_TEST, IS_IN_CLEARING_PACKAGE)
         // 豁免 3：account ↔ event — AccountBalanceChangedEvent（account 包）继承 PaymentEvent（event 包），
         // PaymentEventListener（event 包）注入 AccountService（account 包）联动余额变更。
         // 该循环依赖为业务必要的跨层联动：账户余额变更需发布事件通知下游，支付事件监听器需调用

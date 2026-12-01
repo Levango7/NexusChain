@@ -2,6 +2,7 @@ package org.nexus.gateway.controller;
 
 import org.nexus.gateway.OrderService;
 import org.nexus.gateway.model.PaymentOrder;
+import org.nexus.gateway.qr.QrCodeService;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
@@ -10,16 +11,18 @@ import java.util.Map;
 
 /**
  * Checkout API for the cashier (checkout.html) frontend page.
- * Provides order info and payment status polling endpoints.
+ * Provides order info, payment QR code and payment status polling endpoints.
  */
 @RestController
 @RequestMapping("/api/v1/checkout")
 public class CheckoutController {
 
     private final OrderService orderService;
+    private final QrCodeService qrCodeService;
 
-    public CheckoutController(OrderService orderService) {
+    public CheckoutController(OrderService orderService, QrCodeService qrCodeService) {
         this.orderService = orderService;
+        this.qrCodeService = qrCodeService;
     }
 
     /**
@@ -39,6 +42,28 @@ public class CheckoutController {
                     info.put("status", order.getStatus().name());
                     info.put("expiresAt", order.getExpiresAt() != null ? order.getExpiresAt().toString() : null);
                     return ResponseEntity.ok(info);
+                })
+                .orElse(ResponseEntity.notFound().build());
+    }
+
+    /**
+     * Generate the payment QR code for the cashier page.
+     *
+     * <p>生成放在服务端，收银台不再依赖第三方 JS 二维码库，也不需要把 qrCodeToken
+     * 暴露给浏览器——二维码内容由后端直接用订单的 qrCodeToken 组装。</p>
+     */
+    @GetMapping("/qr")
+    public ResponseEntity<Map<String, Object>> getQrCode(@RequestParam String token) {
+        return orderService.findByCheckoutToken(token)
+                .map(order -> {
+                    String qrContent = qrCodeService.generatePaymentQrCode(order.getId());
+                    if (qrContent == null) {
+                        return ResponseEntity.notFound().<Map<String, Object>>build();
+                    }
+                    Map<String, Object> body = new HashMap<>();
+                    body.put("qrContent", qrContent);
+                    body.put("qrImage", qrCodeService.generateQrCodeImage(qrContent, 300));
+                    return ResponseEntity.ok(body);
                 })
                 .orElse(ResponseEntity.notFound().build());
     }

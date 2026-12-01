@@ -9,6 +9,7 @@ import org.nexus.gateway.model.PaymentOrder;
 import org.nexus.gateway.observability.PaymentMetrics;
 import org.nexus.gateway.repository.MerchantRepository;
 import org.nexus.gateway.repository.PaymentOrderRepository;
+import org.nexus.gateway.security.MerchantOwnershipException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.PageRequest;
@@ -84,9 +85,13 @@ public class OrderServiceImpl implements OrderService {
     @Override
     @Transactional
     public PaymentOrder createOrder(CreateOrderRequest request) {
-        // Idempotency check: if the same key was used before, return the existing order
-        String idempotencyKey = request.getIdempotencyKey();
-        boolean hasKey = idempotencyKey != null && !idempotencyKey.isEmpty();
+        String rawIdempotencyKey = request.getIdempotencyKey();
+        boolean hasKey = rawIdempotencyKey != null && !rawIdempotencyKey.isEmpty();
+
+        // R2（2026-11-24）：幂等键按商户命名空间隔离。此前直接用 raw key，
+        // 商户 A 使用过的 key 会让商户 B 命中 A 的订单（跨商户信息泄露）。
+        String merchantId = request.getMerchantId();
+        String idempotencyKey = hasKey ? merchantId + ":" + rawIdempotencyKey : null;
 
         // P1（2026-09-17 修复）：原实现为 get → 创建 → put 的 check-then-act，
         // 并发下两个相同 idempotencyKey 的请求会同时读到 null 并各自建单，
@@ -95,27 +100,40 @@ public class OrderServiceImpl implements OrderService {
             // 快路径：已有完成映射
             PaymentOrder done = loadOrderByIdempotencyValue(idempotencyStore.get(idempotencyKey));
             if (done != null) {
+                requireOwnership(done, merchantId);
                 log.info("Idempotent hit: key={}, orderId={}", idempotencyKey, done.getId());
                 return done;
+            }
+            // 向后兼容：R2 之前写入的映射是裸 key。命中且归属当前商户时回填命名空间映射，
+            // 避免升级后同一商户的重试被当成新请求而重复建单；归属不匹配则忽略旧映射
+            // （跨商户同 key 正是命名空间要消除的碰撞）。
+            PaymentOrder legacy = loadOrderByIdempotencyValue(
+                    idempotencyStore.get(rawIdempotencyKey));
+            if (legacy != null && isOwnedBy(legacy, merchantId)) {
+                idempotencyStore.put(idempotencyKey, String.valueOf(legacy.getId()));
+                log.info("Idempotent hit (legacy key migrated): key={}, orderId={}",
+                        idempotencyKey, legacy.getId());
+                return legacy;
             }
             // 原子占位：只有胜者获得创建权
             if (!idempotencyStore.putIfAbsent(idempotencyKey, IN_FLIGHT)) {
                 // 竞争失败。对手可能刚完成（读到真实 id），也可能仍在创建中。
                 PaymentOrder other = loadOrderByIdempotencyValue(idempotencyStore.get(idempotencyKey));
                 if (other != null) {
+                    requireOwnership(other, merchantId);
                     log.info("Idempotent hit after race: key={}, orderId={}", idempotencyKey, other.getId());
                     return other;
                 }
                 // 仍在创建中：拒绝并让调用方重试，绝不放行第二次创建
                 throw new IllegalStateException(
-                        "Duplicate order request in flight for idempotencyKey=" + idempotencyKey);
+                        "Duplicate order request in flight for idempotencyKey=" + rawIdempotencyKey);
             }
         }
 
         try {
             PaymentOrder order = new PaymentOrder();
             order.setOrderNo(generateOrderNo());
-            order.setMerchantId(Long.parseLong(request.getMerchantId()));
+            order.setMerchantId(Long.parseLong(merchantId));
             // P4-T6 多租户改造：从 TenantContext 填充 tenantId 实现数据隔离
             order.setTenantId(org.nexus.gateway.tenant.TenantContext.getCurrentTenantId());
             order.setAmount(request.getAmount());
@@ -143,7 +161,7 @@ public class OrderServiceImpl implements OrderService {
                 paymentMetrics.orderCreated();
             }
             // Store idempotency mapping
-            if (idempotencyKey != null && !idempotencyKey.isEmpty()) {
+            if (hasKey) {
                 idempotencyStore.put(idempotencyKey, String.valueOf(saved.getId()));
             }
 
@@ -157,6 +175,22 @@ public class OrderServiceImpl implements OrderService {
             }
             throw e;
         }
+    }
+
+    /**
+     * R2：幂等命中订单必须属于当前调用商户；否则抛 {@link MerchantOwnershipException}
+     * （映射 403），不得把订单内容返回给其他商户。
+     */
+    private void requireOwnership(PaymentOrder order, String merchantId) {
+        if (!isOwnedBy(order, merchantId)) {
+            throw new MerchantOwnershipException(
+                    "Access denied: idempotency key belongs to a different merchant");
+        }
+    }
+
+    private boolean isOwnedBy(PaymentOrder order, String merchantId) {
+        return order.getMerchantId() != null
+                && String.valueOf(order.getMerchantId()).equals(merchantId);
     }
 
     @Override

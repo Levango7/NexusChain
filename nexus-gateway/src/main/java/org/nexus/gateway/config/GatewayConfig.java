@@ -38,6 +38,14 @@ public class GatewayConfig {
         /** Dev-only: skip real chain confirmation when node is unreachable. */
         private boolean skipConfirmation = false;
 
+        /**
+         * 显式 sandbox 模拟开关（默认 false）。
+         *
+         * <p>仅 dev/sandbox profile 可置 true。生产不得靠“platformPubkey 为空”
+         * 隐式进入模拟成功；缺配置时必须失败而不是伪造 SIMULATED 交易。</p>
+         */
+        private boolean sandboxEnabled = false;
+
         public String getRpcUrl() { return rpcUrl; }
         public void setRpcUrl(String rpcUrl) { this.rpcUrl = rpcUrl; }
         public int getChainId() { return chainId; }
@@ -46,6 +54,8 @@ public class GatewayConfig {
         public void setConfirmations(int confirmations) { this.confirmations = confirmations; }
         public boolean isSkipConfirmation() { return skipConfirmation; }
         public void setSkipConfirmation(boolean skipConfirmation) { this.skipConfirmation = skipConfirmation; }
+        public boolean isSandboxEnabled() { return sandboxEnabled; }
+        public void setSandboxEnabled(boolean sandboxEnabled) { this.sandboxEnabled = sandboxEnabled; }
     }
 
     /**

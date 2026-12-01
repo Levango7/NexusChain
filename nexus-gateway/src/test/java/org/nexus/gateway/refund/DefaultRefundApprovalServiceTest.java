@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.nexus.gateway.dto.SelfApprovalForbiddenException;
 import org.nexus.gateway.model.PaymentOrder;
 import org.nexus.gateway.repository.PaymentOrderRepository;
 import org.nexus.settlement.execution.OnChainExecutionChannel;
@@ -166,6 +167,20 @@ class DefaultRefundApprovalServiceTest {
     }
 
     @Test
+    void approveRefund_selfApprovalThrows() {
+        RefundRequest pending = newPendingRequest(); // merchantId = 100
+        when(refundRequestRepository.findById(10L)).thenReturn(Optional.of(pending));
+
+        SelfApprovalForbiddenException ex = assertThrows(SelfApprovalForbiddenException.class,
+                () -> service.approveRefund(10L, "100"));
+
+        assertTrue(ex.getMessage().contains("self-approval forbidden"));
+        // 被拒的审批不得改动单据状态
+        assertEquals(RefundRequest.RefundStatus.PENDING, pending.getStatus());
+        verify(refundRequestRepository, never()).save(any());
+    }
+
+    @Test
     void rejectRefund_pendingBecomesRejected() {
         RefundRequest pending = newPendingRequest();
         when(refundRequestRepository.findById(10L)).thenReturn(Optional.of(pending));
@@ -266,11 +281,11 @@ class DefaultRefundApprovalServiceTest {
                 });
         when(paymentOrderRepository.findById(1L)).thenReturn(Optional.of(paidOrder));
         when(executionChannel.execute(any(TransactionRequest.class)))
-                .thenReturn(TransactionResult.failure("broadcast rejected", false));
+                .thenReturn(TransactionResult.failure("broadcast rejected", false, true));
 
         RefundRequest result = service.executeRefund(10L);
 
-        // 链上退款执行失败（确定未出款）：请求置 FAILED 且不产生交易哈希
+        // 链上退款执行失败（通道明确声明确定未出款）：请求置 FAILED 且不产生交易哈希
         assertEquals(RefundRequest.RefundStatus.FAILED, result.getStatus());
         assertNull(result.getChainTxHash());
         assertNotNull(result.getRejectionReason());
@@ -325,6 +340,25 @@ class DefaultRefundApprovalServiceTest {
         verify(refundRequestRepository, never()).markFailed(any(), any(), any());
         verify(refundRequestRepository, never()).markExecuted(any(), any(), any());
         // 订单不得迁移到 REFUNDED（结果未知）
+        assertEquals(PaymentOrder.OrderStatus.PAID, paidOrder.getStatus());
+    }
+
+    @Test
+    void executeRefund_unconfirmedFailureDoesNotMarkFailed() {
+        // 通道返回 FAILED 但没有声明 confirmedNotExecuted：资金可能已出，
+        // 必须保持 EXECUTING 交人工核对，绝不能落终态 FAILED 诱导重退。
+        RefundRequest approved = newPendingRequest();
+        approved.setStatus(RefundRequest.RefundStatus.APPROVED);
+        when(refundRequestRepository.claimForExecution(eq(10L), any())).thenReturn(1);
+        when(refundRequestRepository.findById(10L)).thenReturn(Optional.of(approved));
+        when(paymentOrderRepository.findById(1L)).thenReturn(Optional.of(paidOrder));
+        when(executionChannel.execute(any(TransactionRequest.class)))
+                .thenReturn(TransactionResult.failure("sign timed out", false, false));
+
+        assertThrows(RefundSubmitOutcomeUnknownException.class, () -> service.executeRefund(10L));
+
+        verify(refundRequestRepository, never()).markFailed(any(), any(), any());
+        verify(refundRequestRepository, never()).markExecuted(any(), any(), any());
         assertEquals(PaymentOrder.OrderStatus.PAID, paidOrder.getStatus());
     }
 

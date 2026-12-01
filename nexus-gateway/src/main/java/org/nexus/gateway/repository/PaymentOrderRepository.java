@@ -33,6 +33,20 @@ public interface PaymentOrderRepository extends JpaRepository<PaymentOrder, Long
      */
     Optional<PaymentOrder> findByChainTxHash(String chainTxHash);
 
+    /** 按状态查询订单（链上对账取本地 PAID 订单全集）。 */
+    List<PaymentOrder> findByStatus(PaymentOrder.OrderStatus status);
+
+    /**
+     * 按状态与创建时间下界查询（R19 对账扫描窗口）。
+     *
+     * <p>对账只关心窗口内创建的订单，避免随历史数据增长演变为全表扫描。</p>
+     *
+     * @param status 订单状态
+     * @param after  创建时间下界（不含）
+     * @return 匹配的订单列表
+     */
+    List<PaymentOrder> findByStatusAndCreatedAtAfter(PaymentOrder.OrderStatus status, LocalDateTime after);
+
     List<PaymentOrder> findByMerchantIdAndStatus(Long merchantId, PaymentOrder.OrderStatus status);
 
     List<PaymentOrder> findByMerchantId(Long merchantId);

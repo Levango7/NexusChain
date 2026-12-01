@@ -52,6 +52,10 @@ class WebConfigApiKeyExclusionTest {
                 "ApiKeyInterceptor 仍覆盖 /api/v1/**");
         assertTrue(List.of(mapped.getExcludePathPatterns()).contains(APPROVAL_DECISION),
                 "审批决策路径必须排除，否则运维无商户 API Key 会被 401");
+        assertTrue(List.of(mapped.getExcludePathPatterns()).contains("/api/v1/execution/**"),
+                "服务间执行入口必须走 JWT ROLE_SERVICE，不能被商户 API Key 放行");
+        assertTrue(List.of(mapped.getExcludePathPatterns()).contains("/api/v1/webhook-admin/**"),
+                "Webhook 运维面必须走 JWT ROLE_ADMIN，不能把跨租户投递记录暴露给商户");
     }
 
     @Test

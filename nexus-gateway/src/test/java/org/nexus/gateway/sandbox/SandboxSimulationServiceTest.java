@@ -7,6 +7,7 @@ import org.nexus.gateway.MerchantService;
 import org.nexus.gateway.model.Merchant;
 import org.nexus.gateway.model.PaymentOrder;
 import org.nexus.gateway.repository.PaymentOrderRepository;
+import org.nexus.gateway.security.MerchantOwnershipException;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -323,6 +324,7 @@ class SandboxSimulationServiceTest {
         PaymentOrder order = new PaymentOrder();
         order.setId(10L);
         order.setOrderNo("SIM-200-xxx");
+        order.setMerchantId(MERCHANT_ID);
         order.setStatus(PaymentOrder.OrderStatus.PENDING);
 
         when(paymentOrderRepository.findByOrderNo("SIM-200-xxx"))
@@ -330,7 +332,8 @@ class SandboxSimulationServiceTest {
         when(paymentOrderRepository.save(any(PaymentOrder.class)))
                 .thenAnswer(inv -> inv.getArgument(0));
 
-        PaymentOrder result = sandboxSimulationService.simulateWebhookDelivery("SIM-200-xxx", "PAYMENT_SUCCESS");
+        PaymentOrder result = sandboxSimulationService.simulateWebhookDelivery(
+                "SIM-200-xxx", "PAYMENT_SUCCESS", MERCHANT_ID);
 
         assertNotNull(result);
         assertEquals(PaymentOrder.OrderStatus.PAID, result.getStatus());
@@ -344,6 +347,7 @@ class SandboxSimulationServiceTest {
         PaymentOrder order = new PaymentOrder();
         order.setId(11L);
         order.setOrderNo("SIM-201-yyy");
+        order.setMerchantId(MERCHANT_ID);
         order.setStatus(PaymentOrder.OrderStatus.PAID);
         order.setPaidAt(LocalDateTime.now());
 
@@ -352,7 +356,8 @@ class SandboxSimulationServiceTest {
         when(paymentOrderRepository.save(any(PaymentOrder.class)))
                 .thenAnswer(inv -> inv.getArgument(0));
 
-        PaymentOrder result = sandboxSimulationService.simulateWebhookDelivery("SIM-201-yyy", "REFUND_COMPLETED");
+        PaymentOrder result = sandboxSimulationService.simulateWebhookDelivery(
+                "SIM-201-yyy", "REFUND_COMPLETED", MERCHANT_ID);
 
         assertNotNull(result);
         assertEquals(PaymentOrder.OrderStatus.REFUNDED, result.getStatus());
@@ -375,7 +380,51 @@ class SandboxSimulationServiceTest {
                 .thenReturn(Optional.empty());
 
         assertThrows(IllegalArgumentException.class,
-                () -> sandboxSimulationService.simulateWebhookDelivery("NONEXISTENT", "PAYMENT_SUCCESS"));
+                () -> sandboxSimulationService.simulateWebhookDelivery(
+                        "NONEXISTENT", "PAYMENT_SUCCESS", MERCHANT_ID));
+    }
+
+    @Test
+    @DisplayName("simulateWebhookDelivery - 非本人订单抛 MerchantOwnershipException 且不改动订单")
+    void simulateWebhookDelivery_foreignOrder_throwsOwnershipExceptionWithoutMutation() {
+        Long otherMerchantId = 999L;
+        PaymentOrder order = new PaymentOrder();
+        order.setId(13L);
+        order.setOrderNo("SIM-203-foreign");
+        order.setMerchantId(otherMerchantId);
+        order.setStatus(PaymentOrder.OrderStatus.PENDING);
+
+        when(paymentOrderRepository.findByOrderNo("SIM-203-foreign"))
+                .thenReturn(Optional.of(order));
+
+        assertThrows(MerchantOwnershipException.class,
+                () -> sandboxSimulationService.simulateWebhookDelivery(
+                        "SIM-203-foreign", "PAYMENT_SUCCESS", MERCHANT_ID));
+
+        assertEquals(PaymentOrder.OrderStatus.PENDING, order.getStatus());
+        assertNull(order.getPaidAt());
+        verify(paymentOrderRepository, never()).save(any(PaymentOrder.class));
+    }
+
+    @Test
+    @DisplayName("simulateWebhookDelivery - callerMerchantId 为 null（管理员）跳过归属校验")
+    void simulateWebhookDelivery_nullCaller_skipsOwnershipCheck() {
+        PaymentOrder order = new PaymentOrder();
+        order.setId(14L);
+        order.setOrderNo("SIM-204-admin");
+        order.setMerchantId(999L);
+        order.setStatus(PaymentOrder.OrderStatus.PENDING);
+
+        when(paymentOrderRepository.findByOrderNo("SIM-204-admin"))
+                .thenReturn(Optional.of(order));
+        when(paymentOrderRepository.save(any(PaymentOrder.class)))
+                .thenAnswer(inv -> inv.getArgument(0));
+
+        PaymentOrder result = sandboxSimulationService.simulateWebhookDelivery(
+                "SIM-204-admin", "PAYMENT_FAILURE", null);
+
+        assertEquals(PaymentOrder.OrderStatus.FAILED, result.getStatus());
+        verify(paymentOrderRepository).save(order);
     }
 
     @Test
@@ -384,6 +433,7 @@ class SandboxSimulationServiceTest {
         PaymentOrder order = new PaymentOrder();
         order.setId(12L);
         order.setOrderNo("SIM-202-zzz");
+        order.setMerchantId(MERCHANT_ID);
         order.setStatus(PaymentOrder.OrderStatus.PENDING);
 
         when(paymentOrderRepository.findByOrderNo("SIM-202-zzz"))
@@ -391,7 +441,8 @@ class SandboxSimulationServiceTest {
         when(paymentOrderRepository.save(any(PaymentOrder.class)))
                 .thenAnswer(inv -> inv.getArgument(0));
 
-        PaymentOrder result = sandboxSimulationService.simulateWebhookDelivery("SIM-202-zzz", "PAYMENT_FAILURE");
+        PaymentOrder result = sandboxSimulationService.simulateWebhookDelivery(
+                "SIM-202-zzz", "PAYMENT_FAILURE", MERCHANT_ID);
 
         assertNotNull(result);
         assertEquals(PaymentOrder.OrderStatus.FAILED, result.getStatus());

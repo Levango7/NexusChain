@@ -20,9 +20,13 @@ import java.util.Optional;
  * <p>仅对启用多租户（{@code nexus.tenant.enabled=true}）的路径生效。租户管理 API
  * （/api/v2/tenants/**）本身不经过此拦截器（由 admin 鉴权层保护，避免鸡生蛋问题）。</p>
  *
+ * <p>缺失 API Key 的行为由严格模式开关（{@code nexus.tenant.require-api-key}）决定：
+ * 开启时 fail-closed（直接拒绝），关闭时保持向后兼容放行。该开关与
+ * {@code nexus.tenant.enabled} 独立。</p>
+ *
  * <p>鉴权失败响应：</p>
  * <ul>
- *   <li>缺失 API Key → 401 + 40100</li>
+ *   <li>严格模式下缺失 API Key → 401 + 40102</li>
  *   <li>无效 API Key → 401 + 40101</li>
  *   <li>租户非 ACTIVE 状态 → 403 + 40302</li>
  * </ul>
@@ -46,11 +50,16 @@ public class TenantApiKeyInterceptor implements HandlerInterceptor {
     /** 多租户功能开关（{@code nexus.tenant.enabled}）。关闭时拦截器直接放行。 */
     private final boolean tenantEnabled;
 
+    /** 严格模式开关（{@code nexus.tenant.require-api-key}）。开启时缺失 API Key 即拒绝。 */
+    private final boolean requireTenantApiKey;
+
     @Autowired
     public TenantApiKeyInterceptor(TenantService tenantService,
-                                    @Value("${nexus.tenant.enabled:true}") boolean tenantEnabled) {
+                                    @Value("${nexus.tenant.enabled:true}") boolean tenantEnabled,
+                                    @Value("${nexus.tenant.require-api-key:false}") boolean requireTenantApiKey) {
         this.tenantService = tenantService;
         this.tenantEnabled = tenantEnabled;
+        this.requireTenantApiKey = requireTenantApiKey;
     }
 
     @Override
@@ -60,10 +69,13 @@ public class TenantApiKeyInterceptor implements HandlerInterceptor {
             return true;
         }
         String apiKey = request.getHeader(TENANT_API_KEY_HEADER);
-        // 向后兼容模式：未携带 X-Tenant-Api-Key 头时放行（允许渐进式迁移到多租户）。
-        // 仅当请求显式携带 X-Tenant-Api-Key 时才验证并填充 TenantContext。
-        // 生产环境严格模式可通过要求所有请求携带该头实现（在 nginx/网关层强制）。
         if (apiKey == null || apiKey.isEmpty()) {
+            // 严格模式（生产 profile 默认开启）：fail-closed，缺头即拒绝。
+            // 兼容模式（默认）：放行以支持渐进式迁移到多租户，
+            // 仅当请求显式携带 X-Tenant-Api-Key 时才验证并填充 TenantContext。
+            if (requireTenantApiKey) {
+                return reject(response, 401, 40102, "Tenant API key required");
+            }
             return true;
         }
         Optional<Tenant> opt = tenantService.validateApiKey(apiKey);

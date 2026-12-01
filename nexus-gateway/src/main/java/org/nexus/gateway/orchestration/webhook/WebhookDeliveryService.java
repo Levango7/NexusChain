@@ -155,9 +155,160 @@ public class WebhookDeliveryService {
      */
     public WebhookDeliveryRecord deliver(String paymentId, Long merchantId, String notifyUrl,
                                          Map<String, Object> payload, String statusEvent) {
+        EnqueuePlan plan = planEnqueue(paymentId, merchantId, notifyUrl, payload, statusEvent);
+        if (plan.record() == null || !plan.created()) {
+            return plan.record();
+        }
+        return executeWithRetry(plan.record(), payload);
+    }
+
+    /**
+     * 入队 Webhook 通知（R11）：只落一条 {@code PENDING} 记录并立即返回，不做 HTTP 投递。
+     *
+     * <p>实际投递由 {@link WebhookDispatchScheduler} 在 ShedLock 保护下按
+     * {@code next_attempt_at} 推进，调用方（订单/退款事件线程）不再承担 HTTP 与退避等待。</p>
+     *
+     * <p>校验顺序与 {@link #deliver} 完全一致：notifyUrl 空 → 返回 null；
+     * SSRF 校验失败 → 抛 {@link IllegalArgumentException}；finality 抑制 → null；
+     * 去重命中 → 返回既有记录。</p>
+     *
+     * @return 落库后的 {@code PENDING} 记录（或既有记录 / null，见上）
+     */
+    public WebhookDeliveryRecord enqueue(String paymentId, Long merchantId, String notifyUrl,
+                                         Map<String, Object> payload, String statusEvent) {
+        return planEnqueue(paymentId, merchantId, notifyUrl, payload, statusEvent).record();
+    }
+
+    /**
+     * 单次投递尝试（R11，供独立调度器调用）。
+     *
+     * <p>只做一次 HTTP POST，不做退避等待：
+     * <ul>
+     *   <li>2xx → {@code DELIVERED}（清空 {@code nextAttemptAt}，计一次成功指标），返回 {@code true}</li>
+     *   <li>失败 → {@code attemptCount + 1}、{@code lastError} 截断 1024；
+     *       若 {@link WebhookRetryService#shouldRetry(int)} 仍为真，置 {@code RETRYING} 并
+     *       按 {@link WebhookRetryService#computeDelayMs(int)} 排下次尝试时间；
+     *       否则置 {@code DEAD_LETTER} + 投死信队列 + 计一次失败指标</li>
+     * </ul>
+     *
+     * @return {@code true} 仅当本次 HTTP 成功并置 {@code DELIVERED}
+     */
+    public boolean attemptOnce(WebhookDeliveryRecord record) {
+        if (record == null) {
+            throw new IllegalArgumentException("record must not be null");
+        }
+
+        Map<String, Object> payload;
+        try {
+            payload = deserializePayload(record.getPayload());
+        } catch (RuntimeException e) {
+            // 毒消息：payload 永远无法解析。若继续留在 PENDING/RETRYING，调度器会
+            // 每 5 秒重捞同一条并反复抛异常。直接进死信并停止调度，保留原因供人工处理。
+            poisonToDeadLetter(record, e);
+            return false;
+        }
+        if (payload == null) {
+            poisonToDeadLetter(record, new IllegalArgumentException("payload JSON is null"));
+            return false;
+        }
+        record.setLastAttemptAt(Instant.now());
+
+        String lastError;
+        try {
+            HttpHeaders headers = buildHeaders(record, payload);
+            HttpEntity<Map<String, Object>> entity = new HttpEntity<>(payload, headers);
+            ResponseEntity<String> resp = restTemplate.exchange(
+                    record.getNotifyUrl(), HttpMethod.POST, entity, String.class);
+
+            if (resp.getStatusCode().is2xxSuccessful()) {
+                record.setStatus(WebhookDeliveryStatus.DELIVERED);
+                record.setDeliveredAt(Instant.now());
+                record.setLastError(null);
+                record.setNextAttemptAt(null);
+                repository.save(record);
+                if (paymentMetrics != null) {
+                    paymentMetrics.webhookDelivered();
+                }
+                log.info("Webhook delivered: deliveryId={}, paymentId={}, attempt={}",
+                        record.getDeliveryId(), record.getPaymentId(), record.getAttemptCount() + 1);
+                return true;
+            }
+            lastError = "HTTP " + resp.getStatusCode().value();
+            log.warn("Webhook non-2xx: deliveryId={}, status={}, attempt={}",
+                    record.getDeliveryId(), resp.getStatusCode(), record.getAttemptCount() + 1);
+        } catch (RuntimeException e) {
+            lastError = e.getMessage();
+            log.warn("Webhook attempt {} failed: deliveryId={}, error={}",
+                    record.getAttemptCount() + 1, record.getDeliveryId(), e.getMessage());
+        }
+
+        record.setAttemptCount(record.getAttemptCount() + 1);
+        record.setLastError(truncate(lastError, 1024));
+
+        if (!retryService.shouldRetry(record.getAttemptCount())) {
+            record.setStatus(WebhookDeliveryStatus.DEAD_LETTER);
+            record.setDeadLetteredAt(Instant.now());
+            record.setNextAttemptAt(null);
+            repository.save(record);
+
+            // 指标语义与同步路径一致：只有「重试耗尽进死信」才计失败。
+            if (paymentMetrics != null) {
+                paymentMetrics.webhookFailed();
+            }
+            try {
+                deadLetterSender.sendToDeadLetter(DeadLetterMessage.fromRecord(record, lastError));
+            } catch (RuntimeException e) {
+                log.error("Failed to send to DLQ: deliveryId={}, error={}",
+                        record.getDeliveryId(), e.getMessage(), e);
+            }
+            log.error("Webhook dead-lettered: deliveryId={}, paymentId={}, attempts={}",
+                    record.getDeliveryId(), record.getPaymentId(), record.getAttemptCount());
+            return false;
+        }
+
+        record.setStatus(WebhookDeliveryStatus.RETRYING);
+        record.setNextAttemptAt(Instant.now().plusMillis(retryService.computeDelayMs(record.getAttemptCount())));
+        repository.save(record);
+        log.warn("Webhook attempt failed, retry scheduled: deliveryId={}, attempt={}, nextAttemptAt={}",
+                record.getDeliveryId(), record.getAttemptCount(), record.getNextAttemptAt());
+        return false;
+    }
+
+    /**
+     * 不可解析 payload 的毒消息：一次性推进到 DEAD_LETTER 并尽力投递死信队列。
+     */
+    private void poisonToDeadLetter(WebhookDeliveryRecord record, RuntimeException cause) {
+        String error = "payload 无法解析: " + truncate(cause.getMessage(), 900);
+        record.setAttemptCount(record.getAttemptCount() + 1);
+        record.setLastError(truncate(error, 1024));
+        record.setStatus(WebhookDeliveryStatus.DEAD_LETTER);
+        record.setDeadLetteredAt(Instant.now());
+        record.setNextAttemptAt(null);
+        repository.save(record);
+        if (paymentMetrics != null) {
+            paymentMetrics.webhookFailed();
+        }
+        try {
+            deadLetterSender.sendToDeadLetter(DeadLetterMessage.fromRecord(record, error));
+        } catch (RuntimeException e) {
+            log.error("Failed to send poison webhook to DLQ: deliveryId={}, error={}",
+                    record.getDeliveryId(), e.getMessage(), e);
+        }
+        log.error("Webhook payload unparseable, dead-lettered: deliveryId={}, paymentId={}",
+                record.getDeliveryId(), record.getPaymentId());
+    }
+
+    /**
+     * {@link #deliver} 与 {@link #enqueue} 共享的入队准备逻辑。
+     *
+     * @return {@code record} 为 null 表示跳过；{@code created=false} 表示命中去重/幂等，
+     *         返回的是既有记录（同步路径不应再次投递）
+     */
+    private EnqueuePlan planEnqueue(String paymentId, Long merchantId, String notifyUrl,
+                                    Map<String, Object> payload, String statusEvent) {
         if (notifyUrl == null || notifyUrl.isBlank()) {
             log.debug("Webhook skipped: no notifyUrl, paymentId={}", paymentId);
-            return null;
+            return new EnqueuePlan(null, false);
         }
 
         // SSRF 防护：投递前校验回调 URL（非法/内网地址抛异常 → 事务回滚，不落投递记录）
@@ -168,27 +319,21 @@ public class WebhookDeliveryService {
         if (finalityStatusStr != null && shouldSuppressByFinality(finalityStatusStr)) {
             log.info("Webhook suppressed: finalityStatus={} below threshold={} for paymentId={}",
                     finalityStatusStr, finalityThreshold, paymentId);
-            return null;
+            return new EnqueuePlan(null, false);
         }
 
-        // 去重：同一支付 + 同一状态事件只投递一次
-        WebhookDeliveryRecord existing = repository
-                .findByPaymentIdAndStatus(paymentId, statusEvent).orElse(null);
-        if (existing != null) {
-            log.debug("Webhook dedup: already delivered paymentId={} status={}", paymentId, statusEvent);
-            return existing;
-        }
-
-        // Wave 8-A5 幂等校验：基于 deliveryId + eventId 去重
-        // eventId 即 payload 中的 "event" 字段值（如 "payment.succeeded"）
+        // 去重：同一支付 + 同一事件只保留一条有效投递。
+        // eventId 优先取 payload 的 "event" 字段（如 "payment.succeeded"），否则用调用方传入的
+        // statusEvent（如 "PAYMENT_CONFIRMED"）。查询命中 event_type 列，不再误查 status 列。
         String eventId = payload.get("event") != null ? String.valueOf(payload.get("event")) : statusEvent;
-        if (isAlreadyDelivered(paymentId, eventId)) {
-            log.info("Webhook idempotent skip: paymentId={}, eventId={} already delivered successfully",
-                    paymentId, eventId);
-            return null;
+        WebhookDeliveryRecord existing = repository
+                .findFirstByPaymentIdAndEventTypeOrderByCreatedAtDesc(paymentId, eventId).orElse(null);
+        if (existing != null && existing.getStatus() != WebhookDeliveryStatus.DEAD_LETTER) {
+            log.debug("Webhook dedup: existing delivery paymentId={} event={} status={}",
+                    paymentId, eventId, existing.getStatus());
+            return new EnqueuePlan(existing, false);
         }
 
-        // 创建投递记录
         String deliveryId = UUID.randomUUID().toString().replace("-", "");
         String payloadJson = serializePayload(payload);
         String signature = signatureService.sign(payload, signingSecret);
@@ -196,16 +341,20 @@ public class WebhookDeliveryService {
         WebhookDeliveryRecord record = new WebhookDeliveryRecord();
         record.setDeliveryId(deliveryId);
         record.setPaymentId(paymentId);
+        record.setEventType(eventId);
         record.setMerchantId(merchantId);
         record.setNotifyUrl(notifyUrl);
         record.setPayload(payloadJson);
         record.setSignature(signature);
         record.setStatus(WebhookDeliveryStatus.PENDING);
         record.setAttemptCount(0);
+        record.setNextAttemptAt(Instant.now());
         record = repository.save(record);
+        return new EnqueuePlan(record, true);
+    }
 
-        // 执行投递（含重试）
-        return executeWithRetry(record, payload);
+    /** 入队准备结果：{@code record == null} 表示跳过，{@code created=false} 表示命中去重/幂等。 */
+    private record EnqueuePlan(WebhookDeliveryRecord record, boolean created) {
     }
 
     /**
@@ -241,14 +390,23 @@ public class WebhookDeliveryService {
             record.setSignature(message.getSignature());
             record.setStatus(WebhookDeliveryStatus.PENDING);
             record.setAttemptCount(0);
+            record.setNextAttemptAt(Instant.now());
             record = repository.save(record);
         } else {
             record.setStatus(WebhookDeliveryStatus.RETRYING);
             record.setDeadLetteredAt(null);
+            record.setNextAttemptAt(Instant.now());
             record = repository.save(record);
         }
 
         Map<String, Object> payload = deserializePayload(record.getPayload());
+        if (record.getEventType() == null || record.getEventType().isBlank()) {
+            Object event = payload.get("event");
+            if (event != null) {
+                record.setEventType(String.valueOf(event));
+                record = repository.save(record);
+            }
+        }
         return executeWithRetry(record, payload);
     }
 
@@ -298,6 +456,7 @@ public class WebhookDeliveryService {
                     record.setStatus(WebhookDeliveryStatus.DELIVERED);
                     record.setDeliveredAt(Instant.now());
                     record.setLastError(null);
+                    record.setNextAttemptAt(null);
                     record = repository.save(record);
                     // 业务指标：按「投递记录」计数，不按「支付」计数——
                     // 同一笔支付的多次重投（replay）各自成功会各计一次，这是有意的：
@@ -323,6 +482,16 @@ public class WebhookDeliveryService {
                 record.setStatus(WebhookDeliveryStatus.RETRYING);
             }
             record.setLastError(lastError);
+            // 同步路径若在退避等待中崩溃，调度器仍须能按 next_attempt_at 接管；
+            // 只把状态置 RETRYING 而不写时间会让记录永远不再被捞取。
+            // 只有还会重试时才计算退避：WebhookRetryService.computeDelayMs(maxRetries)
+            // 会抛 IllegalArgumentException，导致最后一次失败进不了 DEAD_LETTER。
+            if (attempt < maxRetries) {
+                record.setNextAttemptAt(Instant.now().plusMillis(
+                        retryService.computeDelayMs(attempt)));
+            } else {
+                record.setNextAttemptAt(null);
+            }
             record = repository.save(record);
 
             // 是否继续重试
@@ -338,6 +507,7 @@ public class WebhookDeliveryService {
         record.setStatus(WebhookDeliveryStatus.DEAD_LETTER);
         record.setDeadLetteredAt(Instant.now());
         record.setLastError(lastError);
+        record.setNextAttemptAt(null);
         record = repository.save(record);
 
         // 业务指标：只有「重试耗尽进死信」才计失败——中间某次尝试失败不计，
@@ -369,9 +539,14 @@ public class WebhookDeliveryService {
     private HttpHeaders buildHeaders(WebhookDeliveryRecord record, Map<String, Object> payload) {
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
-        // payload 中 event 字段已包含完整事件名（如 "payment.succeeded"）
-        Object event = payload.get("event");
-        headers.set("X-NexusChain-Event", event != null ? String.valueOf(event) : "unknown");
+        // 事件名以落库的 event_type 为准（PaymentEventListener 的 payload 只有 eventType，
+// 没有 event 字段；旧实现导致该头恒为 "unknown"）。历史行可回退 payload.event。
+        String event = record.getEventType();
+        if (event == null || event.isBlank()) {
+            Object payloadEvent = payload.get("event");
+            event = payloadEvent != null ? String.valueOf(payloadEvent) : "unknown";
+        }
+        headers.set("X-NexusChain-Event", event);
         headers.set("X-NexusChain-Payment-Id", record.getPaymentId());
         // v2：时间戳先入头，再参与签名（保证接收方按头验证字节级一致）
         String timestamp = Instant.now().toString();
@@ -433,10 +608,9 @@ public class WebhookDeliveryService {
      * @return {@code true} 若已成功投递过（应跳过）；{@code false} 若未投递过（可投递）
      */
     public boolean isAlreadyDelivered(String paymentId, String eventId) {
-        // 查找该 paymentId + eventId 对应的 DELIVERED 记录
-        // eventId 在 payload JSON 中，通过 findByPaymentIdAndStatus 查询（status=event）
+        // 查找该 paymentId + eventId 的最新记录；仅当它已 DELIVERED 时才算已投递
         WebhookDeliveryRecord delivered = repository
-                .findByPaymentIdAndStatus(paymentId, eventId).orElse(null);
+                .findFirstByPaymentIdAndEventTypeOrderByCreatedAtDesc(paymentId, eventId).orElse(null);
         if (delivered != null && delivered.getStatus() == WebhookDeliveryStatus.DELIVERED) {
             log.debug("Idempotent check: paymentId={}, eventId={} already DELIVERED (deliveryId={})",
                     paymentId, eventId, delivered.getDeliveryId());

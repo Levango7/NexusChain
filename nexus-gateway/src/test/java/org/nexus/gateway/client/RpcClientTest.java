@@ -3,6 +3,7 @@ package org.nexus.gateway.client;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.nexus.gateway.config.GatewayConfig;
 import org.springframework.http.*;
 import org.springframework.util.LinkedMultiValueMap;
@@ -198,6 +199,55 @@ class RpcClientTest {
         assertFalse(client.broadcastTransaction("signed-hex"));
     }
 
+    // === 广播幂等键请求头（I-BROADCAST-HEADER@1）===
+
+    @Test
+    @DisplayName("ChainRpcClient.broadcastTransaction(tx, key): 合法键设置 X-Idempotency-Key")
+    void chainBroadcast_legalKeySetsHeader() {
+        ChainRpcClient client = new ChainRpcClient(cfg);
+        RestTemplate rt = mock(RestTemplate.class);
+        when(rt.postForEntity(anyString(), any(), eq(Map.class)))
+                .thenReturn(new ResponseEntity<>(Map.of("code", 2000), HttpStatus.OK));
+        setField(client, "restTemplate", rt);
+
+        assertTrue(client.broadcastTransaction("signed-hex", "pay:order-42_retry1"));
+
+        HttpHeaders headers = captureHeaders(rt);
+        assertEquals("pay:order-42_retry1", headers.getFirst("X-Idempotency-Key"));
+    }
+
+    @Test
+    @DisplayName("ChainRpcClient.broadcastTransaction: 缺省键与空白键均不设置头")
+    void chainBroadcast_absentKeyNoHeader() {
+        ChainRpcClient client = new ChainRpcClient(cfg);
+        RestTemplate rt = mock(RestTemplate.class);
+        when(rt.postForEntity(anyString(), any(), eq(Map.class)))
+                .thenReturn(new ResponseEntity<>(Map.of("code", 2000), HttpStatus.OK));
+        setField(client, "restTemplate", rt);
+
+        assertTrue(client.broadcastTransaction("signed-hex"));
+        assertNull(captureHeaders(rt).getFirst("X-Idempotency-Key"));
+
+        reset(rt);
+        when(rt.postForEntity(anyString(), any(), eq(Map.class)))
+                .thenReturn(new ResponseEntity<>(Map.of("code", 2000), HttpStatus.OK));
+        assertTrue(client.broadcastTransaction("signed-hex", "   "));
+        assertNull(captureHeaders(rt).getFirst("X-Idempotency-Key"));
+    }
+
+    @Test
+    @DisplayName("ChainRpcClient.broadcastTransaction(tx, key): 非法键被忽略且不设置头")
+    void chainBroadcast_invalidKeyIgnored() {
+        ChainRpcClient client = new ChainRpcClient(cfg);
+        RestTemplate rt = mock(RestTemplate.class);
+        when(rt.postForEntity(anyString(), any(), eq(Map.class)))
+                .thenReturn(new ResponseEntity<>(Map.of("code", 2000), HttpStatus.OK));
+        setField(client, "restTemplate", rt);
+
+        assertTrue(client.broadcastTransaction("signed-hex", "bad key!"));
+        assertNull(captureHeaders(rt).getFirst("X-Idempotency-Key"));
+    }
+
     // === ConsortiumRpcClient（与 ChainRpcClient 同构，重点验证 consortium 配置路由）===
 
     @Test
@@ -280,6 +330,60 @@ class RpcClientTest {
         setField(client, "restTemplate", rt);
 
         assertFalse(client.broadcastTransaction("signed-hex"));
+    }
+
+    @Test
+    @DisplayName("ConsortiumRpcClient.broadcastTransaction(tx, key): 合法键设置 X-Idempotency-Key")
+    void consortiumBroadcast_legalKeySetsHeader() {
+        ConsortiumRpcClient client = new ConsortiumRpcClient(cfg);
+        RestTemplate rt = mock(RestTemplate.class);
+        when(rt.postForEntity(anyString(), any(), eq(Map.class)))
+                .thenReturn(new ResponseEntity<>(Map.of("code", 2000), HttpStatus.OK));
+        setField(client, "restTemplate", rt);
+
+        assertTrue(client.broadcastTransaction("signed-hex", "pay:order-42_retry1"));
+
+        HttpHeaders headers = captureHeaders(rt);
+        assertEquals("pay:order-42_retry1", headers.getFirst("X-Idempotency-Key"));
+    }
+
+    @Test
+    @DisplayName("ConsortiumRpcClient.broadcastTransaction: 缺省键与空白键均不设置头")
+    void consortiumBroadcast_absentKeyNoHeader() {
+        ConsortiumRpcClient client = new ConsortiumRpcClient(cfg);
+        RestTemplate rt = mock(RestTemplate.class);
+        when(rt.postForEntity(anyString(), any(), eq(Map.class)))
+                .thenReturn(new ResponseEntity<>(Map.of("code", 2000), HttpStatus.OK));
+        setField(client, "restTemplate", rt);
+
+        assertTrue(client.broadcastTransaction("signed-hex"));
+        assertNull(captureHeaders(rt).getFirst("X-Idempotency-Key"));
+
+        reset(rt);
+        when(rt.postForEntity(anyString(), any(), eq(Map.class)))
+                .thenReturn(new ResponseEntity<>(Map.of("code", 2000), HttpStatus.OK));
+        assertTrue(client.broadcastTransaction("signed-hex", ""));
+        assertNull(captureHeaders(rt).getFirst("X-Idempotency-Key"));
+    }
+
+    @Test
+    @DisplayName("ConsortiumRpcClient.broadcastTransaction(tx, key): 非法键被忽略且不设置头")
+    void consortiumBroadcast_invalidKeyIgnored() {
+        ConsortiumRpcClient client = new ConsortiumRpcClient(cfg);
+        RestTemplate rt = mock(RestTemplate.class);
+        when(rt.postForEntity(anyString(), any(), eq(Map.class)))
+                .thenReturn(new ResponseEntity<>(Map.of("code", 2000), HttpStatus.OK));
+        setField(client, "restTemplate", rt);
+
+        assertTrue(client.broadcastTransaction("signed-hex", "-leading-dash"));
+        assertNull(captureHeaders(rt).getFirst("X-Idempotency-Key"));
+    }
+
+    @SuppressWarnings("rawtypes")
+    private static HttpHeaders captureHeaders(RestTemplate rt) {
+        ArgumentCaptor<HttpEntity> captor = ArgumentCaptor.forClass(HttpEntity.class);
+        verify(rt).postForEntity(anyString(), captor.capture(), eq(Map.class));
+        return captor.getValue().getHeaders();
     }
 
     private static void setField(Object target, String name, Object value) {

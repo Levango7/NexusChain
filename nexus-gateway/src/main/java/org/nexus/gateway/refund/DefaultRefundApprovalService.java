@@ -1,8 +1,10 @@
 package org.nexus.gateway.refund;
 
+import org.nexus.gateway.dto.SelfApprovalForbiddenException;
 import org.nexus.gateway.model.OrderStateMachine;
 import org.nexus.gateway.model.PaymentOrder;
 import org.nexus.gateway.repository.PaymentOrderRepository;
+import org.nexus.gateway.repository.RefundRepository;
 import org.nexus.settlement.execution.OnChainExecutionChannel;
 import org.nexus.settlement.execution.TransactionRequest;
 import org.nexus.settlement.execution.TransactionResult;
@@ -87,6 +89,14 @@ public class DefaultRefundApprovalService implements RefundApprovalService {
         this.auditLogService = auditLogService;
     }
 
+    /** 直通退款仓储：用于跨通道累计额度核对（可空，测试兼容）。 */
+    private RefundRepository refundRepository;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setRefundRepository(RefundRepository refundRepository) {
+        this.refundRepository = refundRepository;
+    }
+
     @Autowired
     public DefaultRefundApprovalService(RefundRequestRepository refundRequestRepository,
                                         PaymentOrderRepository paymentOrderRepository,
@@ -163,6 +173,13 @@ public class DefaultRefundApprovalService implements RefundApprovalService {
         if (request.getStatus() != RefundRequest.RefundStatus.PENDING) {
             throw new IllegalStateException("refund is not pending: status=" + request.getStatus());
         }
+        // 职责分离（R1）：退款发起商户不得审批自己的退款单。
+        if (String.valueOf(request.getMerchantId()).equals(approverId)) {
+            log.warn("Self-approval forbidden: refundId={}, approver={}", refundId, approverId);
+            throw new SelfApprovalForbiddenException(
+                    "self-approval forbidden: merchant " + approverId
+                            + " cannot approve its own refund " + refundId);
+        }
 
         request.setStatus(RefundRequest.RefundStatus.APPROVED);
         request.setApproverId(approverId);
@@ -216,6 +233,35 @@ public class DefaultRefundApprovalService implements RefundApprovalService {
         // 重试即可造成二次打款。
         RefundRequest claimed = transactionTemplate.execute(status -> {
             LocalDateTime now = LocalDateTime.now();
+            // 跨通道额度与订单状态复核：直通退款（Refund）与审批退款（RefundRequest）
+            // 是两张表，任一通道先出款后，另一通道若只看本表仍会再放一次款。
+            // 仅在直通仓储注入时执行（生产），避免测试/纯审批部署被额外依赖绑死。
+            if (refundRepository != null) {
+                RefundRequest current = refundRequestRepository.findById(refundId)
+                        .orElseThrow(() -> new IllegalStateException(
+                                "refund request disappeared before claim: " + refundId));
+                PaymentOrder order = paymentOrderRepository.findById(current.getOrderId())
+                        .orElseThrow(() -> new IllegalStateException(
+                                "order disappeared before refund execution: " + current.getOrderId()));
+                if (order.getStatus() != PaymentOrder.OrderStatus.PAID) {
+                    throw new IllegalStateException(
+                            "order is not PAID; refund already in progress/settled: orderId="
+                                    + order.getId() + ", status=" + order.getStatus());
+                }
+                BigDecimal approvalActive = java.util.Optional
+                        .ofNullable(refundRequestRepository.sumPendingRefundsByOrderId(current.getOrderId()))
+                        .orElse(BigDecimal.ZERO);
+                BigDecimal directActive = java.util.Optional.ofNullable(
+                                refundRepository.sumActiveRefundsByOrderId(current.getOrderId()))
+                        .orElse(BigDecimal.ZERO);
+                BigDecimal totalActive = approvalActive.add(directActive);
+                if (totalActive.compareTo(order.getAmount()) > 0) {
+                    throw new IllegalStateException(
+                            "cross-channel refund limit exceeded: approvalActive=" + approvalActive
+                                    + ", directActive=" + directActive
+                                    + ", orderAmount=" + order.getAmount());
+                }
+            }
             int claimedRows = refundRequestRepository.claimForExecution(refundId, now);
             if (claimedRows == 0) {
                 // 审批窗口结束后的重新认领：AWAITING_APPROVAL → EXECUTING。
@@ -251,7 +297,9 @@ public class DefaultRefundApprovalService implements RefundApprovalService {
                     + "for manual verification: refundId={}, {}", refundId, e.getMessage());
             throw e;
         } catch (RuntimeException e) {
-            // 出款确定未发生（参数校验失败 / 通道返回确定性失败结果）：独立事务落 FAILED
+            // 仅剩预检失败（平台地址/订单/收款地址缺失、通道未注入）：尚未进入签名，
+            // 出款确定未发生，可独立事务落 FAILED；通道调用异常已在 executeOnChain
+            // 内转成 RefundSubmitOutcomeUnknownException，不会走到这里。
             markFailedAndAudit(refundId, claimed, e);
             return refundRequestRepository.findById(refundId).orElse(claimed);
         }
@@ -419,7 +467,14 @@ public class DefaultRefundApprovalService implements RefundApprovalService {
                 "NEX",
                 "refund:" + request.getRefundNo(),
                 "refund:" + request.getId());
-        TransactionResult result = executionChannel.execute(txReq);
+        TransactionResult result;
+        try {
+            result = executionChannel.execute(txReq);
+        } catch (RuntimeException e) {
+            // 通道在签名/广播阶段抛异常：可能已出款，绝不能按“确定未动账”落 FAILED。
+            throw new RefundSubmitOutcomeUnknownException(
+                    "execution channel threw after submission: " + e.getMessage());
+        }
         if (result != null && result.getStatus() == TransactionResult.Status.AWAITING_APPROVAL) {
             // 2001：签名服务已受理并创建审批请求，未签名/未广播。必须交给"等待审批"
             // 状态机，不能走下面的失败分支（那是一笔会被永久丢掉的退款）。
@@ -441,9 +496,25 @@ public class DefaultRefundApprovalService implements RefundApprovalService {
             throw new RefundSubmitOutcomeUnknownException(
                     "refund broadcast but not yet confirmed: txHash=" + result.getTxHash());
         }
-        if (result == null || !result.isSuccess() || result.getTxHash() == null) {
-            String err = result != null ? result.getError() : "execution channel returned null";
-            throw new IllegalStateException("on-chain refund execution failed: " + err);
+        if (result == null) {
+            // 通道没有返回结果：无法证明未出款，保持 EXECUTING 交人工核对。
+            throw new RefundSubmitOutcomeUnknownException("execution channel returned null");
+        }
+        if (!result.isSuccess()) {
+            String err = result.getError() == null ? "unknown channel error" : result.getError();
+            if (result.getStatus() == TransactionResult.Status.FAILED
+                    && result.isConfirmedNotExecuted()) {
+                // 通道明确声明「确定未动账」：可安全落 FAILED。
+                throw new IllegalStateException("on-chain refund execution failed: " + err);
+            }
+            // 其余失败（超时/未知码/未声明确定未动账）资金可能已出，禁止自动重试。
+            throw new RefundSubmitOutcomeUnknownException(
+                    "refund execution outcome unknown (status=" + result.getStatus() + "): " + err);
+        }
+        if (result.getTxHash() == null) {
+            // SUCCESS 却没有交易哈希：结果不可核对，按未知处理。
+            throw new RefundSubmitOutcomeUnknownException(
+                    "refund reported SUCCESS without txHash");
         }
         // P0-2 修复（v2.27.0）：生产环境不应使用模拟交易，记录安全告警。
         if (result.isSimulated()) {

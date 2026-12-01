@@ -104,6 +104,7 @@ class DefaultOnChainExecutionChannelTest {
     @DisplayName("execute: platformPubkey 未配置 -> sandbox 模式，返回 SIMULATED-")
     void execute_sandbox_pubkeyMissing() {
         cfg.getExchangeWallet().setPlatformPubkey("");
+        cfg.getChain().setSandboxEnabled(true);
         TransactionResult result = newChannel().execute(validRequest("r-5"));
         assertTrue(result.isSuccess());
         assertTrue(result.isSimulated());
@@ -124,6 +125,7 @@ class DefaultOnChainExecutionChannelTest {
     @DisplayName("execute: 幂等 - 相同 requestId 二次调用返回缓存")
     void execute_idempotent() {
         cfg.getExchangeWallet().setPlatformPubkey("");
+        cfg.getChain().setSandboxEnabled(true);
         DefaultOnChainExecutionChannel channel = newChannel();
         TransactionRequest req = validRequest("idem-1");
 
@@ -136,6 +138,7 @@ class DefaultOnChainExecutionChannelTest {
     @DisplayName("execute: requestId 为 null 不缓存但正常执行")
     void execute_nullRequestId() {
         cfg.getExchangeWallet().setPlatformPubkey("");
+        cfg.getChain().setSandboxEnabled(true);
         TransactionResult result = newChannel().execute(validRequest(null));
         assertTrue(result.isSuccess());
     }
@@ -247,6 +250,7 @@ class DefaultOnChainExecutionChannelTest {
     @DisplayName("queryStatus: 本进程实际签发的 SIMULATED- 哈希 -> SUCCESS")
     void queryStatus_issuedSimulated() {
         cfg.getExchangeWallet().setPlatformPubkey("");
+        cfg.getChain().setSandboxEnabled(true);
         DefaultOnChainExecutionChannel channel = newChannel();
         TransactionResult executed = channel.execute(validRequest(null));
 

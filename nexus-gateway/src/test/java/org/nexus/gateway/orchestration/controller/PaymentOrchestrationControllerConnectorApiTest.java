@@ -8,11 +8,15 @@ import org.nexus.gateway.orchestration.connector.ConnectorConfigService;
 import org.nexus.gateway.orchestration.connector.ConnectorRegistry;
 import org.nexus.gateway.orchestration.connector.PaymentConnector;
 import org.nexus.gateway.orchestration.connector.PspTargetPolicy;
+import org.nexus.gateway.orchestration.model.OrchPaymentStatus;
+import org.nexus.gateway.orchestration.model.OrchestratedPayment;
 import org.nexus.gateway.orchestration.routing.RoutingEngine;
 import org.nexus.gateway.orchestration.routing.RoutingRule;
 import org.nexus.gateway.orchestration.routing.RoutingStrategy;
 import org.nexus.gateway.orchestration.service.OrchestrationService;
+import org.nexus.gateway.security.MerchantOwnershipGuard;
 import org.springframework.http.ResponseEntity;
+import org.springframework.mock.web.MockHttpServletRequest;
 
 import java.util.List;
 import java.util.Map;
@@ -20,6 +24,8 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.*;
 
 /**
@@ -201,6 +207,50 @@ class PaymentOrchestrationControllerConnectorApiTest {
 
         assertEquals(404, resp.getStatusCode().value());
         verify(registry, never()).unregister(any(String.class));
+    }
+
+    // === POST /api/v1/payments（R2：request_id 必填） ===
+
+    private static MockHttpServletRequest authedRequest() {
+        MockHttpServletRequest request = new MockHttpServletRequest();
+        request.setAttribute(MerchantOwnershipGuard.MERCHANT_ID_ATTR, 1L);
+        return request;
+    }
+
+    @Test
+    @DisplayName("POST payments: 缺少 request_id -> 400 且不进入建单")
+    void createPaymentWithoutRequestIdReturns400() {
+        ResponseEntity<Map<String, Object>> resp =
+                controller.createPayment(Map.of("amount", 1000), authedRequest());
+
+        assertEquals(400, resp.getStatusCode().value());
+        verifyNoInteractions(orchestrationService);
+    }
+
+    @Test
+    @DisplayName("POST payments: 空白 request_id -> 400 且不进入建单")
+    void createPaymentWithBlankRequestIdReturns400() {
+        ResponseEntity<Map<String, Object>> resp = controller.createPayment(
+                Map.of("amount", 1000, "request_id", "   "), authedRequest());
+
+        assertEquals(400, resp.getStatusCode().value());
+        verifyNoInteractions(orchestrationService);
+    }
+
+    @Test
+    @DisplayName("POST payments: 携带 request_id -> 进入建单并返回 201")
+    void createPaymentWithRequestIdProceeds() {
+        OrchestratedPayment created = mock(OrchestratedPayment.class);
+        when(created.getId()).thenReturn("pay_1");
+        when(created.getStatus()).thenReturn(OrchPaymentStatus.SUCCEEDED);
+        when(orchestrationService.createPayment(anyLong(), anyLong(), anyString(),
+                any(), any(), any(), any(), any(), any(), any())).thenReturn(created);
+
+        ResponseEntity<Map<String, Object>> resp = controller.createPayment(
+                Map.of("amount", 1000, "request_id", "req-1"), authedRequest());
+
+        assertEquals(201, resp.getStatusCode().value());
+        assertEquals("pay_1", resp.getBody().get("id"));
     }
 
     // === P0 安全加固（2026-09-17）：环境变量外泄 + SSRF ===

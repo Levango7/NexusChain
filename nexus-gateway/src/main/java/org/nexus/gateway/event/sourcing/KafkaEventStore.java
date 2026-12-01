@@ -15,6 +15,8 @@ import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
  * 基于 Kafka 的事件存储实现。
@@ -53,10 +55,15 @@ public class KafkaEventStore implements EventStore {
     /** 是否等待 Kafka ack 后返回；测试环境可关闭以避免依赖 broker */
     private final boolean waitForAck;
 
+    /** 等待 Kafka ack 的上限（毫秒），超时即取消发送并失败返回。 */
+    private final long ackTimeoutMs;
+
     public KafkaEventStore(KafkaTemplate<String, String> kafkaTemplate,
-                           @Value("${nexus.event-sourcing.kafka.wait-for-ack:true}") boolean waitForAck) {
+                           @Value("${nexus.event-sourcing.kafka.wait-for-ack:true}") boolean waitForAck,
+                           @Value("${nexus.event-sourcing.kafka.ack-timeout-ms:5000}") long ackTimeoutMs) {
         this.kafkaTemplate = kafkaTemplate;
         this.waitForAck = waitForAck;
+        this.ackTimeoutMs = ackTimeoutMs;
         this.objectMapper = new ObjectMapper();
         this.objectMapper.registerModule(new JavaTimeModule());
     }
@@ -67,33 +74,45 @@ public class KafkaEventStore implements EventStore {
             throw new IllegalArgumentException("event must not be null");
         }
         String payload = serialize(event);
-        // 以 aggregateId 作为分区键，保证同一聚合根事件落同一分区、有序
-        CompletableFuture<SendResult<String, String>> future =
-                kafkaTemplate.send(TOPIC_PAYMENT_EVENTS, event.getAggregateId(), payload);
+        send(event.getAggregateId(), payload);
+    }
 
-        if (waitForAck) {
-            try {
-                SendResult<String, String> result = future.get();
-                log.debug("Event appended to Kafka: topic={}, partition={}, offset={}, eventId={}, aggregateId={}, version={}",
-                        TOPIC_PAYMENT_EVENTS,
-                        result.getRecordMetadata().partition(),
-                        result.getRecordMetadata().offset(),
-                        event.getEventId(),
-                        event.getAggregateId(),
-                        event.getVersion());
-            } catch (InterruptedException ie) {
-                Thread.currentThread().interrupt();
-                throw new EventStoreException("Interrupted while appending event to Kafka", ie);
-            } catch (ExecutionException ee) {
-                // future.get() 的 ExecutionException：解包 cause 抛出
-                Throwable cause = ee.getCause() != null ? ee.getCause() : ee;
-                throw new EventStoreException("Failed to append event to Kafka: " + cause.getMessage(), cause);
-            } catch (RuntimeException e) {
-                throw new EventStoreException("Failed to append event to Kafka: " + e.getMessage(), e);
-            }
-        } else {
-            log.debug("Event fire-and-forget to Kafka: eventId={}, aggregateId={}, version={}",
-                    event.getEventId(), event.getAggregateId(), event.getVersion());
+    /**
+     * 单条事件的 Kafka 发送路径。
+     *
+     * @param aggregateId 分区键，保证同一聚合根事件落同一分区、有序
+     * @param payload     事件 JSON 载荷
+     * @throws EventStoreException 发送失败、等 ack 超时或线程中断
+     */
+    public void send(String aggregateId, String payload) {
+        CompletableFuture<SendResult<String, String>> future =
+                kafkaTemplate.send(TOPIC_PAYMENT_EVENTS, aggregateId, payload);
+
+        if (!waitForAck) {
+            log.debug("Event fire-and-forget to Kafka: aggregateId={}", aggregateId);
+            return;
+        }
+        try {
+            SendResult<String, String> result = future.get(ackTimeoutMs, TimeUnit.MILLISECONDS);
+            log.debug("Event appended to Kafka: topic={}, partition={}, offset={}, aggregateId={}",
+                    TOPIC_PAYMENT_EVENTS,
+                    result.getRecordMetadata().partition(),
+                    result.getRecordMetadata().offset(),
+                    aggregateId);
+        } catch (TimeoutException te) {
+            // broker 无响应时不能无限阻塞调用线程：取消发送并快速失败
+            future.cancel(true);
+            throw new EventStoreException("Timed out after " + ackTimeoutMs + "ms waiting for Kafka ack: "
+                    + "aggregateId=" + aggregateId, te);
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            throw new EventStoreException("Interrupted while appending event to Kafka", ie);
+        } catch (ExecutionException ee) {
+            // future.get() 的 ExecutionException：解包 cause 抛出
+            Throwable cause = ee.getCause() != null ? ee.getCause() : ee;
+            throw new EventStoreException("Failed to append event to Kafka: " + cause.getMessage(), cause);
+        } catch (RuntimeException e) {
+            throw new EventStoreException("Failed to append event to Kafka: " + e.getMessage(), e);
         }
     }
 

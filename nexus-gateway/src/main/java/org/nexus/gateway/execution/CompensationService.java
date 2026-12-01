@@ -35,14 +35,15 @@ import java.util.Objects;
  *   <li><strong>链上查询</strong>：检查该操作是否已上链
  *       <ul>
  *         <li>有 chainTxHash → 查询链上确认状态</li>
- *         <li>无 chainTxHash → 链上未执行（阶段2 失败或未到达）</li>
+ *         <li>无 chainTxHash → <b>不能证明未动账</b>（阶段2 可能已广播但哈希未落库）</li>
  *       </ul>
  *   </li>
  *   <li><strong>状态修正</strong>：
  *       <ul>
  *         <li>已上链且已确认 → 更新为 COMPLETED</li>
  *         <li>已上链但未确认 → 保持 PENDING，等待下次对账</li>
- *         <li>未上链 → 标记为 FAILED，触发补偿</li>
+ *         <li>无 chainTxHash → 置 RECONCILIATION_NEEDED，订单保持 REFUND_PENDING，
+ *             人工核对，禁止自动重试/回滚</li>
  *       </ul>
  *   </li>
  *   <li><strong>补偿操作</strong>：根据操作类型执行反向操作
@@ -197,10 +198,15 @@ public class CompensationService {
                         fresh.getRefundNo());
             }
         } else {
-            // 无 chainTxHash：阶段2 未执行或执行失败 → 标记为 FAILED，触发补偿
-            markRefundFailedAndCompensate(fresh,
-                    "no chainTxHash after timeout; on-chain execution likely failed");
-            log.warn("Refund {} marked FAILED (no chainTxHash), triggering compensation",
+            // 无 chainTxHash 不能证明未动账：阶段2 可能已签名/广播但哈希未落库
+            // （超时、进程崩溃、阶段3 事务失败）。旧实现直接标 FAILED 并把订单回滚
+            // 到 PAID，等于允许再次退款；若链上实际已出款就是二次打款。
+            // 正确处置：转人工核对，订单保持 REFUND_PENDING（继续占用退款额度），
+            // 不自动重试、不自动回滚。
+            markRefundReconciliationNeeded(fresh,
+                    "no chainTxHash after timeout; on-chain outcome unknown");
+            log.error("CRITICAL: refund {} has no chainTxHash after timeout; "
+                    + "marked RECONCILIATION_NEEDED (manual verification, no auto retry)",
                     fresh.getRefundNo());
         }
     }
@@ -222,6 +228,18 @@ public class CompensationService {
                         order.getOrderNo(), refund.getRefundNo());
             }
         });
+    }
+
+    /**
+     * 结果不可核对：置 RECONCILIATION_NEEDED（非终态），订单保持 REFUND_PENDING。
+     *
+     * <p>不自动重试、不回滚订单，避免“链上已出款但本地允许再退”的二次打款。
+     * 必须由人工核对链上交易后处置。</p>
+     */
+    private void markRefundReconciliationNeeded(Refund refund, String reason) {
+        refund.setStatus(Refund.RefundStatus.RECONCILIATION_NEEDED);
+        refund.setReason(reason);
+        refundRepository.save(refund);
     }
 
     /**
