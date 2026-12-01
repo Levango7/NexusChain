@@ -7,6 +7,7 @@ import org.nexus.gateway.model.FinalityStatus;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.*;
 import org.springframework.stereotype.Service;
@@ -100,7 +101,7 @@ public class WebhookDeliveryService {
             WebhookRetryService retryService,
             WebhookSignatureService signatureService,
             DeadLetterSender deadLetterSender,
-            org.springframework.web.client.RestTemplate restTemplate,
+            @Qualifier("webhookRestTemplate") org.springframework.web.client.RestTemplate restTemplate,
             com.fasterxml.jackson.databind.ObjectMapper objectMapper,
             @Value("${nexus.webhook.callback-secret:}") String signingSecret,
             WebhookUrlValidator urlValidator,
@@ -211,6 +212,14 @@ public class WebhookDeliveryService {
             poisonToDeadLetter(record, new IllegalArgumentException("payload JSON is null"));
             return false;
         }
+        // 每次投递前重新校验目标：DNS 可能在入队后改指向内网（rebinding），
+        // 且重试间隔可长达数分钟；校验失败直接死信，绝不继续向该地址发请求。
+        try {
+            urlValidator.validate(record.getNotifyUrl());
+        } catch (IllegalArgumentException e) {
+            deadLetterUnsafeUrl(record, e);
+            return false;
+        }
         record.setLastAttemptAt(Instant.now());
 
         String lastError;
@@ -222,6 +231,7 @@ public class WebhookDeliveryService {
 
             if (resp.getStatusCode().is2xxSuccessful()) {
                 record.setStatus(WebhookDeliveryStatus.DELIVERED);
+                record.setActiveKey(null);
                 record.setDeliveredAt(Instant.now());
                 record.setLastError(null);
                 record.setNextAttemptAt(null);
@@ -247,6 +257,7 @@ public class WebhookDeliveryService {
 
         if (!retryService.shouldRetry(record.getAttemptCount())) {
             record.setStatus(WebhookDeliveryStatus.DEAD_LETTER);
+            record.setActiveKey(null);
             record.setDeadLetteredAt(Instant.now());
             record.setNextAttemptAt(null);
             repository.save(record);
@@ -267,6 +278,7 @@ public class WebhookDeliveryService {
         }
 
         record.setStatus(WebhookDeliveryStatus.RETRYING);
+        record.setActiveKey(activeKey(record.getPaymentId(), record.getEventType()));
         record.setNextAttemptAt(Instant.now().plusMillis(retryService.computeDelayMs(record.getAttemptCount())));
         repository.save(record);
         log.warn("Webhook attempt failed, retry scheduled: deliveryId={}, attempt={}, nextAttemptAt={}",
@@ -282,6 +294,7 @@ public class WebhookDeliveryService {
         record.setAttemptCount(record.getAttemptCount() + 1);
         record.setLastError(truncate(error, 1024));
         record.setStatus(WebhookDeliveryStatus.DEAD_LETTER);
+        record.setActiveKey(null);
         record.setDeadLetteredAt(Instant.now());
         record.setNextAttemptAt(null);
         repository.save(record);
@@ -296,6 +309,32 @@ public class WebhookDeliveryService {
         }
         log.error("Webhook payload unparseable, dead-lettered: deliveryId={}, paymentId={}",
                 record.getDeliveryId(), record.getPaymentId());
+    }
+
+    /**
+     * 投递时发现目标已不再安全（DNS 重绑定/私网地址）：立即死信，绝不发请求。
+     */
+    private void deadLetterUnsafeUrl(WebhookDeliveryRecord record, IllegalArgumentException cause) {
+        String error = "notify_url 复核失败: " + truncate(cause.getMessage(), 900);
+        record.setAttemptCount(record.getAttemptCount() + 1);
+        record.setLastError(truncate(error, 1024));
+        record.setStatus(WebhookDeliveryStatus.DEAD_LETTER);
+        record.setActiveKey(null);
+        record.setDeadLetteredAt(Instant.now());
+        record.setNextAttemptAt(null);
+        repository.save(record);
+        if (paymentMetrics != null) {
+            paymentMetrics.webhookFailed();
+        }
+        try {
+            deadLetterSender.sendToDeadLetter(DeadLetterMessage.fromRecord(record, error));
+        } catch (RuntimeException e) {
+            log.error("Failed to send unsafe-url webhook to DLQ: deliveryId={}, error={}",
+                    record.getDeliveryId(), e.getMessage(), e);
+        }
+        log.error("Webhook notify_url failed SSRF revalidation, dead-lettered: "
+                        + "deliveryId={}, paymentId={}, reason={}",
+                record.getDeliveryId(), record.getPaymentId(), cause.getMessage());
     }
 
     /**
@@ -342,6 +381,7 @@ public class WebhookDeliveryService {
         record.setDeliveryId(deliveryId);
         record.setPaymentId(paymentId);
         record.setEventType(eventId);
+        record.setActiveKey(activeKey(paymentId, eventId));
         record.setMerchantId(merchantId);
         record.setNotifyUrl(notifyUrl);
         record.setPayload(payloadJson);
@@ -349,7 +389,20 @@ public class WebhookDeliveryService {
         record.setStatus(WebhookDeliveryStatus.PENDING);
         record.setAttemptCount(0);
         record.setNextAttemptAt(Instant.now());
-        record = repository.save(record);
+        try {
+            record = repository.save(record);
+        } catch (org.springframework.dao.DataIntegrityViolationException e) {
+            // 多副本并发入队：唯一 active_key 只允许一个赢家，输家复用它。
+            WebhookDeliveryRecord winner = repository
+                    .findFirstByPaymentIdAndEventTypeOrderByCreatedAtDesc(paymentId, eventId)
+                    .orElse(null);
+            if (winner == null) {
+                throw e;
+            }
+            log.debug("Webhook enqueue lost active-key race, reusing winner: paymentId={}, event={}",
+                    paymentId, eventId);
+            return new EnqueuePlan(winner, false);
+        }
         return new EnqueuePlan(record, true);
     }
 
@@ -404,9 +457,13 @@ public class WebhookDeliveryService {
             Object event = payload.get("event");
             if (event != null) {
                 record.setEventType(String.valueOf(event));
-                record = repository.save(record);
             }
         }
+        if (record.getStatus() == WebhookDeliveryStatus.PENDING
+                || record.getStatus() == WebhookDeliveryStatus.RETRYING) {
+            record.setActiveKey(activeKey(record.getPaymentId(), record.getEventType()));
+        }
+        record = repository.save(record);
         return executeWithRetry(record, payload);
     }
 
@@ -443,6 +500,12 @@ public class WebhookDeliveryService {
         String lastError = null;
 
         for (int attempt = 0; attempt <= maxRetries; attempt++) {
+            try {
+                urlValidator.validate(record.getNotifyUrl());
+            } catch (IllegalArgumentException e) {
+                deadLetterUnsafeUrl(record, e);
+                return record;
+            }
             record.setAttemptCount(attempt);
             record.setLastAttemptAt(Instant.now());
 
@@ -454,6 +517,7 @@ public class WebhookDeliveryService {
 
                 if (resp.getStatusCode().is2xxSuccessful()) {
                     record.setStatus(WebhookDeliveryStatus.DELIVERED);
+                    record.setActiveKey(null);
                     record.setDeliveredAt(Instant.now());
                     record.setLastError(null);
                     record.setNextAttemptAt(null);
@@ -481,6 +545,7 @@ public class WebhookDeliveryService {
             if (record.getStatus() != WebhookDeliveryStatus.RETRYING) {
                 record.setStatus(WebhookDeliveryStatus.RETRYING);
             }
+            record.setActiveKey(activeKey(record.getPaymentId(), record.getEventType()));
             record.setLastError(lastError);
             // 同步路径若在退避等待中崩溃，调度器仍须能按 next_attempt_at 接管；
             // 只把状态置 RETRYING 而不写时间会让记录永远不再被捞取。
@@ -505,6 +570,7 @@ public class WebhookDeliveryService {
 
         // 重试耗尽，转入死信队列
         record.setStatus(WebhookDeliveryStatus.DEAD_LETTER);
+        record.setActiveKey(null);
         record.setDeadLetteredAt(Instant.now());
         record.setLastError(lastError);
         record.setNextAttemptAt(null);
@@ -584,6 +650,14 @@ public class WebhookDeliveryService {
         return s.length() <= maxLen ? s : s.substring(0, maxLen);
     }
 
+    /** 有效投递唯一键；终态必须清空，否则死信重投无法新建 PENDING。 */
+    private static String activeKey(String paymentId, String eventType) {
+        if (paymentId == null || eventType == null || eventType.isBlank()) {
+            return null;
+        }
+        return truncate(paymentId + ":" + eventType, 160);
+    }
+
     // ─── Step 3：FinalityStatus 阈值检查（委托 FinalityLevelUtils） ─────────
 
     /**
@@ -643,6 +717,7 @@ public class WebhookDeliveryService {
 
         // 状态转为 RETRYING
         record.setStatus(WebhookDeliveryStatus.RETRYING);
+        record.setActiveKey(activeKey(record.getPaymentId(), record.getEventType()));
         record = repository.save(record);
 
         Map<String, Object> payload = deserializePayload(record.getPayload());

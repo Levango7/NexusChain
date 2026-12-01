@@ -53,6 +53,14 @@ public class WebhookDeliveryRecord {
     @Column(name = "event_type", length = 64)
     private String eventType;
 
+    /**
+     * 有效投递去重键（V113 唯一索引）：PENDING/RETRYING 时 = {@code paymentId:eventType}，
+     * 终态（DELIVERED/DEAD_LETTER）置 NULL。NULL 不参与唯一约束，因此允许历史行、
+     * 死信重投和多条终态记录共存；同一 payment+event 的并发送达只能有一条 active 行。
+     */
+    @Column(name = "active_key", length = 160)
+    private String activeKey;
+
     @Column(nullable = false)
     private Long merchantId;
 
@@ -110,6 +118,9 @@ public class WebhookDeliveryRecord {
 
     public String getEventType() { return eventType; }
     public void setEventType(String eventType) { this.eventType = eventType; }
+
+    public String getActiveKey() { return activeKey; }
+    public void setActiveKey(String activeKey) { this.activeKey = activeKey; }
 
     public Long getMerchantId() { return merchantId; }
     public void setMerchantId(Long merchantId) { this.merchantId = merchantId; }

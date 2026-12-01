@@ -2,12 +2,17 @@ package org.nexus.walletsvc.execution;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
 
@@ -40,6 +45,10 @@ public class ThreePhaseExecutionTemplate {
      */
     private final TransactionTemplate phaseTransactionTemplate;
 
+    /** 阶段2 硬超时（秒）：链调用挂起时不得无限占用提现线程。 */
+    @Value("${nexus.walletservice.execution.phase2-timeout-seconds:30}")
+    private long phase2TimeoutSeconds = 30;
+
     public ThreePhaseExecutionTemplate(PlatformTransactionManager transactionManager) {
         this.phaseTransactionTemplate = new TransactionTemplate(transactionManager);
         this.phaseTransactionTemplate.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
@@ -61,26 +70,44 @@ public class ThreePhaseExecutionTemplate {
         log.debug("Phase 1 (dbPersist) completed: idempotencyKey={}", request.getIdempotencyKey());
 
         OnChainResult result;
+        CompletableFuture<OnChainResult> phase2Future = null;
         try {
-            result = onChainExecute.apply(record);
-            if (result == null) {
-                // 阶段2 返回 null 同样属"结果不明"：调用可能已经发出并被服务端处理，
-                // 只是没拿到可核对的结果 ⇒ 不得记确定未动账。
-                result = OnChainResult.executedUnverified(
+            phase2Future = CompletableFuture.supplyAsync(() -> {
+                OnChainResult r = onChainExecute.apply(record);
+                return r != null ? r : OnChainResult.executedUnverified(
                         "onChainExecute returned null; outcome indeterminate, manual reconciliation required",
                         false);
+            });
+            result = phase2Future.get(phase2TimeoutSeconds, TimeUnit.SECONDS);
+        } catch (TimeoutException te) {
+            if (phase2Future != null) {
+                phase2Future.cancel(true);
             }
-        } catch (Exception e) {
-            // fail-closed 词表（2026-11-01）：阶段2 是**不可逆的链上调用**——异常可能发生在
-            // 广播之后（连接重置、读超时、响应解析失败）。此前一律记 FAILED，等于账本宣称
-            // "确定未动账"，而 FAILED 是可重提的状态 ⇒ 与可能已上链的那笔构成双重支付风险。
-            // 因此改落非终态 EXECUTED_UNVERIFIED（模板不猜资金结论，交人工核对）。
-            // 例外说明：调用**之前**的确定性拒绝（参数非法、余额不足、白名单未过等）由
-            // onChainExecute 自己返回 OnChainResult.failure(...)，那条路径逐字节不变。
-            log.error("Phase 2 (onChainExecute) exception (outcome indeterminate, not treated as not-executed): "
-                    + "idempotencyKey={}, error={}", request.getIdempotencyKey(), e.getMessage(), e);
+            log.error("Phase 2 timeout after {}s (outcome indeterminate, manual reconciliation required): "
+                    + "idempotencyKey={}", phase2TimeoutSeconds, request.getIdempotencyKey());
             result = OnChainResult.executedUnverified(
-                    "on-chain execution exception: " + e.getMessage()
+                    "on-chain execution timeout after " + phase2TimeoutSeconds
+                            + "s; outcome indeterminate, manual reconciliation required", false);
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            log.error("Phase 2 interrupted (outcome indeterminate): idempotencyKey={}",
+                    request.getIdempotencyKey());
+            result = OnChainResult.executedUnverified(
+                    "on-chain execution interrupted; outcome indeterminate, manual reconciliation required", false);
+        } catch (ExecutionException ee) {
+            Throwable cause = ee.getCause() != null ? ee.getCause() : ee;
+            log.error("Phase 2 exception (outcome indeterminate, not treated as not-executed): "
+                    + "idempotencyKey={}, error={}", request.getIdempotencyKey(), cause.getMessage(), cause);
+            result = OnChainResult.executedUnverified(
+                    "on-chain execution exception: " + cause.getMessage()
+                            + "; outcome indeterminate, manual reconciliation required", false);
+        } catch (RuntimeException e) {
+            // 提交异步任务本身失败（线程池拒绝等）：调用尚未发出，但仍无法证明资金状态，
+            // 按结果不明处理，交人工核对。
+            log.error("Phase 2 submission failed (outcome indeterminate): idempotencyKey={}, error={}",
+                    request.getIdempotencyKey(), e.getMessage(), e);
+            result = OnChainResult.executedUnverified(
+                    "on-chain execution submission failed: " + e.getMessage()
                             + "; outcome indeterminate, manual reconciliation required", false);
         }
         log.info("Phase 2 (onChainExecute) completed: idempotencyKey={}, status={}, txHash={}",

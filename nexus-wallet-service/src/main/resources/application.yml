@@ -136,6 +136,10 @@ nexus:
   security:
     jwt:
       secret: ${JWT_SECRET:}
+  walletservice:
+    execution:
+      # 阶段2（签名+广播）硬超时：超时/异常一律 EXECUTED_UNVERIFIED，不按确定失败回滚。
+      phase2-timeout-seconds: ${NEX_WALLET_PHASE2_TIMEOUT_SECONDS:30}
   wallet:
     # 平台热钱包地址（提现发起方），生产环境通过 Nacos / 环境变量下发。
     # 2026-10-27（板 20261027-0306 §五）：默认值由占位符字面量改为**空**——原默认会让

@@ -5,6 +5,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Primary;
 import org.springframework.http.client.ClientHttpRequestFactory;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.web.client.RestTemplate;
@@ -72,12 +73,32 @@ public class RestTemplateConfig {
      * @return 共享的 RestTemplate 实例（连接池化）
      */
     @Bean
+    @Primary
     @ConditionalOnMissingBean
     public RestTemplate restTemplate() {
         RestTemplate rt = new RestTemplate(buildPooledRequestFactory());
         log.info("Pooled RestTemplate initialized with JDK HttpClient: connectTimeout={}ms, readTimeout={}ms",
                 CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS);
         return rt;
+    }
+
+    /**
+     * Webhook 专用 RestTemplate：<b>不跟随重定向</b>。
+     *
+     * <p>商户 notify_url 经过 SSRF 校验后仍可能返回 302/307 指向内网或云元数据；
+     * 通用 RestTemplate 的 {@code Redirect.NORMAL} 会代替调用方跳转，绕过初始校验。
+     * 这里改用独立 HttpClient，3xx 作为非 2xx 失败交给重试/死信，绝不自动跳转。</p>
+     */
+    @Bean("webhookRestTemplate")
+    public RestTemplate webhookRestTemplate() {
+        HttpClient httpClient = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofMillis(CONNECT_TIMEOUT_MS))
+                .followRedirects(HttpClient.Redirect.NEVER)
+                .build();
+        JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(httpClient);
+        factory.setReadTimeout(Duration.ofMillis(READ_TIMEOUT_MS));
+        log.info("Webhook RestTemplate initialized with redirects=NEVER");
+        return new RestTemplate(factory);
     }
 
     /**

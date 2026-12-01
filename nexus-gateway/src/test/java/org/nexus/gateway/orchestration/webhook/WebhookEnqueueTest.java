@@ -164,6 +164,28 @@ class WebhookEnqueueTest {
         assertNotNull(record);
         assertEquals(WebhookDeliveryStatus.PENDING, record.getStatus());
         assertEquals("payment.succeeded", record.getEventType());
+        assertEquals("pay_007:payment.succeeded", record.getActiveKey());
         verify(repository).save(any(WebhookDeliveryRecord.class));
+    }
+
+    @Test
+    @DisplayName("enqueue: active_key 唯一约束竞态 → 复用赢家记录")
+    void enqueue_activeKeyRaceReusesWinner() {
+        WebhookDeliveryRecord winner = new WebhookDeliveryRecord();
+        winner.setDeliveryId("winner_001");
+        winner.setPaymentId("pay_008");
+        winner.setEventType("payment.succeeded");
+        winner.setStatus(WebhookDeliveryStatus.PENDING);
+
+        when(repository.findFirstByPaymentIdAndEventTypeOrderByCreatedAtDesc(
+                eq("pay_008"), eq("payment.succeeded")))
+                .thenReturn(Optional.empty(), Optional.of(winner));
+        when(repository.save(any(WebhookDeliveryRecord.class)))
+                .thenThrow(new org.springframework.dao.DataIntegrityViolationException("duplicate active_key"));
+
+        WebhookDeliveryRecord record = service.enqueue(
+                "pay_008", 1001L, NOTIFY_URL, payload(), "payment.succeeded");
+
+        assertSame(winner, record);
     }
 }

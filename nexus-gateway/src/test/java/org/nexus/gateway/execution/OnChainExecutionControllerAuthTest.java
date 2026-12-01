@@ -13,11 +13,12 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 class OnChainExecutionControllerAuthTest {
 
     @Test
-    @DisplayName("执行控制器类级仅允许 ROLE_ADMIN / ROLE_SERVICE")
-    void controllerRequiresAdminOrServiceRole() {
+    @DisplayName("执行控制器类级仅允许 ROLE_ADMIN / wallet-service 的 ROLE_SERVICE")
+    void controllerRequiresAdminOrWalletServiceRole() {
         PreAuthorize annotation = OnChainExecutionController.class.getAnnotation(PreAuthorize.class);
 
         assertNotNull(annotation, "执行控制器必须挂 @PreAuthorize，不能依赖商户 API Key");
-        assertEquals("hasRole('ADMIN') or hasRole('SERVICE')", annotation.value());
+        assertEquals("hasRole('ADMIN') or (hasRole('SERVICE') and principal == 'wallet-service')",
+                annotation.value());
     }
 }
