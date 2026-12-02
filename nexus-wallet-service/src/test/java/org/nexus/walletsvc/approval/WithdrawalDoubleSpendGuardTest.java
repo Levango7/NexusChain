@@ -438,12 +438,9 @@ class WithdrawalDoubleSpendGuardTest {
         when(signingServiceClient.getApprovalStatus(SIGNING_APPROVAL_ID))
                 .thenReturn(approvalStatusEnvelope("APPROVED"));
 
-        feign.FeignException failure = org.mockito.Mockito.mock(feign.FeignException.class);
-        when(failure.content()).thenReturn(
-                ("{\"statusCode\":5000,\"status\":\"REJECTED\","
-                        + "\"message\":\"approval rejected by signers\"}")
-                        .getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        when(failure.getMessage()).thenReturn("status 500 reading SigningServiceFeignClient#executeApproved");
+        feign.FeignException failure = feignFailure(500,
+                "{\"statusCode\":5000,\"status\":\"REJECTED\","
+                        + "\"message\":\"approval rejected by signers\"}");
         when(signingServiceClient.executeApproved(SIGNING_APPROVAL_ID)).thenThrow(failure);
 
         service.executeApprovedWithdrawal(REQ_ID);
@@ -548,6 +545,43 @@ class WithdrawalDoubleSpendGuardTest {
     }
 
     @Test
+    @DisplayName("executeApproved HTTP500+5000 无 status（failResponse 预广播失败）：清 marker")
+    void resume_executeApprovedHttp500NoStatus_clearsAttempted() {
+        WithdrawalRequestEntity e = seedAwaitingWithAttempt();
+        e.setSigningExecutionAttemptedAt(null);
+        when(signingServiceClient.getApprovalStatus(SIGNING_APPROVAL_ID))
+                .thenReturn(approvalStatusEnvelope("APPROVED"));
+        feign.FeignException failure = feignFailure(500,
+                "{\"statusCode\":5000,\"message\":\"No signing key available\"}");
+        when(signingServiceClient.executeApproved(SIGNING_APPROVAL_ID)).thenThrow(failure);
+
+        service.executeApprovedWithdrawal(REQ_ID);
+
+        assertEquals(WithdrawalRequest.WithdrawalStatus.AWAITING_APPROVAL, e.getStatus(),
+                "failResponse 的 5000 是预广播失败，审批已 revertExecuting");
+        assertNull(e.getSigningExecutionAttemptedAt());
+        verify(withdrawalRequestRepository).clearSigningExecutionAttempt(REQ_ID);
+    }
+
+    @Test
+    @DisplayName("executeApproved HTTP504+5000（MPC 超时）：保留 marker，落 UNVERIFIED")
+    void resume_executeApprovedHttp504NoStatus_keepsAttempted() {
+        WithdrawalRequestEntity e = seedAwaitingWithAttempt();
+        e.setSigningExecutionAttemptedAt(null);
+        when(signingServiceClient.getApprovalStatus(SIGNING_APPROVAL_ID))
+                .thenReturn(approvalStatusEnvelope("APPROVED"));
+        feign.FeignException failure = feignFailure(504,
+                "{\"statusCode\":5000,\"message\":\"MPC timeout\"}");
+        when(signingServiceClient.executeApproved(SIGNING_APPROVAL_ID)).thenThrow(failure);
+
+        service.executeApprovedWithdrawal(REQ_ID);
+
+        assertEquals(WithdrawalRequest.WithdrawalStatus.EXECUTED_UNVERIFIED, e.getStatus());
+        assertNotNull(e.getSigningExecutionAttemptedAt());
+        verify(withdrawalRequestRepository, never()).clearSigningExecutionAttempt(anyString());
+    }
+
+    @Test
     @DisplayName("首腿 FeignException 信封 5000：落 FAILED 并清 marker")
     void firstLeg_feign5000_failsAndClearsMarker() {
         WithdrawalRequestEntity e = seedFirstLeg();
@@ -580,7 +614,12 @@ class WithdrawalDoubleSpendGuardTest {
     }
 
     private static feign.FeignException feignFailure(String body) {
+        return feignFailure(500, body);
+    }
+
+    private static feign.FeignException feignFailure(int httpStatus, String body) {
         feign.FeignException failure = org.mockito.Mockito.mock(feign.FeignException.class);
+        when(failure.status()).thenReturn(httpStatus);
         when(failure.content()).thenReturn(body.getBytes(java.nio.charset.StandardCharsets.UTF_8));
         when(failure.getMessage()).thenReturn("signing-service returned an error envelope");
         return failure;

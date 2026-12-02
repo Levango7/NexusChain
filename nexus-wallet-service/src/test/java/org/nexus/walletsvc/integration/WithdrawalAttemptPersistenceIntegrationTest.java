@@ -118,6 +118,15 @@ class WithdrawalAttemptPersistenceIntegrationTest {
         assertNull(after.getSigningExecutionAttemptedAt(),
                 "2001 只有审批、没有广播：marker 必须与 approvalId 在同一条 UPDATE 里清掉");
         assertEquals(versionBefore + 1, after.getVersion());
+
+        assertEquals(0, withdrawalRequestRepository.persistAwaitingApprovalAndClearAttempt(
+                        REQ_ID, "SAP-it-002",
+                        WithdrawalRequest.WithdrawalStatus.AWAITING_APPROVAL,
+                        WithdrawalRequest.WithdrawalStatus.EXECUTING,
+                        LocalDateTime.now()),
+                "approvalId 已存在时不得再次覆盖");
+        assertEquals("SAP-it-001", withdrawalRequestRepository.findByRequestId(REQ_ID)
+                .orElseThrow().getSigningApprovalId());
     }
 
     @Test

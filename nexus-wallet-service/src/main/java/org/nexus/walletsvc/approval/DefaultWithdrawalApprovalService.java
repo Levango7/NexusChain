@@ -884,8 +884,7 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
                     // signing 以 HTTP 非 2xx + JSON 信封返回业务失败（Feign 转成异常）：
                     // 仅当信封显式带「审批未通过且当前状态确为非执行态」时清 marker；
                     // 5001/EXECUTING/EXECUTED/无 status/连接超时都属结果不明。
-                    Map<String, Object> failureEnvelope = signingFailureEnvelope(e);
-                    if (isDefinitelyNotExecutedExecution(failureEnvelope)) {
+                    if (isDefinitelyNotExecutedExecutionFailure(e)) {
                         clearSigningAttemptMarker(entity);
                         log.warn("executeApproved 明确失败（5000 + 非执行态，清 marker）:"
                                         + " signingApprovalId={}, error={}",
@@ -954,6 +953,40 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
         return "PENDING".equals(approvalState)
                 || "REJECTED".equals(approvalState)
                 || "EXPIRED".equals(approvalState);
+    }
+
+    /**
+     * catch 路径的 5000/4000/4030 判定：signing 的 `failResponse` 用 HTTP 4xx/5xx
+     * 携业务信封返回预广播失败（no signing key / pubkey mismatch / nonce / tx build），
+     * body 只有 statusCode/message/data，没有顶层 status；此时审批已由 signing
+     * `revertExecuting` 回 APPROVED，可清 marker。404（审批已不存在）、409/504
+     * （MPC 超时，执行点可能在广播之后）与网络异常一律保留。
+     *
+     * <p>若信封显式带 status=EXECUTING/EXECUTED，即使 HTTP 状态码在安全集合内也保留。</p>
+     */
+    private static boolean isDefinitelyNotExecutedExecutionFailure(Throwable failure) {
+        Map<String, Object> envelope = signingFailureEnvelope(failure);
+        Integer code = SigningResponses.statusCode(envelope);
+        if (code == null || !SigningResponses.declaresNotExecuted(code)) {
+            return false;
+        }
+        if (!(failure instanceof feign.FeignException feignFailure)) {
+            return false;
+        }
+        int httpStatus = feignFailure.status();
+        if (httpStatus != 400 && httpStatus != 500
+                && httpStatus != 502 && httpStatus != 503) {
+            return false;
+        }
+        Object rawStatus = envelope == null ? null : envelope.get("status");
+        if (rawStatus != null) {
+            String approvalState = rawStatus.toString().trim()
+                    .toUpperCase(java.util.Locale.ROOT);
+            if ("EXECUTING".equals(approvalState) || "EXECUTED".equals(approvalState)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
