@@ -9,12 +9,18 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 import org.nexus.sdk.client.feign.SigningServiceFeignClient;
+import org.nexus.sdk.wallet.WalletUtils;
 import org.nexus.sdk.wallet.WithdrawalRequest;
 import org.nexus.walletsvc.entity.WithdrawalApproverEntity;
 import org.nexus.walletsvc.entity.WithdrawalRequestEntity;
+import org.nexus.walletsvc.execution.ThreePhaseExecutionTemplate;
 import org.nexus.walletsvc.repository.WithdrawalApproverRepository;
 import org.nexus.walletsvc.repository.WithdrawalRequestRepository;
 import org.nexus.walletsvc.repository.WhitelistEntryRepository;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.TransactionStatus;
+import org.springframework.transaction.support.SimpleTransactionStatus;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -30,6 +36,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -42,8 +49,9 @@ import static org.mockito.Mockito.when;
  *   <li>审批曾尝试执行（{@code signingExecutionAttemptedAt} 非空）且 signing 侧又回到
  *       {@code APPROVED}（TTL 超时从 EXECUTING 回退）⇒ <b>判 EXECUTED_UNVERIFIED 且绝不再次
  *       executeApproved</b>——上次可能已广播只是响应丢失，重试即双花；</li>
- *   <li>signing 明确告知「本次未动账」（5000 审批未通过 / 5001 并发被抢）⇒ 清空标记，
- *       允许下次推进（否则一笔从未广播的提现会被永久判死）；</li>
+ *   <li>signing 明确告知「本次未动账」（仅 5000 审批未通过）⇒ 清空标记，
+ *       允许下次推进（否则一笔从未广播的提现会被永久判死）；5001 并发冲突
+ *       另一路可能正在广播，属结果不明，必须保留标记；</li>
  *   <li>结果不明（executeApproved 抛异常 / 响应形状异常）⇒ EXECUTED_UNVERIFIED，
  *       保留标记（不得压成 FAILED）；</li>
  *   <li>查审批状态抛异常（fallback 未覆盖的 Feign 错误）⇒ AWAITING_APPROVAL，
@@ -111,6 +119,8 @@ class WithdrawalDoubleSpendGuardTest {
                     }
                     return 1;
                 });
+        when(withdrawalRequestRepository.updateExecutionOutcome(
+                anyString(), any(), any(), any(), any(), any(), any())).thenReturn(1);
         when(withdrawalApproverRepository.findByRequestId(anyString()))
                 .thenReturn(new ArrayList<>(Collections.emptyList()));
 
@@ -168,9 +178,11 @@ class WithdrawalDoubleSpendGuardTest {
 
         assertEquals(WithdrawalRequest.WithdrawalStatus.EXECUTED_UNVERIFIED, e.getStatus(),
                 "上次可能已广播，重试即双花；判 EXECUTED_UNVERIFIED 交人工核对");
-        assertEquals("signing approval returned to APPROVED after a prior execution attempt;"
-                        + " possible prior broadcast, manual reconciliation required",
-                e.getRejectionReason());
+        assertNotNull(e.getRejectionReason());
+        org.junit.jupiter.api.Assertions.assertTrue(
+                e.getRejectionReason().contains("already claimed")
+                        || e.getRejectionReason().contains("could not be claimed"),
+                "原因须指向已有执行尝试：" + e.getRejectionReason());
         verify(signingServiceClient, never()).executeApproved(anyString());
     }
 
@@ -213,8 +225,8 @@ class WithdrawalDoubleSpendGuardTest {
     }
 
     @Test
-    @DisplayName("executeApproved 返回 5001（并发被抢）：清空 attempted")
-    void resume_definitelyNotExecuted_5001_clearsAttempted() {
+    @DisplayName("executeApproved 返回 5001（并发冲突）：保留 attempted 且落 EXECUTED_UNVERIFIED")
+    void resume_executionConflict5001_keepsAttempted() {
         WithdrawalRequestEntity e = seedAwaitingWithAttempt();
         e.setSigningExecutionAttemptedAt(null);
         when(signingServiceClient.getApprovalStatus(SIGNING_APPROVAL_ID))
@@ -224,8 +236,11 @@ class WithdrawalDoubleSpendGuardTest {
 
         service.executeApprovedWithdrawal(REQ_ID);
 
-        assertEquals(WithdrawalRequest.WithdrawalStatus.AWAITING_APPROVAL, e.getStatus());
-        assertNull(e.getSigningExecutionAttemptedAt());
+        assertEquals(WithdrawalRequest.WithdrawalStatus.EXECUTED_UNVERIFIED, e.getStatus(),
+                "5001 = 另一路可能正在广播，整体属结果不明，不得当作可重试的未动账");
+        assertNotNull(e.getSigningExecutionAttemptedAt(),
+                "5001 必须保留 marker：另一路广播后 TTL 回退到 APPROVED 时不得再次 executeApproved");
+        verify(withdrawalRequestRepository, never()).clearSigningExecutionAttempt(anyString());
     }
 
     // ==================== 结果不明：不判 FAILED、保留标记 ====================
@@ -278,5 +293,132 @@ class WithdrawalDoubleSpendGuardTest {
         assertEquals(WithdrawalRequest.WithdrawalStatus.AWAITING_APPROVAL, e.getStatus(),
                 "查询失败不代表钱动了；判 FAILED 会把本可继续等待的提现判死");
         verify(signingServiceClient, never()).executeApproved(anyString());
+    }
+
+    // ==================== 首腿（无 signingApprovalId）也必须 claim ====================
+
+    private WithdrawalRequestEntity seedFirstLeg() {
+        WithdrawalRequestEntity e = new WithdrawalRequestEntity();
+        e.setRequestId(REQ_ID);
+        e.setToAddress(WalletUtils.pubkeyHashToAddress(
+                "dddd5555deadbeefdeadbeefdeadbeefdeadbeef"));
+        e.setAmount(new BigDecimal("50000"));
+        e.setCurrency("NEX");
+        e.setRequiredApprovers(2);
+        e.setApprovedCount(2);
+        e.setStatus(WithdrawalRequest.WithdrawalStatus.APPROVED);
+        requestStore.put(REQ_ID, e);
+        return e;
+    }
+
+    @Test
+    @DisplayName("首腿：claim 在 signTransfer 之前，成功后保留 marker")
+    void firstLeg_claimsBeforeSignTransfer_andKeepsMarkerOnSuccess() {
+        WithdrawalRequestEntity e = seedFirstLeg();
+        when(signingServiceClient.signTransfer(anyString(), anyString(), any()))
+                .thenReturn(envelope(2000, "0xhash-first-leg", null));
+
+        service.executeApprovedWithdrawal(REQ_ID);
+
+        org.mockito.InOrder order = inOrder(withdrawalRequestRepository, signingServiceClient);
+        order.verify(withdrawalRequestRepository).claimSigningExecutionAttempt(anyString(), any());
+        order.verify(signingServiceClient).signTransfer(anyString(), anyString(), any());
+        assertEquals(WithdrawalRequest.WithdrawalStatus.EXECUTED, e.getStatus());
+        assertNotNull(e.getSigningExecutionAttemptedAt(),
+                "成功执行后 marker 无妨；关键是它必须在广播前已持久化");
+    }
+
+    @Test
+    @DisplayName("首腿：claim 返回 0（已被抢占）⇒ 绝不 signTransfer，落 EXECUTED_UNVERIFIED")
+    void firstLeg_claimRejected_doesNotSign() {
+        WithdrawalRequestEntity e = seedFirstLeg();
+        e.setSigningExecutionAttemptedAt(LocalDateTime.now().minusMinutes(1));
+
+        service.executeApprovedWithdrawal(REQ_ID);
+
+        assertEquals(WithdrawalRequest.WithdrawalStatus.EXECUTED_UNVERIFIED, e.getStatus());
+        verify(signingServiceClient, never()).signTransfer(anyString(), anyString(), any());
+    }
+
+    @Test
+    @DisplayName("首腿 2001（仅创建审批，未广播）：清 marker，允许之后 resume 执行")
+    void firstLeg_awaitingApproval_clearsMarker() {
+        WithdrawalRequestEntity e = seedFirstLeg();
+        Map<String, Object> pending = new HashMap<>();
+        pending.put("statusCode", 2001);
+        pending.put("approvalId", SIGNING_APPROVAL_ID);
+        when(signingServiceClient.signTransfer(anyString(), anyString(), any())).thenReturn(pending);
+
+        service.executeApprovedWithdrawal(REQ_ID);
+
+        assertEquals(WithdrawalRequest.WithdrawalStatus.AWAITING_APPROVAL, e.getStatus());
+        assertNull(e.getSigningExecutionAttemptedAt(),
+                "2001 尚未广播；若保留 marker，resume 会永远判 UNVERIFIED");
+    }
+
+    @Test
+    @DisplayName("首腿 5000（确定未动账）：清 marker 并落 FAILED")
+    void firstLeg_definiteFailure_clearsMarker() {
+        WithdrawalRequestEntity e = seedFirstLeg();
+        when(signingServiceClient.signTransfer(anyString(), anyString(), any()))
+                .thenReturn(envelope(5000, null, "tx build failed"));
+
+        service.executeApprovedWithdrawal(REQ_ID);
+
+        assertEquals(WithdrawalRequest.WithdrawalStatus.FAILED, e.getStatus());
+        assertNull(e.getSigningExecutionAttemptedAt());
+    }
+
+    @Test
+    @DisplayName("首腿 5001（并发冲突）：保留 marker，落 EXECUTED_UNVERIFIED")
+    void firstLeg_conflict5001_keepsMarker() {
+        WithdrawalRequestEntity e = seedFirstLeg();
+        when(signingServiceClient.signTransfer(anyString(), anyString(), any()))
+                .thenReturn(envelope(5001, null, "execution conflict"));
+
+        service.executeApprovedWithdrawal(REQ_ID);
+
+        assertEquals(WithdrawalRequest.WithdrawalStatus.EXECUTED_UNVERIFIED, e.getStatus());
+        assertNotNull(e.getSigningExecutionAttemptedAt());
+    }
+
+    // ==================== 真实三阶段模板：阶段3 不整实体 save ====================
+
+    @Test
+    @DisplayName("真实模板：阶段2 异步 claim，阶段3 定向更新且不调用整实体 save")
+    void threePhaseTemplate_phase3UsesTargetedUpdate() {
+        DefaultWithdrawalApprovalService templateService = new DefaultWithdrawalApprovalService(
+                new DefaultApprovalPolicy(whitelistEntryRepository), signingServiceClient,
+                PLATFORM_WALLET, withdrawalRequestRepository, withdrawalApproverRepository,
+                new ThreePhaseExecutionTemplate(new NoOpTransactionManager()));
+        WithdrawalRequestEntity e = seedFirstLeg();
+        when(signingServiceClient.signTransfer(anyString(), anyString(), any()))
+                .thenReturn(envelope(2000, "0xhash-template", null));
+
+        templateService.executeApprovedWithdrawal(REQ_ID);
+
+        assertEquals(WithdrawalRequest.WithdrawalStatus.EXECUTED, e.getStatus());
+        assertNotNull(e.getSigningExecutionAttemptedAt());
+        verify(withdrawalRequestRepository).updateExecutionOutcome(
+                anyString(), any(), any(), any(), any(), any(), any());
+        verify(withdrawalRequestRepository, never()).save(any(WithdrawalRequestEntity.class));
+    }
+
+    /** 无资源事务管理器：仅让 TransactionTemplate 能开始/提交空事务，测试不依赖真实 DB。 */
+    private static final class NoOpTransactionManager implements PlatformTransactionManager {
+        @Override
+        public TransactionStatus getTransaction(TransactionDefinition definition) {
+            return new SimpleTransactionStatus();
+        }
+
+        @Override
+        public void commit(TransactionStatus status) {
+            // no-op
+        }
+
+        @Override
+        public void rollback(TransactionStatus status) {
+            // no-op
+        }
     }
 }

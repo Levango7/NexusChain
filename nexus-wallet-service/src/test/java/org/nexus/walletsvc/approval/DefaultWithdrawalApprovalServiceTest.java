@@ -164,6 +164,8 @@ class DefaultWithdrawalApprovalServiceTest {
                     }
                     return 1;
                 });
+        when(withdrawalRequestRepository.updateExecutionOutcome(
+                anyString(), any(), any(), any(), any(), any(), any())).thenReturn(1);
 
         // ---- Mock WithdrawalApproverRepository ----
         when(withdrawalApproverRepository.findByRequestId(anyString())).thenAnswer(inv -> {

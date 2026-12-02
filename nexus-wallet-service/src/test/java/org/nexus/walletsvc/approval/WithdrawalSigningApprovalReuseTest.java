@@ -110,6 +110,8 @@ class WithdrawalSigningApprovalReuseTest {
                     }
                     return 1;
                 });
+        when(withdrawalRequestRepository.updateExecutionOutcome(
+                anyString(), any(), any(), any(), any(), any(), any())).thenReturn(1);
         when(withdrawalApproverRepository.findByRequestId(anyString()))
                 .thenReturn(new ArrayList<>(Collections.emptyList()));
 
