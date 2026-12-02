@@ -56,6 +56,11 @@ ENV NODE_ENV=production \
     FRONTEND_DIR=/app/frontend/dist
 WORKDIR /app
 
+# 2026-12-02：node:24-alpine 当前基线（alpine 3.24.4）自带 openssl 3.5.9-r0，
+# 命中 HIGH CVE-2026-107494 / CVE-2026-124709（修复版 3.5.10-r0 / 3.5.9-r2）。
+# 在构建时升级 OS 包，避免镜像扫描扫到过期基线库；不使用基线豁免。
+RUN apk upgrade --no-cache
+
 # 2026-10-19（修复 master Security Scan 阻断）：删除基线镜像自带的 npm/npx/corepack。
 #
 # 为什么：node:24-alpine 的 npm（11.19.1）自带一份打包的 node_modules，其中

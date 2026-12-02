@@ -7,7 +7,9 @@ import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Propagation;
 
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
 
@@ -64,4 +66,57 @@ public interface WithdrawalRequestRepository extends JpaRepository<WithdrawalReq
     int compareAndSetStatus(@Param("requestId") String requestId,
                             @Param("from") WithdrawalRequest.WithdrawalStatus from,
                             @Param("to") WithdrawalRequest.WithdrawalStatus to);
+
+    /**
+     * 原子登记「已发起签名执行尝试」标记（防双花关键不变量）。
+     *
+     * <p>只在标记为空时写入，返回 1 表示本次调用取得广播权；0 表示别的线程/进程
+     * 已经登记过尝试。使用 {@link Propagation#REQUIRES_NEW} 挂起调用方事务，
+     * 在独立本地事务中立即提交：调用方本地事务回滚（含三阶段模板的阶段3 失败）
+     * 不会撤销标记。注意：若当前线程已绑定 Seata 全局事务 XID，Seata AT 仍会把
+     * 该本地事务登记为全局分支，全局回滚仍可能通过 undo_log 撤销它；因此生产
+     * 调用点必须是阶段2 的异步线程（无 XID）。调用方必须在真正调用 signing 之前执行它。</p>
+     */
+    @org.springframework.transaction.annotation.Transactional(propagation = Propagation.REQUIRES_NEW)
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("UPDATE WithdrawalRequestEntity r SET r.signingExecutionAttemptedAt = :now "
+            + "WHERE r.requestId = :requestId AND r.signingExecutionAttemptedAt IS NULL")
+    int claimSigningExecutionAttempt(@Param("requestId") String requestId,
+                                     @Param("now") LocalDateTime now);
+
+    /**
+     * 清除「已发起签名执行尝试」标记：仅当 signing 明确返回 5000（审批未通过，
+     * 确定未动账）时调用。5001 是并发冲突，另一路可能正在广播，不属于确定未动账，
+     * 必须保留标记（见 SDK {@code SigningResponses.STATUS_EXECUTION_CONFLICT} 契约）。
+     */
+    @org.springframework.transaction.annotation.Transactional(propagation = Propagation.REQUIRES_NEW)
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("UPDATE WithdrawalRequestEntity r SET r.signingExecutionAttemptedAt = NULL "
+            + "WHERE r.requestId = :requestId")
+    int clearSigningExecutionAttempt(@Param("requestId") String requestId);
+
+    /**
+     * 阶段3 定向写回执行结果，<b>不触碰</b> {@code signing_execution_attempted_at}。
+     *
+     * <p>替代整实体 {@code save()}：后者先读取当前行再把整个快照写回，若阶段2 的
+     * 异步线程在「读之后、写之前」提交了 attempted 标记，整实体写回会把它覆盖回 NULL，
+     * 使防双花标记丢失。JPQL 批量 UPDATE 只写下列列，标记列由阶段2 独立维护。</p>
+     *
+     * <p>{@code version = version + 1} 与 {@code updated_at} 显式维护，避免批量更新
+     * 绕过 JPA 的 {@link jakarta.persistence.Version} 与 {@code @PreUpdate}。</p>
+     */
+    @org.springframework.transaction.annotation.Transactional
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("UPDATE WithdrawalRequestEntity r SET r.status = :status, "
+            + "r.chainTxHash = :chainTxHash, r.signingApprovalId = :signingApprovalId, "
+            + "r.rejectionReason = :rejectionReason, r.executedAt = :executedAt, "
+            + "r.updatedAt = :updatedAt, r.version = r.version + 1 "
+            + "WHERE r.requestId = :requestId")
+    int updateExecutionOutcome(@Param("requestId") String requestId,
+                               @Param("status") WithdrawalRequest.WithdrawalStatus status,
+                               @Param("chainTxHash") String chainTxHash,
+                               @Param("signingApprovalId") String signingApprovalId,
+                               @Param("rejectionReason") String rejectionReason,
+                               @Param("executedAt") LocalDateTime executedAt,
+                               @Param("updatedAt") LocalDateTime updatedAt);
 }

@@ -95,18 +95,6 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
      */
     private static final String PLACEHOLDER_PLATFORM_WALLET_ADDRESS = "PLATFORM_HOT_WALLET";
 
-    /**
-     * signing 侧「审批未通过」状态码（executeApproved 响应）——确定未动账。
-     * <p>与 {@link #SIGNING_EXECUTION_CONFLICT} 一起是唯二可用于「安全重置防双花标记」的
-     * 确定性信号（设计见 V7 迁移与板 20261027-1830）。</p>
-     */
-    private static final int SIGNING_NOT_APPROVED = 5000;
-
-    /**
-     * signing 侧「并发执行冲突」（另一路已抢走执行权）状态码——本次确定未动账。
-     */
-    private static final int SIGNING_EXECUTION_CONFLICT = 5001;
-
     private final ApprovalPolicy approvalPolicy;
     private final SigningServiceFeignClient signingServiceClient;
     private final String platformWalletAddress;
@@ -414,7 +402,9 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
                 // 阶段3：按结果落 EXECUTED / AWAITING_APPROVAL / EXECUTED_UNVERIFIED / FAILED
                 (e, onChainResult) -> {
                     applyExecutionOutcome(e, onChainResult, approvalId);
-                    withdrawalRequestRepository.save(e);
+                    // 定向更新结果列，绝不整实体 save：阶段2 的异步线程可能刚提交
+                    // attempted 标记，整实体写回会把该列覆盖回 NULL（读-合并-写仍有窗口）。
+                    persistExecutionOutcome(e, approvalId);
                 });
 
         return WithdrawalRequestMapper.toDto(entity,
@@ -433,7 +423,7 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
                 OnChainResult failClosed = OnChainResult.failure(
                         "signing service client not configured; withdrawal aborted (fail-closed)", false);
                 applyExecutionOutcome(entity, failClosed, approvalId);
-                withdrawalRequestRepository.save(entity);
+                persistExecutionOutcome(entity, approvalId);
                 log.error("Withdrawal aborted (fail-closed): no signing service client, requestId={}", approvalId);
                 return WithdrawalRequestMapper.toDto(entity,
                         withdrawalApproverRepository.findByRequestId(approvalId));
@@ -448,13 +438,18 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
             entity.setStatus(WithdrawalRequest.WithdrawalStatus.EXECUTED_UNVERIFIED);
             entity.setRejectionReason("execution outcome indeterminate: " + e.getMessage()
                     + "; not treated as definitely-not-executed, manual reconciliation required");
-            withdrawalRequestRepository.save(entity);
+            try {
+                persistExecutionOutcome(entity, approvalId);
+            } catch (RuntimeException persistFailure) {
+                // 保留原始异常（它才是结果不明的根因），把持久化失败挂为 suppressed
+                e.addSuppressed(persistFailure);
+            }
             log.error("Withdrawal execution threw (outcome indeterminate, NOT recorded as not-executed): "
                     + "requestId={}", approvalId, e);
             throw e;
         }
-        WithdrawalRequestEntity saved = withdrawalRequestRepository.save(entity);
-        return WithdrawalRequestMapper.toDto(saved, withdrawalApproverRepository.findByRequestId(approvalId));
+        persistExecutionOutcome(entity, approvalId);
+        return WithdrawalRequestMapper.toDto(entity, withdrawalApproverRepository.findByRequestId(approvalId));
     }
 
     /**
@@ -511,10 +506,43 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
                     "destination address is not a valid base58 address (cannot derive toPubkeyHash): "
                             + e.getToAddress() + "; withdrawal aborted (fail-closed)", false);
         }
-        if (businessApprovalEnabled) {
-            return executeWithBusinessApproval(e, fromPubkey, toPubkeyHash);
+        // 首腿（无 signingApprovalId）同样必须在网络调用前原子 claim：
+        // 阶段3 失败或 Seata 全局回滚会把状态 CAS 退回 APPROVED，若首腿没有
+        // marker，重试会再次 signTransfer（该调用没有业务幂等键）⇒ 二次广播。
+        LocalDateTime attemptedAt = LocalDateTime.now();
+        int attemptClaimed = withdrawalRequestRepository
+                .claimSigningExecutionAttempt(e.getRequestId(), attemptedAt);
+        if (attemptClaimed != 1) {
+            return OnChainResult.executedUnverified(
+                    "signing execution attempt could not be claimed (already attempted or"
+                            + " request not found); manual reconciliation required", false);
         }
-        return legacyFirstLeg(e, fromPubkey, toPubkeyHash);
+        e.setSigningExecutionAttemptedAt(attemptedAt);
+
+        OnChainResult firstLegResult = businessApprovalEnabled
+                ? executeWithBusinessApproval(e, fromPubkey, toPubkeyHash)
+                : legacyFirstLeg(e, fromPubkey, toPubkeyHash);
+
+        // 确定未动账（FAILED）或 2001 仅创建审批（尚未广播）⇒ 释放 marker，
+        // 允许后续重试/推进；成功与结果不明都保留 marker。
+        if (firstLegResult.isFailed() || firstLegResult.isAwaitingApproval()) {
+            clearSigningAttemptMarker(e);
+        }
+        return firstLegResult;
+    }
+
+    /**
+     * 清除防双花 marker；数据库行不存在/更新失败时保留内存值并 WARN（fail-safe：
+     * 宁可下次保守判 UNVERIFIED，也不要在 marker 未清时假装可重试）。
+     */
+    private void clearSigningAttemptMarker(WithdrawalRequestEntity e) {
+        int cleared = withdrawalRequestRepository.clearSigningExecutionAttempt(e.getRequestId());
+        if (cleared == 1) {
+            e.setSigningExecutionAttemptedAt(null);
+        } else {
+            log.warn("failed to clear signing execution attempt marker (row missing): requestId={}",
+                    e.getRequestId());
+        }
     }
 
     /**
@@ -729,7 +757,8 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
      *       （{@code signingExecutionAttemptedAt} 非空），说明上次可能已广播只是响应丢失
      *       （signing 审批会因 TTL 超时从 {@code EXECUTING} 回退到 {@code APPROVED}），
      *       此时**不得重试**，判 {@code EXECUTED_UNVERIFIED} 交人工核对；
-     *       仅当 signing 明确告知「本次未动账」（5000/5001）时才清空标记允许下次重试</li>
+     *       仅当 signing 明确告知「本次未动账」（5000）时才清空标记允许下次重试；
+     *       5001 是并发冲突、另一路可能正在广播，整体属结果不明，保留标记</li>
      *   <li>{@code EXECUTED} → EXECUTED_UNVERIFIED（signing 已执行但本地无哈希 = 可能已动账，
      *       不得判 FAILED / 不得自动重放）</li>
      *   <li>{@code REJECTED/EXPIRED} 或审批已不存在（404/降级）→ FAILED（链上确认未动账，
@@ -768,15 +797,20 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
             case "EXECUTING":
                 return OnChainResult.awaitingApproval(signingApprovalId, false);
             case "APPROVED": {
-                if (entity.getSigningExecutionAttemptedAt() != null) {
-                    // 上次尝试过执行，signing 又回到 APPROVED ⇒ 上次可能已广播但结果丢失。
-                    // 不重试（防双花），交人工核对。
-                    // 注意这不是 FAILED：钱**可能已经出去**，记 FAILED 会让运维以为没出。
+                LocalDateTime attemptedAt = LocalDateTime.now();
+                // 先原子登记“已发起执行”：REQUIRES_NEW 在独立本地事务中提交，
+                // 阶段3 失败/本地回滚不会撤销它。生产路径在阶段2 异步线程执行，
+                // 该线程无 Seata XID ⇒ 全局回滚也不会 undo；若未来改为同步执行，
+                // 必须重新确认 XID 未绑定，否则 marker 可能成为全局分支被回滚。
+                // 未抢到标记说明另一执行者已在途或已广播。
+                int attemptClaimed = withdrawalRequestRepository
+                        .claimSigningExecutionAttempt(entity.getRequestId(), attemptedAt);
+                if (attemptClaimed != 1) {
                     return OnChainResult.executedUnverified(
-                            "signing approval returned to APPROVED after a prior execution attempt;"
-                                    + " possible prior broadcast, manual reconciliation required", false);
+                            "signing execution attempt could not be claimed (already attempted or"
+                                    + " request not found); manual reconciliation required", false);
                 }
-                entity.setSigningExecutionAttemptedAt(LocalDateTime.now());
+                entity.setSigningExecutionAttemptedAt(attemptedAt);
                 SigningResponses.Outcome outcome;
                 try {
                     outcome = SigningResponses.classify(
@@ -795,10 +829,11 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
                     return OnChainResult.success(outcome.txHash(), false);
                 }
                 if (isDefinitelyNotExecuted(outcome)) {
-                    // 5000（审批未通过）/ 5001（并发被另一路抢走）⇒ 本次确定未动账。
-                    // 必须清掉 attempted 标记：否则下一次推进会被误判成
-                    // 「上次可能已广播」而永久判死一笔从未广播的提现。
-                    entity.setSigningExecutionAttemptedAt(null);
+                    // 仅 5000（审批未通过）是确定未动账，清 marker 后允许下次推进，
+                    // 否则一笔从未广播的提现会被永久判死。
+                    // 5001（并发冲突）不清：另一路可能正在广播，整体属结果不明，
+                    // 保留 marker 走下面的 EXECUTED_UNVERIFIED。
+                    clearSigningAttemptMarker(entity);
                     return new OnChainResult(null, OnChainResult.Status.AWAITING_APPROVAL,
                             "executeApproved not completed: " + outcome.message(),
                             false, signingApprovalId);
@@ -821,14 +856,32 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
     /**
      * signing 侧是否明确告知「本次未动账」。
      *
-     * <p>只有 5000（审批未通过）与 5001（并发被抢）是确定的；其余（含响应为
-     * {@code null} 的网络失败）都属「结果不明」，必须保留
+     * <p>只有 5000（审批未通过）是确定的。5001（并发冲突）只说明<b>本次调用</b>
+     * 没执行，另一路可能正在广播，就整笔业务而言属「结果不明」——SDK
+     * {@code SigningResponses.declaresNotExecuted(5001)} 返回 false。其余
+     * （含响应为 {@code null} 的网络失败）同样属结果不明，必须保留
      * {@code signingExecutionAttemptedAt} 标记。</p>
      */
     private static boolean isDefinitelyNotExecuted(SigningResponses.Outcome outcome) {
-        Integer code = outcome.statusCode();
-        return code != null
-                && (code == SIGNING_NOT_APPROVED || code == SIGNING_EXECUTION_CONFLICT);
+        return outcome.statusCode() != null
+                && outcome.statusCode() == SigningResponses.STATUS_BUSINESS_FAIL;
+    }
+
+    /**
+     * 定向持久化执行结果列（status / txHash / approvalId / reason / executedAt）。
+     *
+     * <p>不使用整实体 {@code save()}：Hibernate merge 是全字段覆盖，会把阶段2
+     * 异步线程刚提交的 {@code signingExecutionAttemptedAt} 覆盖回 NULL。JPQL 批量
+     * UPDATE 只写结果列，marker 由 claim/clear 独立维护。</p>
+     */
+    private void persistExecutionOutcome(WithdrawalRequestEntity e, String requestId) {
+        int updated = withdrawalRequestRepository.updateExecutionOutcome(
+                requestId, e.getStatus(), e.getChainTxHash(), e.getSigningApprovalId(),
+                e.getRejectionReason(), e.getExecutedAt(), LocalDateTime.now());
+        if (updated != 1) {
+            throw new IllegalStateException(
+                    "withdrawal execution outcome not persisted (row missing): " + requestId);
+        }
     }
 
     /**

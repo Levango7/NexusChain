@@ -144,6 +144,29 @@ class DefaultWithdrawalApprovalServiceTest {
                     return 0;
                 });
 
+        // ---- 原子标记「已发起签名执行」（V7 防双花）----
+        when(withdrawalRequestRepository.claimSigningExecutionAttempt(anyString(), any()))
+                .thenAnswer(inv -> {
+                    String requestId = inv.getArgument(0);
+                    LocalDateTime now = inv.getArgument(1);
+                    WithdrawalRequestEntity e = requestStore.get(requestId);
+                    if (e != null && e.getSigningExecutionAttemptedAt() == null) {
+                        e.setSigningExecutionAttemptedAt(now);
+                        return 1;
+                    }
+                    return 0;
+                });
+        when(withdrawalRequestRepository.clearSigningExecutionAttempt(anyString()))
+                .thenAnswer(inv -> {
+                    WithdrawalRequestEntity e = requestStore.get(inv.getArgument(0));
+                    if (e != null) {
+                        e.setSigningExecutionAttemptedAt(null);
+                    }
+                    return 1;
+                });
+        when(withdrawalRequestRepository.updateExecutionOutcome(
+                anyString(), any(), any(), any(), any(), any(), any())).thenReturn(1);
+
         // ---- Mock WithdrawalApproverRepository ----
         when(withdrawalApproverRepository.findByRequestId(anyString())).thenAnswer(inv -> {
             String requestId = inv.getArgument(0);
