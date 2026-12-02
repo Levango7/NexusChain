@@ -94,6 +94,23 @@ class WithdrawalDoubleSpendGuardTest {
             }
             return 0;
         });
+        when(withdrawalRequestRepository.claimSigningExecutionAttempt(anyString(), any()))
+                .thenAnswer(inv -> {
+                    WithdrawalRequestEntity e = requestStore.get(inv.getArgument(0));
+                    if (e != null && e.getSigningExecutionAttemptedAt() == null) {
+                        e.setSigningExecutionAttemptedAt(inv.getArgument(1));
+                        return 1;
+                    }
+                    return 0;
+                });
+        when(withdrawalRequestRepository.clearSigningExecutionAttempt(anyString()))
+                .thenAnswer(inv -> {
+                    WithdrawalRequestEntity e = requestStore.get(inv.getArgument(0));
+                    if (e != null) {
+                        e.setSigningExecutionAttemptedAt(null);
+                    }
+                    return 1;
+                });
         when(withdrawalApproverRepository.findByRequestId(anyString()))
                 .thenReturn(new ArrayList<>(Collections.emptyList()));
 

@@ -413,6 +413,13 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
                 e -> executeOnChain(e),
                 // 阶段3：按结果落 EXECUTED / AWAITING_APPROVAL / EXECUTED_UNVERIFIED / FAILED
                 (e, onChainResult) -> {
+                    // 阶段2 可能在异步线程原子写入了 attempted 标记；阶段3 的整实体 save
+                    // 不得把该列覆盖回 NULL。先回读一次并合并标记（回读值优先于缺失）。
+                    WithdrawalRequestEntity fresh = withdrawalRequestRepository
+                            .findByRequestId(approvalId).orElse(null);
+                    if (fresh != null && e.getSigningExecutionAttemptedAt() == null) {
+                        e.setSigningExecutionAttemptedAt(fresh.getSigningExecutionAttemptedAt());
+                    }
                     applyExecutionOutcome(e, onChainResult, approvalId);
                     withdrawalRequestRepository.save(e);
                 });
@@ -776,7 +783,17 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
                             "signing approval returned to APPROVED after a prior execution attempt;"
                                     + " possible prior broadcast, manual reconciliation required", false);
                 }
-                entity.setSigningExecutionAttemptedAt(LocalDateTime.now());
+                LocalDateTime attemptedAt = LocalDateTime.now();
+                // 先原子登记“已发起执行”：独立本地事务提交，阶段2 超时/阶段3 失败/
+                // Seata 回滚都不会撤销它。未抢到标记说明另一执行者已在途或已广播。
+                int attemptClaimed = withdrawalRequestRepository
+                        .claimSigningExecutionAttempt(entity.getRequestId(), attemptedAt);
+                if (attemptClaimed != 1) {
+                    return OnChainResult.executedUnverified(
+                            "another execution already claimed the signing attempt;"
+                                    + " manual reconciliation required", false);
+                }
+                entity.setSigningExecutionAttemptedAt(attemptedAt);
                 SigningResponses.Outcome outcome;
                 try {
                     outcome = SigningResponses.classify(
@@ -798,6 +815,7 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
                     // 5000（审批未通过）/ 5001（并发被另一路抢走）⇒ 本次确定未动账。
                     // 必须清掉 attempted 标记：否则下一次推进会被误判成
                     // 「上次可能已广播」而永久判死一笔从未广播的提现。
+                    withdrawalRequestRepository.clearSigningExecutionAttempt(entity.getRequestId());
                     entity.setSigningExecutionAttemptedAt(null);
                     return new OnChainResult(null, OnChainResult.Status.AWAITING_APPROVAL,
                             "executeApproved not completed: " + outcome.message(),

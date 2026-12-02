@@ -64,4 +64,27 @@ public interface WithdrawalRequestRepository extends JpaRepository<WithdrawalReq
     int compareAndSetStatus(@Param("requestId") String requestId,
                             @Param("from") WithdrawalRequest.WithdrawalStatus from,
                             @Param("to") WithdrawalRequest.WithdrawalStatus to);
+
+    /**
+     * 原子登记「已发起签名执行尝试」标记（防双花关键不变量）。
+     *
+     * <p>只在标记为空时写入，返回 1 表示本次调用取得广播权；0 表示别的线程/进程
+     * 已经登记过尝试。该 UPDATE 在独立本地事务立即提交，**不依赖阶段3 是否成功**，
+     * 也不会被 Seata 全局回滚撤销。调用方必须在真正调用 signing 之前执行它。</p>
+     */
+    @org.springframework.transaction.annotation.Transactional
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("UPDATE WithdrawalRequestEntity r SET r.signingExecutionAttemptedAt = :now "
+            + "WHERE r.requestId = :requestId AND r.signingExecutionAttemptedAt IS NULL")
+    int claimSigningExecutionAttempt(@Param("requestId") String requestId,
+                                     @Param("now") java.time.LocalDateTime now);
+
+    /**
+     * 清除「已发起签名执行尝试」标记：仅当 signing 明确返回 5000/5001（确定未动账）时调用。
+     */
+    @org.springframework.transaction.annotation.Transactional
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("UPDATE WithdrawalRequestEntity r SET r.signingExecutionAttemptedAt = NULL "
+            + "WHERE r.requestId = :requestId")
+    int clearSigningExecutionAttempt(@Param("requestId") String requestId);
 }
