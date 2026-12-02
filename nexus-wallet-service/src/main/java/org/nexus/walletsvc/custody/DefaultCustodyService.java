@@ -15,6 +15,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.math.BigDecimal;
 import java.util.UUID;
@@ -170,6 +171,13 @@ public class DefaultCustodyService implements CustodyService {
 
     @Override
     public String withdrawFromCold(String address, BigDecimal amount, String approvalId) {
+        // 强制「审批调用不在事务内」：若被事务方法包围，executeApprovedWithdrawal 的
+        // 状态 CAS 会加入外层事务并持有行锁，阶段2 异步 claim（REQUIRES_NEW）自锁。
+        if (TransactionSynchronizationManager.isActualTransactionActive()) {
+            throw new IllegalStateException(
+                    "withdrawFromCold must be called outside a transaction;"
+                            + " wrap only the balance transfer, not the approval call");
+        }
         if (address == null || address.isEmpty()) {
             throw new IllegalArgumentException("cold wallet address is required");
         }
@@ -241,7 +249,7 @@ public class DefaultCustodyService implements CustodyService {
      * <p><b>为什么是 public</b>：Spring 的 {@code @Transactional} 不拦截 private
      * 自调用。{@link #withdrawFromCold} 已改为无事务方法，审批完成后通过自身代理
      * 调用本方法以开启独立事务；若改回 private，注解会静默失效（#807 复验 Important 3）。
-     * 从 {@link #rebalance}/{@link #depositToCold} 直接调用时，本方法加入外层事务。</p>
+     * 从 {@link #rebalance} 直接调用时，本方法加入外层事务。</p>
      */
     @Transactional(noRollbackFor = CustodyTransferUnverifiedException.class)
     public String transferColdToHotInternal(String address, BigDecimal amount) {

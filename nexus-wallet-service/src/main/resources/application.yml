@@ -37,7 +37,8 @@ spring:
             connect-timeout: 3000
             read-timeout: 10000
             logger-level: BASIC
-          nexus-signing-service:
+          # 键必须是 @FeignClient 的 contextId（有 contextId 时 Spring 不用 name）。
+          signingServiceFeignClient:
             connect-timeout: 2000
             read-timeout: 8000
       compression:
@@ -199,7 +200,7 @@ feign:
   # 注意：当前模块没有读取 feign.tls.* 的 Java 代码，本块保留为部署契约占位，
   # 真正启用 mTLS 前必须在 Feign 客户端装配层消费这些字段并做 fail-fast 校验。
   tls:
-    enabled: ${FEIGN_TLS_ENABLED:true}
+    enabled: ${FEIGN_TLS_ENABLED:false}
     key-store-path: ${FEIGN_KEYSTORE_PATH:}
     key-store-password: ${FEIGN_KEYSTORE_PASSWORD:}
     trust-store-path: ${FEIGN_TRUSTSTORE_PATH:}

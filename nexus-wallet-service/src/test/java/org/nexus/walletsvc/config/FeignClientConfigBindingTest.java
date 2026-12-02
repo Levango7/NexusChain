@@ -25,9 +25,11 @@ class FeignClientConfigBindingTest {
     @DisplayName("签名 Feign 客户端的 2s/8s 超时与默认 3s/10s 真正绑定")
     void signingClientTimeoutsAreBound() {
         assertNotNull(properties.getConfig(), "FeignClientProperties 未装配");
+        // SigningServiceFeignClient 声明了 contextId=signingServiceFeignClient；
+        // 有 contextId 时 Spring Cloud 按 contextId 查 per-client 配置，而不是 name。
         FeignClientProperties.FeignClientConfiguration signing =
-                properties.getConfig().get("nexus-signing-service");
-        assertNotNull(signing, "nexus-signing-service 的 Feign 配置未绑定");
+                properties.getConfig().get("signingServiceFeignClient");
+        assertNotNull(signing, "signingServiceFeignClient(contextId) 的 Feign 配置未绑定");
         assertEquals(2000, signing.getConnectTimeout());
         assertEquals(8000, signing.getReadTimeout());
 
