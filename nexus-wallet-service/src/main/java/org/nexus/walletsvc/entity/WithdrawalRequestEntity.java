@@ -90,7 +90,9 @@ public class WithdrawalRequestEntity {
      * <p>signing 审批会因 TTL 超时从 {@code EXECUTING} 回退到 {@code APPROVED}。
      * 若上次执行其实已广播、只是响应丢失，直接重试会二次放款。该字段非空时，
      * 推进逻辑不再盲目重试，而是判 {@code EXECUTED_UNVERIFIED} 交人工核对；
-     * 若 signing 明确告知「本次未动账」（5000/5001）则清空本字段。</p>
+     * 仅当 signing 明确告知「本次未动账且审批处于非执行态」（5000 + status ∈
+     * PENDING/REJECTED/EXPIRED）时清空本字段。5001 是并发冲突、另一路可能正在
+     * 广播，必须保留。</p>
      *
      * <p>可空：历史数据与「尚未尝试执行」的记录均为 null，行为与加列前一致。</p>
      */

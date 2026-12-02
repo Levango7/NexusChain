@@ -165,7 +165,7 @@ class DefaultWithdrawalApprovalServiceTest {
                     return 1;
                 });
         when(withdrawalRequestRepository.persistAwaitingApprovalAndClearAttempt(
-                anyString(), anyString(), any(), any())).thenAnswer(inv -> {
+                anyString(), anyString(), any(), any(), any())).thenAnswer(inv -> {
                     WithdrawalRequestEntity e = requestStore.get(inv.getArgument(0));
                     if (e != null) {
                         WithdrawalRequest.WithdrawalStatus status = inv.getArgument(2);
@@ -542,14 +542,11 @@ class DefaultWithdrawalApprovalServiceTest {
         when(signingServiceClient.signTransfer(any(), any(), any()))
                 .thenThrow(new RuntimeException("signing-service unavailable"));
 
-        RuntimeException ex = assertThrows(RuntimeException.class,
-                () -> service.executeApprovedWithdrawal(request.getRequestId()));
-        assertTrue(ex.getMessage().contains("signing-service unavailable"));
-        // 留痕已落库：save 至少被调用 1 次（含 requestWithdrawal/approve/catch 块）
-        verify(withdrawalRequestRepository, atLeast(1)).save(any(WithdrawalRequestEntity.class));
-        WithdrawalRequestEntity finalEntity = requestStore.get(request.getRequestId());
-        assertEquals(WithdrawalRequest.WithdrawalStatus.EXECUTED_UNVERIFIED, finalEntity.getStatus());
-        assertNotEquals(WithdrawalRequest.WithdrawalStatus.FAILED, finalEntity.getStatus(),
+        // 首腿现在与 A2 腿一致：异常在 executeOnChain 内被翻译为 UNVERIFIED 并返回，
+        // 不再向外抛出（三阶段模板本来也会把阶段2 异常归一为 UNVERIFIED）。
+        WithdrawalRequest executed = service.executeApprovedWithdrawal(request.getRequestId());
+        assertEquals(WithdrawalRequest.WithdrawalStatus.EXECUTED_UNVERIFIED, executed.getStatus());
+        assertNotEquals(WithdrawalRequest.WithdrawalStatus.FAILED, executed.getStatus(),
                 "抛异常不得记「确定未动账」的终态 FAILED");
     }
 
@@ -565,12 +562,8 @@ class DefaultWithdrawalApprovalServiceTest {
         when(signingServiceClient.signTransfer(any(), any(), any()))
                 .thenThrow(new RuntimeException("feign.FeignException: signing-service 500"));
 
-        RuntimeException ex = assertThrows(RuntimeException.class,
-                () -> service.executeApprovedWithdrawal(request.getRequestId()));
-        assertTrue(ex.getMessage().contains("signing-service 500"));
-        verify(withdrawalRequestRepository, atLeast(1)).save(any(WithdrawalRequestEntity.class));
-        WithdrawalRequestEntity finalEntity = requestStore.get(request.getRequestId());
-        assertEquals(WithdrawalRequest.WithdrawalStatus.EXECUTED_UNVERIFIED, finalEntity.getStatus());
+        WithdrawalRequest executed = service.executeApprovedWithdrawal(request.getRequestId());
+        assertEquals(WithdrawalRequest.WithdrawalStatus.EXECUTED_UNVERIFIED, executed.getStatus());
     }
 
     @Test

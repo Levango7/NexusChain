@@ -124,7 +124,7 @@ class WithdrawalDoubleSpendGuardTest {
                     return 1;
                 });
         when(withdrawalRequestRepository.persistAwaitingApprovalAndClearAttempt(
-                anyString(), anyString(), any(), any())).thenAnswer(inv -> {
+                anyString(), anyString(), any(), any(), any())).thenAnswer(inv -> {
                     WithdrawalRequestEntity e = requestStore.get(inv.getArgument(0));
                     if (e != null) {
                         WithdrawalRequest.WithdrawalStatus status = inv.getArgument(2);
@@ -229,7 +229,7 @@ class WithdrawalDoubleSpendGuardTest {
         when(signingServiceClient.getApprovalStatus(SIGNING_APPROVAL_ID))
                 .thenReturn(approvalStatusEnvelope("APPROVED"));
         when(signingServiceClient.executeApproved(SIGNING_APPROVAL_ID))
-                .thenReturn(envelope(5000, null, "approval rejected by signers"));
+                .thenReturn(envelopeWithStatus(5000, "REJECTED", "approval rejected by signers"));
 
         service.executeApprovedWithdrawal(REQ_ID);
 
@@ -371,7 +371,7 @@ class WithdrawalDoubleSpendGuardTest {
         assertNull(e.getSigningExecutionAttemptedAt(),
                 "2001 尚未广播；若保留 marker，resume 会永远判 UNVERIFIED");
         verify(withdrawalRequestRepository).persistAwaitingApprovalAndClearAttempt(
-                anyString(), anyString(), any(), any());
+                anyString(), anyString(), any(), any(), any());
     }
 
     @Test
@@ -436,7 +436,8 @@ class WithdrawalDoubleSpendGuardTest {
 
         feign.FeignException failure = org.mockito.Mockito.mock(feign.FeignException.class);
         when(failure.content()).thenReturn(
-                "{\"statusCode\":5000,\"message\":\"approval rejected by signers\"}"
+                ("{\"statusCode\":5000,\"status\":\"REJECTED\","
+                        + "\"message\":\"approval rejected by signers\"}")
                         .getBytes(java.nio.charset.StandardCharsets.UTF_8));
         when(failure.getMessage()).thenReturn("status 500 reading SigningServiceFeignClient#executeApproved");
         when(signingServiceClient.executeApproved(SIGNING_APPROVAL_ID)).thenThrow(failure);
@@ -447,6 +448,138 @@ class WithdrawalDoubleSpendGuardTest {
                 "Feign 信封里的 5000 与 200+5000 同义：确定未动账，保持待审批");
         assertNull(e.getSigningExecutionAttemptedAt());
         verify(withdrawalRequestRepository).clearSigningExecutionAttempt(REQ_ID);
+    }
+
+    @Test
+    @DisplayName("5000 + status=EXECUTING（另一路执行中）：保留 marker，落 UNVERIFIED")
+    void resume_5000Executing_keepsAttempted() {
+        WithdrawalRequestEntity e = seedAwaitingWithAttempt();
+        e.setSigningExecutionAttemptedAt(null);
+        when(signingServiceClient.getApprovalStatus(SIGNING_APPROVAL_ID))
+                .thenReturn(approvalStatusEnvelope("APPROVED"));
+        when(signingServiceClient.executeApproved(SIGNING_APPROVAL_ID))
+                .thenReturn(envelopeWithStatus(5000, "EXECUTING", "approval is executing elsewhere"));
+
+        service.executeApprovedWithdrawal(REQ_ID);
+
+        assertEquals(WithdrawalRequest.WithdrawalStatus.EXECUTED_UNVERIFIED, e.getStatus(),
+                "5000 只在审批确为非执行态时才等于确定未动账");
+        assertNotNull(e.getSigningExecutionAttemptedAt());
+        verify(withdrawalRequestRepository, never()).clearSigningExecutionAttempt(anyString());
+    }
+
+    @Test
+    @DisplayName("首腿 2001 原子落库返回 0：保留 marker，落 UNVERIFIED")
+    void firstLeg_awaitingApprovalPersistZero_keepsMarker() {
+        WithdrawalRequestEntity e = seedFirstLeg();
+        Map<String, Object> pending = new HashMap<>();
+        pending.put("statusCode", 2001);
+        pending.put("approvalId", SIGNING_APPROVAL_ID);
+        when(signingServiceClient.signTransfer(anyString(), anyString(), any())).thenReturn(pending);
+        when(withdrawalRequestRepository.persistAwaitingApprovalAndClearAttempt(
+                anyString(), anyString(), any(), any(), any())).thenReturn(0);
+
+        service.executeApprovedWithdrawal(REQ_ID);
+
+        assertEquals(WithdrawalRequest.WithdrawalStatus.EXECUTED_UNVERIFIED, e.getStatus());
+        assertNotNull(e.getSigningExecutionAttemptedAt());
+        verify(withdrawalRequestRepository, never()).clearSigningExecutionAttempt(anyString());
+    }
+
+    @Test
+    @DisplayName("claim 后重读：拿到并发首腿写入的 approvalId，走 resume 而非第二次 signTransfer")
+    void claimRereadsApprovalIdWrittenByConcurrentFirstLeg() {
+        WithdrawalRequestEntity store = seedFirstLeg();
+        store.setStatus(WithdrawalRequest.WithdrawalStatus.EXECUTING);
+        final WithdrawalRequestEntity staleSnapshot = copyOf(store);
+        java.util.concurrent.atomic.AtomicInteger reads =
+                new java.util.concurrent.atomic.AtomicInteger();
+        when(withdrawalRequestRepository.findByRequestId(REQ_ID)).thenAnswer(inv ->
+                Optional.of(reads.incrementAndGet() == 1 ? staleSnapshot : store));
+        when(withdrawalRequestRepository.compareAndSetStatus(anyString(), any(), any()))
+                .thenAnswer(inv -> {
+                    WithdrawalRequest.WithdrawalStatus from = inv.getArgument(1);
+                    WithdrawalRequest.WithdrawalStatus to = inv.getArgument(2);
+                    if (from == WithdrawalRequest.WithdrawalStatus.APPROVED) {
+                        return 0; // 另一路已把状态推进到 EXECUTING
+                    }
+                    if (from == WithdrawalRequest.WithdrawalStatus.AWAITING_APPROVAL) {
+                        // 并发首腿在此刻原子写入 approvalId 并置 AWAITING
+                        store.setStatus(to);
+                        store.setSigningApprovalId(SIGNING_APPROVAL_ID);
+                        return 1;
+                    }
+                    return 0;
+                });
+        when(signingServiceClient.getApprovalStatus(SIGNING_APPROVAL_ID))
+                .thenReturn(approvalStatusEnvelope("APPROVED"));
+        when(signingServiceClient.executeApproved(SIGNING_APPROVAL_ID))
+                .thenReturn(envelope(2000, "0xhash-reread", null));
+
+        service.executeApprovedWithdrawal(REQ_ID);
+
+        assertEquals(WithdrawalRequest.WithdrawalStatus.EXECUTED, store.getStatus());
+        verify(signingServiceClient, never()).signTransfer(anyString(), anyString(), any());
+        verify(signingServiceClient).executeApproved(SIGNING_APPROVAL_ID);
+    }
+
+    private static Map<String, Object> envelopeWithStatus(int code, String status, String message) {
+        Map<String, Object> m = envelope(code, null, message);
+        m.put("status", status);
+        return m;
+    }
+
+    private static WithdrawalRequestEntity copyOf(WithdrawalRequestEntity src) {
+        WithdrawalRequestEntity copy = new WithdrawalRequestEntity();
+        copy.setRequestId(src.getRequestId());
+        copy.setToAddress(src.getToAddress());
+        copy.setAmount(src.getAmount());
+        copy.setCurrency(src.getCurrency());
+        copy.setStatus(src.getStatus());
+        copy.setRequiredApprovers(src.getRequiredApprovers());
+        copy.setApprovedCount(src.getApprovedCount());
+        copy.setSigningApprovalId(src.getSigningApprovalId());
+        copy.setSigningExecutionAttemptedAt(src.getSigningExecutionAttemptedAt());
+        return copy;
+    }
+
+    @Test
+    @DisplayName("首腿 FeignException 信封 5000：落 FAILED 并清 marker")
+    void firstLeg_feign5000_failsAndClearsMarker() {
+        WithdrawalRequestEntity e = seedFirstLeg();
+        feign.FeignException failure = feignFailure(
+                "{\"statusCode\":5000,\"message\":\"tx build failed\"}");
+        when(signingServiceClient.signTransfer(anyString(), anyString(), any()))
+                .thenThrow(failure);
+
+        service.executeApprovedWithdrawal(REQ_ID);
+
+        assertEquals(WithdrawalRequest.WithdrawalStatus.FAILED, e.getStatus());
+        assertNull(e.getSigningExecutionAttemptedAt());
+        verify(withdrawalRequestRepository).clearSigningExecutionAttempt(REQ_ID);
+    }
+
+    @Test
+    @DisplayName("首腿 FeignException 信封 5001：保留 marker，落 UNVERIFIED")
+    void firstLeg_feign5001_keepsMarker() {
+        WithdrawalRequestEntity e = seedFirstLeg();
+        feign.FeignException failure = feignFailure(
+                "{\"statusCode\":5001,\"message\":\"execution conflict\"}");
+        when(signingServiceClient.signTransfer(anyString(), anyString(), any()))
+                .thenThrow(failure);
+
+        service.executeApprovedWithdrawal(REQ_ID);
+
+        assertEquals(WithdrawalRequest.WithdrawalStatus.EXECUTED_UNVERIFIED, e.getStatus());
+        assertNotNull(e.getSigningExecutionAttemptedAt());
+        verify(withdrawalRequestRepository, never()).clearSigningExecutionAttempt(anyString());
+    }
+
+    private static feign.FeignException feignFailure(String body) {
+        feign.FeignException failure = org.mockito.Mockito.mock(feign.FeignException.class);
+        when(failure.content()).thenReturn(body.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        when(failure.getMessage()).thenReturn("signing-service returned an error envelope");
+        return failure;
     }
 
     /** 无资源事务管理器：仅让 TransactionTemplate 能开始/提交空事务，测试不依赖真实 DB。 */

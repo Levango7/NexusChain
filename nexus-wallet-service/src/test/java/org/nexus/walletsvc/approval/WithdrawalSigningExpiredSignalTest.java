@@ -119,7 +119,7 @@ class WithdrawalSigningExpiredSignalTest {
                     return 1;
                 });
         when(withdrawalRequestRepository.persistAwaitingApprovalAndClearAttempt(
-                anyString(), anyString(), any(), any())).thenAnswer(inv -> {
+                anyString(), anyString(), any(), any(), any())).thenAnswer(inv -> {
                     WithdrawalRequestEntity e = requestStore.get(inv.getArgument(0));
                     if (e != null) {
                         WithdrawalRequest.WithdrawalStatus status = inv.getArgument(2);

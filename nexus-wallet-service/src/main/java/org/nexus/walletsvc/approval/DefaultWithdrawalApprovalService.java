@@ -368,7 +368,12 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
             throw new IllegalStateException(
                     "withdrawal is not claimable (concurrent execution or wrong status): status=" + current);
         }
-        // 让内存实体与库内状态一致（批量 UPDATE 绕过了持久化上下文；阶段3会再覆盖为 EXECUTED/FAILED）
+        // CAS 成功后重新读取实体：本线程的初始读取发生在 CAS 之前，另一路首腿可能在
+        // 此间原子写入了 signingApprovalId 并把状态置为 AWAITING；继续用陈旧快照会
+        // 跳过 resume、再次 signTransfer 并创建第二个审批。重读后再进入阶段2。
+        entity = withdrawalRequestRepository.findByRequestId(approvalId)
+                .orElseThrow(() -> new IllegalStateException(
+                        "withdrawal disappeared after claim: " + approvalId));
         entity.setStatus(WithdrawalRequest.WithdrawalStatus.EXECUTING);
 
         // P2-F3：使用三阶段执行模板
@@ -401,10 +406,14 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
                 e -> executeOnChain(e),
                 // 阶段3：按结果落 EXECUTED / AWAITING_APPROVAL / EXECUTED_UNVERIFIED / FAILED
                 (e, onChainResult) -> {
+                    boolean alreadyPersistedAwaiting = alreadyPersistedAwaiting(e, onChainResult);
                     applyExecutionOutcome(e, onChainResult, approvalId);
-                    // 定向更新结果列，绝不整实体 save：阶段2 的异步线程可能刚提交
-                    // attempted 标记，整实体写回会把该列覆盖回 NULL（读-合并-写仍有窗口）。
-                    persistExecutionOutcome(e, approvalId);
+                    // 首腿 2001 的 AWAITING+approvalId+marker 已由阶段2 的 REQUIRES_NEW
+                    // 原子提交；阶段3 不能再写一次，否则会把并发 resume 线程刚写的
+                    // EXECUTED/UNVERIFIED 覆盖回 AWAITING。其余路径照常定向更新。
+                    if (!alreadyPersistedAwaiting) {
+                        persistExecutionOutcome(e, approvalId);
+                    }
                 });
 
         return WithdrawalRequestMapper.toDto(entity,
@@ -429,7 +438,12 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
                         withdrawalApproverRepository.findByRequestId(approvalId));
             }
             OnChainResult result = executeOnChain(entity);
+            boolean alreadyPersistedAwaiting = alreadyPersistedAwaiting(entity, result);
             applyExecutionOutcome(entity, result, approvalId);
+            if (alreadyPersistedAwaiting) {
+                return WithdrawalRequestMapper.toDto(entity,
+                        withdrawalApproverRepository.findByRequestId(approvalId));
+            }
         } catch (Exception e) {
             // P1-F3：先落库留痕再重抛（这条降级路径保留重抛语义）。
             // 2026-11-01 fail-closed 收敛：这里收到的是**逃逸出链上调用的异常**
@@ -540,11 +554,16 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
             }
             int persisted = withdrawalRequestRepository.persistAwaitingApprovalAndClearAttempt(
                     e.getRequestId(), approvalId,
-                    WithdrawalRequest.WithdrawalStatus.AWAITING_APPROVAL, LocalDateTime.now());
+                    WithdrawalRequest.WithdrawalStatus.AWAITING_APPROVAL,
+                    WithdrawalRequest.WithdrawalStatus.EXECUTING,
+                    LocalDateTime.now());
             if (persisted != 1) {
+                log.error("signing approval created but its id could not be persisted atomically:"
+                                + " requestId={}, approvalId={}", e.getRequestId(), approvalId);
                 return OnChainResult.executedUnverified(
-                        "signing approval created but its id could not be persisted atomically;"
-                                + " manual reconciliation required", false);
+                        "signing approval created but its id could not be persisted atomically"
+                                + " (approvalId=" + approvalId + "); manual reconciliation required",
+                        false);
             }
             e.setSigningApprovalId(approvalId);
             e.setStatus(WithdrawalRequest.WithdrawalStatus.AWAITING_APPROVAL);
@@ -615,10 +634,28 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
      * 若记 FAILED 就可能被人工重提 ⇒ 与那条孤儿审批构成二次出款。</p>
      */
     private OnChainResult legacyFirstLeg(WithdrawalRequestEntity e, String fromPubkey, String toPubkeyHash) {
-        SigningResponses.Outcome outcome = SigningResponses.classify(signingServiceClient.signTransfer(
-                fromPubkey,
-                toPubkeyHash,
-                e.getAmount()));
+        SigningResponses.Outcome outcome;
+        try {
+            outcome = SigningResponses.classify(signingServiceClient.signTransfer(
+                    fromPubkey,
+                    toPubkeyHash,
+                    e.getAmount()));
+        } catch (RuntimeException signFailure) {
+            // Feign 非 2xx + 业务信封（熔断未启用时的生产路径）：与 A2 腿共用
+            // SigningResponses 判据。5000/4000/4030 = 确定未动账 ⇒ FAILED；
+            // 5001/5003/未知码/无响应体 = 结果不明 ⇒ UNVERIFIED。
+            Map<String, Object> failureEnvelope = signingFailureEnvelope(signFailure);
+            Integer failureCode = SigningResponses.statusCode(failureEnvelope);
+            if (SigningResponses.declaresNotExecuted(failureCode)) {
+                return OnChainResult.failure(
+                        "signing transfer failed (" + failureCode
+                                + "; confirmed not executed by signing): " + signFailure.getMessage(), false);
+            }
+            return OnChainResult.executedUnverified(
+                    "signing transfer outcome unknown (code=" + failureCode + "): "
+                            + signFailure.getMessage()
+                            + "; possible prior broadcast, manual reconciliation required", false);
+        }
         if (outcome.isExecuted()) {
             return OnChainResult.success(outcome.txHash(), false);
         }
@@ -760,12 +797,17 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
      * @return 响应体信封中的 statusCode；null 表示不可解析
      */
     private static Integer signingFailureStatusCode(Throwable failure) {
+        return SigningResponses.statusCode(signingFailureEnvelope(failure));
+    }
+
+    /** 从 FeignException 响应体解析业务信封；无响应体/非 Feign 异常/非法 JSON 返回 null。 */
+    private static Map<String, Object> signingFailureEnvelope(Throwable failure) {
         if (!(failure instanceof feign.FeignException)) {
             return null;
         }
         byte[] body = ((feign.FeignException) failure).content();
         return body == null ? null
-                : SigningResponses.statusCode(new String(body, java.nio.charset.StandardCharsets.UTF_8));
+                : SigningResponses.envelope(new String(body, java.nio.charset.StandardCharsets.UTF_8));
     }
 
     /**
@@ -833,27 +875,28 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
                                     + " request not found); manual reconciliation required", false);
                 }
                 entity.setSigningExecutionAttemptedAt(attemptedAt);
+                Map<String, Object> executionResponse;
                 SigningResponses.Outcome outcome;
                 try {
-                    outcome = SigningResponses.classify(
-                            signingServiceClient.executeApproved(signingApprovalId));
+                    executionResponse = signingServiceClient.executeApproved(signingApprovalId);
+                    outcome = SigningResponses.classify(executionResponse);
                 } catch (RuntimeException e) {
                     // signing 以 HTTP 非 2xx + JSON 信封返回业务失败（Feign 转成异常）：
-                    // 若信封明确是 5000（审批未通过，确定未动账），清 marker 并保持待审批；
-                    // 这与正常 200 + 5000 的信封路径共用同一张 fail-closed 词表。
-                    Integer failureCode = signingFailureStatusCode(e);
-                    if (isDefinitelyNotExecuted(failureCode)) {
+                    // 仅当信封显式带「审批未通过且当前状态确为非执行态」时清 marker；
+                    // 5001/EXECUTING/EXECUTED/无 status/连接超时都属结果不明。
+                    Map<String, Object> failureEnvelope = signingFailureEnvelope(e);
+                    if (isDefinitelyNotExecutedExecution(failureEnvelope)) {
                         clearSigningAttemptMarker(entity);
-                        log.warn("executeApproved 明确失败（5000，确定未动账，清 marker）:"
+                        log.warn("executeApproved 明确失败（5000 + 非执行态，清 marker）:"
                                         + " signingApprovalId={}, error={}",
                                 signingApprovalId, e.getMessage());
                         return new OnChainResult(null, OnChainResult.Status.AWAITING_APPROVAL,
                                 "executeApproved not completed (5000; confirmed not executed): "
                                         + e.getMessage(), false, signingApprovalId);
                     }
-                    // 其余异常（5001/未知码/无响应体/连接超时）：执行请求可能已发出，
-                    // 结果不明 ⇒ 必须落 EXECUTED_UNVERIFIED，不能冒泡到三阶段模板的 catch
-                    // 被记成「确定没出」的 FAILED。
+                    // 其余异常（5001/EXECUTING/未知码/无响应体/连接超时）：执行请求可能
+                    // 已发出，结果不明 ⇒ 必须落 EXECUTED_UNVERIFIED，不能冒泡到三阶段模板
+                    // 的 catch 被记成「确定没出」的 FAILED。
                     log.error("executeApproved threw: signingApprovalId={}, error={}",
                             signingApprovalId, e.getMessage(), e);
                     return OnChainResult.executedUnverified(
@@ -863,11 +906,11 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
                 if (outcome.isExecuted()) {
                     return OnChainResult.success(outcome.txHash(), false);
                 }
-                if (isDefinitelyNotExecuted(outcome)) {
-                    // 仅 5000（审批未通过）是确定未动账，清 marker 后允许下次推进，
-                    // 否则一笔从未广播的提现会被永久判死。
-                    // 5001（并发冲突）不清：另一路可能正在广播，整体属结果不明，
-                    // 保留 marker 走下面的 EXECUTED_UNVERIFIED。
+                if (isDefinitelyNotExecutedExecution(executionResponse)) {
+                    // 签名服务对任何非 APPROVED 状态都可能返回 5000（含 EXECUTING/EXECUTED），
+                    // MPC TIMEOUT 也会映射成 5000。只有信封显式 status ∈
+                    // PENDING/REJECTED/EXPIRED 才能确认本次没有执行并清 marker；
+                    // EXECUTING/EXECUTED/缺 status 一律保留 marker 交人工。
                     clearSigningAttemptMarker(entity);
                     return new OnChainResult(null, OnChainResult.Status.AWAITING_APPROVAL,
                             "executeApproved not completed: " + outcome.message(),
@@ -889,21 +932,28 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
     }
 
     /**
-     * signing 侧是否明确告知「本次未动账」。
+     * `executeApproved` 的信封是否明确表示「本次调用没有执行，且审批当前不在执行态」。
      *
-     * <p>只有 5000（审批未通过）是确定的。5001（并发冲突）只说明<b>本次调用</b>
-     * 没执行，另一路可能正在广播，就整笔业务而言属「结果不明」——SDK
-     * {@code SigningResponses.declaresNotExecuted(5001)} 返回 false。其余
-     * （含响应为 {@code null} 的网络失败）同样属结果不明，必须保留
-     * {@code signingExecutionAttemptedAt} 标记。</p>
+     * <p>不能只看 5000：signing 的 sign-approved 端点对任何非 APPROVED 状态（包括
+     * EXECUTING / EXECUTED）都返回顶层 {@code statusCode=5000} + {@code status}；
+     * MPC TIMEOUT 还会被映射成 504+5000 且没有 status。只有信封显式带顶层 status ∈
+     * {PENDING, REJECTED, EXPIRED} 才能确认没有执行并安全清 marker；
+     * EXECUTING/EXECUTED/缺 status 一律按结果不明处理，保留 marker。</p>
      */
-    private static boolean isDefinitelyNotExecuted(SigningResponses.Outcome outcome) {
-        return isDefinitelyNotExecuted(outcome.statusCode());
-    }
-
-    /** 状态码维度：仅 5000 是「确定未动账」；5001 与未知码都属结果不明。 */
-    private static boolean isDefinitelyNotExecuted(Integer statusCode) {
-        return statusCode != null && statusCode == SigningResponses.STATUS_BUSINESS_FAIL;
+    private static boolean isDefinitelyNotExecutedExecution(Map<String, Object> response) {
+        if (response == null
+                || !Integer.valueOf(SigningResponses.STATUS_BUSINESS_FAIL)
+                        .equals(SigningResponses.statusCode(response))) {
+            return false;
+        }
+        Object rawStatus = response.get("status");
+        if (rawStatus == null) {
+            return false;
+        }
+        String approvalState = rawStatus.toString().trim().toUpperCase(java.util.Locale.ROOT);
+        return "PENDING".equals(approvalState)
+                || "REJECTED".equals(approvalState)
+                || "EXPIRED".equals(approvalState);
     }
 
     /**
@@ -921,6 +971,21 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
             throw new IllegalStateException(
                     "withdrawal execution outcome not persisted (row missing): " + requestId);
         }
+    }
+
+    /**
+     * 阶段2 是否已把 AWAITING+approvalId+marker 清空原子提交（首腿 2001 路径）。
+     *
+     * <p>必须在 {@code applyExecutionOutcome} 改内存状态之前判断：首腿 2001 在
+     * {@code executeOnChain} 内已设置 AWAITING/approvalId/清 marker；阶段3 若再写
+     * 一次，会与并发 resume 线程的 EXECUTED/UNVERIFIED 终态竞争。</p>
+     */
+    private static boolean alreadyPersistedAwaiting(WithdrawalRequestEntity e, OnChainResult result) {
+        return result.isAwaitingApproval()
+                && e.getStatus() == WithdrawalRequest.WithdrawalStatus.AWAITING_APPROVAL
+                && e.getSigningApprovalId() != null
+                && !e.getSigningApprovalId().isBlank()
+                && e.getSigningExecutionAttemptedAt() == null;
     }
 
     /**

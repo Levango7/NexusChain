@@ -39,10 +39,11 @@ import java.util.Map;
  *
  * <p>业务失败信封透传（A2 §7.5 决策一，2026-10-29）：signing 以 HTTP 非 2xx 携 JSON
  * 信封返回业务失败，经熔断器转成降级时，{@code signTransfer} /
- * {@code signTransferWithBusinessApproval} 从 FeignException 响应体解析出已定义
- * statusCode 并把信封返回给调用方，使「明确未动账」码能被判 FAILED（与异常路径
- * 共用 {@link SigningResponses} 同一套解析，两路径收敛同一语义）；无响应体或
- * 未知码仍返回 null，A2 腿判 EXECUTED_UNVERIFIED（fail-closed 不双花）。</p>
+ * {@code signTransferWithBusinessApproval} / {@code executeApproved} 从 FeignException
+ * 响应体解析出已定义 statusCode 并把信封返回给调用方，使「明确未动账」码能被判
+ * FAILED/AWAITING（与异常路径共用 {@link SigningResponses} 同一套解析，两路径收敛
+ * 同一语义）；无响应体或未知码仍返回 null，调用方判 EXECUTED_UNVERIFIED
+ * （fail-closed 不双花）。</p>
  *
  * @see SigningServiceFallbackFactory
  */
@@ -110,7 +111,14 @@ public class WalletSvcSigningServiceFallbackFactory extends SigningServiceFallba
 
             @Override
             public java.util.Map<String, Object> executeApproved(String approvalId) {
-                // fail-closed：执行降级 = 结果未知，调用方不得当作已执行
+                Map<String, Object> failureEnvelope = translateFailureEnvelope(cause);
+                if (failureEnvelope != null) {
+                    // 5000（审批未通过，确定未动账）可让调用方清 marker 保持待审批；
+                    // 5003/4000/4030 由调用方保守判 UNVERIFIED；5001 不透传（结果不明）。
+                    return new HashMap<>(failureEnvelope);
+                }
+                // fail-closed：其余执行降级 = 结果未知，调用方不得当作已执行
+                log.error("sign-approved 执行降级: signing-service 不可用, approvalId={}", approvalId);
                 return null;
             }
         };

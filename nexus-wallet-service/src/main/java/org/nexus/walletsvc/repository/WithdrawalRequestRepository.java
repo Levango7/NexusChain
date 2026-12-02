@@ -109,11 +109,14 @@ public interface WithdrawalRequestRepository extends JpaRepository<WithdrawalReq
     @Query("UPDATE WithdrawalRequestEntity r SET r.signingApprovalId = :approvalId, "
             + "r.status = :status, r.rejectionReason = NULL, "
             + "r.signingExecutionAttemptedAt = NULL, r.updatedAt = :updatedAt, "
-            + "r.version = r.version + 1 WHERE r.requestId = :requestId")
+            + "r.version = r.version + 1 "
+            + "WHERE r.requestId = :requestId AND r.signingApprovalId IS NULL "
+            + "AND r.status = :expectedStatus")
     int persistAwaitingApprovalAndClearAttempt(
             @Param("requestId") String requestId,
             @Param("approvalId") String approvalId,
             @Param("status") WithdrawalRequest.WithdrawalStatus status,
+            @Param("expectedStatus") WithdrawalRequest.WithdrawalStatus expectedStatus,
             @Param("updatedAt") LocalDateTime updatedAt);
 
     /**
