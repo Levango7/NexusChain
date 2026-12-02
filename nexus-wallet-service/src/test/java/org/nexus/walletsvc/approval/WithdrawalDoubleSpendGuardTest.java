@@ -76,6 +76,9 @@ class WithdrawalDoubleSpendGuardTest {
     /** 最近一次 claim 所在线程名：用于钉住生产模板的 phase2 异步执行前提。 */
     private volatile String lastClaimThread;
 
+    /** 最近一次 2001 原子持久化所在线程名。 */
+    private volatile String lastPersistThread;
+
     private DefaultWithdrawalApprovalService service;
 
     @BeforeEach
@@ -125,6 +128,7 @@ class WithdrawalDoubleSpendGuardTest {
                 });
         when(withdrawalRequestRepository.persistAwaitingApprovalAndClearAttempt(
                 anyString(), anyString(), any(), any(), any())).thenAnswer(inv -> {
+                    lastPersistThread = Thread.currentThread().getName();
                     WithdrawalRequestEntity e = requestStore.get(inv.getArgument(0));
                     if (e != null) {
                         WithdrawalRequest.WithdrawalStatus status = inv.getArgument(2);
@@ -580,6 +584,35 @@ class WithdrawalDoubleSpendGuardTest {
         when(failure.content()).thenReturn(body.getBytes(java.nio.charset.StandardCharsets.UTF_8));
         when(failure.getMessage()).thenReturn("signing-service returned an error envelope");
         return failure;
+    }
+
+    @Test
+    @DisplayName("真实模板 2001：phase2 原子持久化，阶段3 不再重复写 AWAITING")
+    void threePhaseTemplate_firstLeg2001_persistsInPhase2AndSkipsPhase3Write() {
+        DefaultWithdrawalApprovalService templateService = new DefaultWithdrawalApprovalService(
+                new DefaultApprovalPolicy(whitelistEntryRepository), signingServiceClient,
+                PLATFORM_WALLET, withdrawalRequestRepository, withdrawalApproverRepository,
+                new ThreePhaseExecutionTemplate(new NoOpTransactionManager()));
+        WithdrawalRequestEntity e = seedFirstLeg();
+        Map<String, Object> pending = new HashMap<>();
+        pending.put("statusCode", 2001);
+        pending.put("approvalId", SIGNING_APPROVAL_ID);
+        when(signingServiceClient.signTransfer(anyString(), anyString(), any()))
+                .thenReturn(pending);
+
+        templateService.executeApprovedWithdrawal(REQ_ID);
+
+        assertEquals(WithdrawalRequest.WithdrawalStatus.AWAITING_APPROVAL, e.getStatus());
+        assertEquals(SIGNING_APPROVAL_ID, e.getSigningApprovalId());
+        assertNull(e.getSigningExecutionAttemptedAt());
+        verify(withdrawalRequestRepository).persistAwaitingApprovalAndClearAttempt(
+                anyString(), anyString(), any(), any(), any());
+        verify(withdrawalRequestRepository, never()).updateExecutionOutcome(
+                anyString(), any(), any(), any(), any(), any(), any());
+        assertNotNull(lastPersistThread);
+        org.junit.jupiter.api.Assertions.assertTrue(
+                lastPersistThread.startsWith("wallet-phase2-exec"),
+                "2001 原子持久化也必须运行在 phase2 异步线程（无 Seata XID），实际线程=" + lastPersistThread);
     }
 
     /** 无资源事务管理器：仅让 TransactionTemplate 能开始/提交空事务，测试不依赖真实 DB。 */
