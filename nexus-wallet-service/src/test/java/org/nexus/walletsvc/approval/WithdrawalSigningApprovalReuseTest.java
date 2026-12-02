@@ -110,6 +110,17 @@ class WithdrawalSigningApprovalReuseTest {
                     }
                     return 1;
                 });
+        when(withdrawalRequestRepository.persistAwaitingApprovalAndClearAttempt(
+                anyString(), anyString(), any(), any())).thenAnswer(inv -> {
+                    WithdrawalRequestEntity e = requestStore.get(inv.getArgument(0));
+                    if (e != null) {
+                        WithdrawalRequest.WithdrawalStatus status = inv.getArgument(2);
+                        e.setSigningApprovalId(inv.getArgument(1));
+                        e.setStatus(status);
+                        e.setSigningExecutionAttemptedAt(null);
+                    }
+                    return 1;
+                });
         when(withdrawalRequestRepository.updateExecutionOutcome(
                 anyString(), any(), any(), any(), any(), any(), any())).thenReturn(1);
         when(withdrawalApproverRepository.findByRequestId(anyString()))

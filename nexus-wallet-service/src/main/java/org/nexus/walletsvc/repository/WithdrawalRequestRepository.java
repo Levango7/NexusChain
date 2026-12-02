@@ -96,6 +96,27 @@ public interface WithdrawalRequestRepository extends JpaRepository<WithdrawalReq
     int clearSigningExecutionAttempt(@Param("requestId") String requestId);
 
     /**
+     * 首腿收到 2001（signing 仅创建了审批、尚未广播）时，<b>原子</b>持久化
+     * {@code signingApprovalId} + {@code AWAITING_APPROVAL}，并清掉执行尝试 marker。
+     *
+     * <p>为什么不能让阶段3 再落 approvalId：2001 返回后到阶段3 提交之间有一个窗口，
+     * 阶段3 失败/进程重启会留下「marker 已清、approvalId 未落库」的状态；重试会再次
+     * {@code signTransfer} 并创建第二个审批，第一个审批则悬空。本方法在返回 2001 前
+     * 用 REQUIRES_NEW 立即提交两者，重试就能走 resume 腿复用既有审批。</p>
+     */
+    @org.springframework.transaction.annotation.Transactional(propagation = Propagation.REQUIRES_NEW)
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("UPDATE WithdrawalRequestEntity r SET r.signingApprovalId = :approvalId, "
+            + "r.status = :status, r.rejectionReason = NULL, "
+            + "r.signingExecutionAttemptedAt = NULL, r.updatedAt = :updatedAt, "
+            + "r.version = r.version + 1 WHERE r.requestId = :requestId")
+    int persistAwaitingApprovalAndClearAttempt(
+            @Param("requestId") String requestId,
+            @Param("approvalId") String approvalId,
+            @Param("status") WithdrawalRequest.WithdrawalStatus status,
+            @Param("updatedAt") LocalDateTime updatedAt);
+
+    /**
      * 阶段3 定向写回执行结果，<b>不触碰</b> {@code signing_execution_attempted_at}。
      *
      * <p>替代整实体 {@code save()}：后者先读取当前行再把整个快照写回，若阶段2 的

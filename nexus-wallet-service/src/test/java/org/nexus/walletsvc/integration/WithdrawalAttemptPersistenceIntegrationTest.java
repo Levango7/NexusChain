@@ -94,6 +94,28 @@ class WithdrawalAttemptPersistenceIntegrationTest {
     }
 
     @Test
+    @DisplayName("2001：原子写入 approvalId + AWAITING 并清 marker，version 递增")
+    void persistAwaitingApprovalAtomicallyClearsMarker() {
+        seed();
+        assertEquals(1, withdrawalRequestRepository.claimSigningExecutionAttempt(
+                REQ_ID, LocalDateTime.now()));
+        Long versionBefore = withdrawalRequestRepository.findByRequestId(REQ_ID)
+                .orElseThrow().getVersion();
+
+        int persisted = withdrawalRequestRepository.persistAwaitingApprovalAndClearAttempt(
+                REQ_ID, "SAP-it-001",
+                WithdrawalRequest.WithdrawalStatus.AWAITING_APPROVAL, LocalDateTime.now());
+        assertEquals(1, persisted);
+
+        WithdrawalRequestEntity after = withdrawalRequestRepository.findByRequestId(REQ_ID).orElseThrow();
+        assertEquals(WithdrawalRequest.WithdrawalStatus.AWAITING_APPROVAL, after.getStatus());
+        assertEquals("SAP-it-001", after.getSigningApprovalId());
+        assertNull(after.getSigningExecutionAttemptedAt(),
+                "2001 只有审批、没有广播：marker 必须与 approvalId 在同一条 UPDATE 里清掉");
+        assertEquals(versionBefore + 1, after.getVersion());
+    }
+
+    @Test
     @DisplayName("REQUIRES_NEW：外层事务回滚后 marker 仍然存在")
     void claimSurvivesOuterTransactionRollback() {
         seed();

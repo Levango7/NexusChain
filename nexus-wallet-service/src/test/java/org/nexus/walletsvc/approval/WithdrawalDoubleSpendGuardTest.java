@@ -73,6 +73,9 @@ class WithdrawalDoubleSpendGuardTest {
 
     private final Map<String, WithdrawalRequestEntity> requestStore = new ConcurrentHashMap<>();
 
+    /** 最近一次 claim 所在线程名：用于钉住生产模板的 phase2 异步执行前提。 */
+    private volatile String lastClaimThread;
+
     private DefaultWithdrawalApprovalService service;
 
     @BeforeEach
@@ -104,6 +107,7 @@ class WithdrawalDoubleSpendGuardTest {
         });
         when(withdrawalRequestRepository.claimSigningExecutionAttempt(anyString(), any()))
                 .thenAnswer(inv -> {
+                    lastClaimThread = Thread.currentThread().getName();
                     WithdrawalRequestEntity e = requestStore.get(inv.getArgument(0));
                     if (e != null && e.getSigningExecutionAttemptedAt() == null) {
                         e.setSigningExecutionAttemptedAt(inv.getArgument(1));
@@ -115,6 +119,17 @@ class WithdrawalDoubleSpendGuardTest {
                 .thenAnswer(inv -> {
                     WithdrawalRequestEntity e = requestStore.get(inv.getArgument(0));
                     if (e != null) {
+                        e.setSigningExecutionAttemptedAt(null);
+                    }
+                    return 1;
+                });
+        when(withdrawalRequestRepository.persistAwaitingApprovalAndClearAttempt(
+                anyString(), anyString(), any(), any())).thenAnswer(inv -> {
+                    WithdrawalRequestEntity e = requestStore.get(inv.getArgument(0));
+                    if (e != null) {
+                        WithdrawalRequest.WithdrawalStatus status = inv.getArgument(2);
+                        e.setSigningApprovalId(inv.getArgument(1));
+                        e.setStatus(status);
                         e.setSigningExecutionAttemptedAt(null);
                     }
                     return 1;
@@ -352,8 +367,11 @@ class WithdrawalDoubleSpendGuardTest {
         service.executeApprovedWithdrawal(REQ_ID);
 
         assertEquals(WithdrawalRequest.WithdrawalStatus.AWAITING_APPROVAL, e.getStatus());
+        assertEquals(SIGNING_APPROVAL_ID, e.getSigningApprovalId());
         assertNull(e.getSigningExecutionAttemptedAt(),
                 "2001 尚未广播；若保留 marker，resume 会永远判 UNVERIFIED");
+        verify(withdrawalRequestRepository).persistAwaitingApprovalAndClearAttempt(
+                anyString(), anyString(), any(), any());
     }
 
     @Test
@@ -399,9 +417,36 @@ class WithdrawalDoubleSpendGuardTest {
 
         assertEquals(WithdrawalRequest.WithdrawalStatus.EXECUTED, e.getStatus());
         assertNotNull(e.getSigningExecutionAttemptedAt());
+        assertNotNull(lastClaimThread);
+        org.junit.jupiter.api.Assertions.assertTrue(
+                lastClaimThread.startsWith("wallet-phase2-exec"),
+                "claim 必须运行在 phase2 异步执行器（无 Seata XID），实际线程=" + lastClaimThread);
         verify(withdrawalRequestRepository).updateExecutionOutcome(
                 anyString(), any(), any(), any(), any(), any(), any());
         verify(withdrawalRequestRepository, never()).save(any(WithdrawalRequestEntity.class));
+    }
+
+    @Test
+    @DisplayName("executeApproved 以 FeignException 携 5000：清 marker 并保持待审批")
+    void resume_executeApprovedFeign5000_clearsAttempted() {
+        WithdrawalRequestEntity e = seedAwaitingWithAttempt();
+        e.setSigningExecutionAttemptedAt(null);
+        when(signingServiceClient.getApprovalStatus(SIGNING_APPROVAL_ID))
+                .thenReturn(approvalStatusEnvelope("APPROVED"));
+
+        feign.FeignException failure = org.mockito.Mockito.mock(feign.FeignException.class);
+        when(failure.content()).thenReturn(
+                "{\"statusCode\":5000,\"message\":\"approval rejected by signers\"}"
+                        .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        when(failure.getMessage()).thenReturn("status 500 reading SigningServiceFeignClient#executeApproved");
+        when(signingServiceClient.executeApproved(SIGNING_APPROVAL_ID)).thenThrow(failure);
+
+        service.executeApprovedWithdrawal(REQ_ID);
+
+        assertEquals(WithdrawalRequest.WithdrawalStatus.AWAITING_APPROVAL, e.getStatus(),
+                "Feign 信封里的 5000 与 200+5000 同义：确定未动账，保持待审批");
+        assertNull(e.getSigningExecutionAttemptedAt());
+        verify(withdrawalRequestRepository).clearSigningExecutionAttempt(REQ_ID);
     }
 
     /** 无资源事务管理器：仅让 TransactionTemplate 能开始/提交空事务，测试不依赖真实 DB。 */

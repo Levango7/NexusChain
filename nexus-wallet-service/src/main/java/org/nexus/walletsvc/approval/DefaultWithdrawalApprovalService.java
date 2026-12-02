@@ -523,10 +523,32 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
                 ? executeWithBusinessApproval(e, fromPubkey, toPubkeyHash)
                 : legacyFirstLeg(e, fromPubkey, toPubkeyHash);
 
-        // 确定未动账（FAILED）或 2001 仅创建审批（尚未广播）⇒ 释放 marker，
-        // 允许后续重试/推进；成功与结果不明都保留 marker。
-        if (firstLegResult.isFailed() || firstLegResult.isAwaitingApproval()) {
+        // 确定未动账（FAILED）⇒ 释放 marker，允许重试；成功与结果不明保留 marker。
+        if (firstLegResult.isFailed()) {
             clearSigningAttemptMarker(e);
+            return firstLegResult;
+        }
+        // 2001 仅创建审批（尚未广播）：不能只清 marker 等阶段3 再落 approvalId——
+        // 阶段3 失败/进程重启会留下「marker 已清、approvalId 未落库」，重试会再建
+        // 第二个审批并让第一个悬空。这里 REQUIRES_NEW 原子提交 approvalId + 状态并清 marker。
+        if (firstLegResult.isAwaitingApproval()) {
+            String approvalId = firstLegResult.getApprovalId();
+            if (approvalId == null || approvalId.isBlank()) {
+                return OnChainResult.executedUnverified(
+                        "signing approval was created without an id; cannot resume safely,"
+                                + " manual reconciliation required", false);
+            }
+            int persisted = withdrawalRequestRepository.persistAwaitingApprovalAndClearAttempt(
+                    e.getRequestId(), approvalId,
+                    WithdrawalRequest.WithdrawalStatus.AWAITING_APPROVAL, LocalDateTime.now());
+            if (persisted != 1) {
+                return OnChainResult.executedUnverified(
+                        "signing approval created but its id could not be persisted atomically;"
+                                + " manual reconciliation required", false);
+            }
+            e.setSigningApprovalId(approvalId);
+            e.setStatus(WithdrawalRequest.WithdrawalStatus.AWAITING_APPROVAL);
+            e.setSigningExecutionAttemptedAt(null);
         }
         return firstLegResult;
     }
@@ -816,8 +838,21 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
                     outcome = SigningResponses.classify(
                             signingServiceClient.executeApproved(signingApprovalId));
                 } catch (RuntimeException e) {
-                    // 执行请求已发出但抛了异常（fallback 未覆盖的情形）：结果不明
-                    // ⇒ 必须落 EXECUTED_UNVERIFIED，不能冒泡到三阶段模板的 catch
+                    // signing 以 HTTP 非 2xx + JSON 信封返回业务失败（Feign 转成异常）：
+                    // 若信封明确是 5000（审批未通过，确定未动账），清 marker 并保持待审批；
+                    // 这与正常 200 + 5000 的信封路径共用同一张 fail-closed 词表。
+                    Integer failureCode = signingFailureStatusCode(e);
+                    if (isDefinitelyNotExecuted(failureCode)) {
+                        clearSigningAttemptMarker(entity);
+                        log.warn("executeApproved 明确失败（5000，确定未动账，清 marker）:"
+                                        + " signingApprovalId={}, error={}",
+                                signingApprovalId, e.getMessage());
+                        return new OnChainResult(null, OnChainResult.Status.AWAITING_APPROVAL,
+                                "executeApproved not completed (5000; confirmed not executed): "
+                                        + e.getMessage(), false, signingApprovalId);
+                    }
+                    // 其余异常（5001/未知码/无响应体/连接超时）：执行请求可能已发出，
+                    // 结果不明 ⇒ 必须落 EXECUTED_UNVERIFIED，不能冒泡到三阶段模板的 catch
                     // 被记成「确定没出」的 FAILED。
                     log.error("executeApproved threw: signingApprovalId={}, error={}",
                             signingApprovalId, e.getMessage(), e);
@@ -863,8 +898,12 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
      * {@code signingExecutionAttemptedAt} 标记。</p>
      */
     private static boolean isDefinitelyNotExecuted(SigningResponses.Outcome outcome) {
-        return outcome.statusCode() != null
-                && outcome.statusCode() == SigningResponses.STATUS_BUSINESS_FAIL;
+        return isDefinitelyNotExecuted(outcome.statusCode());
+    }
+
+    /** 状态码维度：仅 5000 是「确定未动账」；5001 与未知码都属结果不明。 */
+    private static boolean isDefinitelyNotExecuted(Integer statusCode) {
+        return statusCode != null && statusCode == SigningResponses.STATUS_BUSINESS_FAIL;
     }
 
     /**
@@ -915,7 +954,9 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
             e.setRejectionReason(result.getError());
             log.error("Withdrawal UNVERIFIED (possible on-chain effect, manual check required): requestId={}, reason={}",
                     requestId, result.getError());
-            audit("WITHDRAWAL_UNVERIFIED", e, "error=" + result.getError());
+            audit("WITHDRAWAL_UNVERIFIED", e, "error=" + result.getError()
+                    + "; signingExecutionAttemptedAt=" + e.getSigningExecutionAttemptedAt()
+                    + "; signingApprovalId=" + e.getSigningApprovalId());
             return;
         }
         e.setStatus(WithdrawalRequest.WithdrawalStatus.FAILED);
