@@ -564,6 +564,24 @@ class WithdrawalDoubleSpendGuardTest {
     }
 
     @Test
+    @DisplayName("executeApproved HTTP403+4030（授权失败，预广播）：清 marker")
+    void resume_executeApprovedHttp403Forbidden_clearsAttempted() {
+        WithdrawalRequestEntity e = seedAwaitingWithAttempt();
+        e.setSigningExecutionAttemptedAt(null);
+        when(signingServiceClient.getApprovalStatus(SIGNING_APPROVAL_ID))
+                .thenReturn(approvalStatusEnvelope("APPROVED"));
+        feign.FeignException failure = feignFailure(403,
+                "{\"statusCode\":4030,\"message\":\"forbidden\"}");
+        when(signingServiceClient.executeApproved(SIGNING_APPROVAL_ID)).thenThrow(failure);
+
+        service.executeApprovedWithdrawal(REQ_ID);
+
+        assertEquals(WithdrawalRequest.WithdrawalStatus.AWAITING_APPROVAL, e.getStatus());
+        assertNull(e.getSigningExecutionAttemptedAt());
+        verify(withdrawalRequestRepository).clearSigningExecutionAttempt(REQ_ID);
+    }
+
+    @Test
     @DisplayName("executeApproved HTTP504+5000（MPC 超时）：保留 marker，落 UNVERIFIED")
     void resume_executeApprovedHttp504NoStatus_keepsAttempted() {
         WithdrawalRequestEntity e = seedAwaitingWithAttempt();
