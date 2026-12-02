@@ -172,6 +172,10 @@ nexus.signing.business-approval:
   enabled: ${NEXUS_SIGNING_BUSINESS_APPROVAL_ENABLED:false}
   ttl-hours: ${NEXUS_SIGNING_BUSINESS_APPROVAL_TTL_HOURS:24}
 feign:
+  # 注意：Spring Cloud 2025.1 只识别 spring.cloud.openfeign.circuitbreaker.enabled；
+  # 本模块当前**未启用** Feign 熔断（fallbackFactory 不是生产路径）。signing 的
+  # 非 2xx 业务信封由 DefaultWithdrawalApprovalService 在异常处直接解析，
+  # 两条路径共用 SigningResponses 判据，避免依赖 Feign 装配细节。
   client:
     config:
       default:
@@ -182,8 +186,6 @@ feign:
       nexus-signing-service:
         connect-timeout: 2000
         read-timeout: 8000
-  circuitbreaker:
-    enabled: true
   compression:
     request:
       enabled: true

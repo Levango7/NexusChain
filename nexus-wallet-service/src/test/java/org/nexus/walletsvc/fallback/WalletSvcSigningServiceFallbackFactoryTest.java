@@ -75,6 +75,10 @@ class WalletSvcSigningServiceFallbackFactoryTest {
                 FROM_PUBKEY, TO_PUBKEY_HASH, AMOUNT, "BA-1");
         assertNotNull(approval);
         assertEquals(5000, SigningResponses.statusCode(approval));
+
+        Map<String, Object> execute = client.executeApproved("SAP-1");
+        assertNotNull(execute, "executeApproved 的 5000 也必须透传，否则清 marker 分支不可达");
+        assertEquals(5000, SigningResponses.statusCode(execute));
     }
 
     @Test
@@ -117,6 +121,8 @@ class WalletSvcSigningServiceFallbackFactoryTest {
                 "5001 不得透传成可判 FAILED 的信封");
         assertNull(client.signTransferWithBusinessApproval(FROM_PUBKEY, TO_PUBKEY_HASH, AMOUNT, "BA-1"),
                 "5001 不得透传成可判 FAILED 的信封");
+        assertNull(client.executeApproved("SAP-1"),
+                "executeApproved 的 5001 同样不得透传（另一路可能正在广播）");
     }
 
     @Test
@@ -128,17 +134,20 @@ class WalletSvcSigningServiceFallbackFactoryTest {
         SigningServiceFeignClient garbage = factory.create(feignFailure(true, "<html>503 Service Unavailable</html>"));
         assertNull(garbage.signTransfer(FROM_PUBKEY, TO_PUBKEY_HASH, AMOUNT));
         assertNull(garbage.signTransferWithBusinessApproval(FROM_PUBKEY, TO_PUBKEY_HASH, AMOUNT, "BA-1"));
+        assertNull(garbage.executeApproved("SAP-1"));
 
         // 2. JSON 信封但 statusCode 未知（契约未确立 ⇒ 不能假定未动账）
         SigningServiceFeignClient unknown = factory.create(
                 feignFailure(true, "{\"statusCode\":5999,\"message\":\"???\",\"data\":\"\"}"));
         assertNull(unknown.signTransfer(FROM_PUBKEY, TO_PUBKEY_HASH, AMOUNT));
         assertNull(unknown.signTransferWithBusinessApproval(FROM_PUBKEY, TO_PUBKEY_HASH, AMOUNT, "BA-1"));
+        assertNull(unknown.executeApproved("SAP-1"));
 
         // 3. 非 Feign 异常（熔断器打开、调用超时等，无响应体）
         SigningServiceFeignClient nonFeign = factory.create(new RuntimeException("circuit breaker open"));
         assertNull(nonFeign.signTransfer(FROM_PUBKEY, TO_PUBKEY_HASH, AMOUNT));
         assertNull(nonFeign.signTransferWithBusinessApproval(FROM_PUBKEY, TO_PUBKEY_HASH, AMOUNT, "BA-1"));
+        assertNull(nonFeign.executeApproved("SAP-1"));
     }
 
     @Test
