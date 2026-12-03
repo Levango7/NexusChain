@@ -89,8 +89,8 @@ public class DefaultCustodyService implements CustodyService {
      *
      * <p>当前 gateway 的 OnChainExecutionClient 始终用**平台热钱包公钥**签名，
      * 忽略 fromAddress；所谓 cold→hot 实际是 hot→目标地址，内部账本却 COLD→HOT，
-     * 方向相反。生产 Spring 环境默认 false（下面 @Value 覆盖），两条路径在审批消耗/
-     * 余额变更前直接抛错。单测直接 new 时字段初值 true，仅为保留历史语义覆盖。</p>
+     * 方向相反。字段默认 false（Spring @Value 同样默认 false），两条路径在审批消耗/
+     * 余额变更前直接抛错；仅测试通过反射显式置 true 以覆盖历史语义。</p>
      */
     @Value("${nexus.custody.legacy-cold-paths-enabled:false}")
     private boolean legacyColdPathsEnabled = false;

@@ -64,6 +64,8 @@ class WithdrawFromColdTransactionIT {
 
     @AfterEach
     void reset() {
+        Object target = AopTestUtils.getUltimateTargetObject(custodyService);
+        ReflectionTestUtils.setField(target, "legacyColdPathsEnabled", false);
         setBalance("HOT", BigDecimal.ZERO);
         setBalance("COLD", BigDecimal.ZERO);
     }
