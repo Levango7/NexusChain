@@ -15,7 +15,9 @@ import java.util.Arrays;
  * 169.254.169.254）进行探测或利用。本组件在投递前执行：
  * <ol>
  *   <li>scheme 仅允许 http/https</li>
- *   <li>IP 字面量：拒绝环回、私网、链路本地、CGNAT、基准测试段、组播/保留段</li>
+ *   <li>IP 字面量：拒绝环回、私网、链路本地、CGNAT、基准测试段、组播/保留段，
+ *       以及 IPv6 过渡/兼容段（NAT64、6to4、Teredo、IPv4-compatible）中封装的
+ *       内网 IPv4 地址</li>
  *   <li>域名：拒绝 localhost / .local / .internal / .lan / .home 等内网保留域名，
  *       并对 DNS 解析出的<b>全部</b>地址执行 IP 级校验（缓解 DNS rebinding）</li>
  *   <li>IPv4-mapped IPv6（::ffff:a.b.c.d）解包后按 IPv4 规则校验</li>
@@ -140,9 +142,60 @@ public class WebhookUrlValidator {
         }
 
         if (raw.length == 16) {
+            int b0 = raw[0] & 0xFF;
+            int b1 = raw[1] & 0xFF;
+
+            // 64:ff9b::/96 NAT64 知名前缀与 64:ff9b:1::/96 本地用子网：
+            // 末 4 字节是实际目标 IPv4。其余 /32 空间的映射规则不可静态展开，整体拒绝。
+            if (b0 == 0x00 && b1 == 0x64 && (raw[2] & 0xFF) == 0xFF && (raw[3] & 0xFF) == 0x9B) {
+                boolean wellKnownNat64 = true;
+                for (int i = 4; i < 12; i++) {
+                    if (raw[i] != 0) {
+                        wellKnownNat64 = false;
+                        break;
+                    }
+                }
+                boolean localUseNat64Subnet = raw[4] == 0 && raw[5] == 1;
+                for (int i = 6; localUseNat64Subnet && i < 12; i++) {
+                    if (raw[i] != 0) {
+                        localUseNat64Subnet = false;
+                    }
+                }
+                if (!wellKnownNat64 && !localUseNat64Subnet) {
+                    throw new IllegalArgumentException(
+                            "Webhook URL 指向 NAT64 非 /96 映射段(64:ff9b::/32)，已拒绝(SSRF防护): " + url);
+                }
+                rejectIfBlockedEmbedded(raw, 12, url);
+                return;
+            }
+
+            // 2002::/16 6to4：第 2..5 字节是封装的 IPv4 目标
+            if (b0 == 0x20 && b1 == 0x02) {
+                rejectIfBlockedEmbedded(raw, 2, url);
+                return;
+            }
+
+            // 2001::/32 Teredo：过渡隧道地址，不对商户 webhook 开放
+            if (b0 == 0x20 && b1 == 0x01 && (raw[2] & 0xFF) == 0x00 && (raw[3] & 0xFF) == 0x00) {
+                throw new IllegalArgumentException(
+                        "Webhook URL 指向 Teredo 过渡段(2001::/32)，已拒绝(SSRF防护): " + url);
+            }
+
+            // ::/96 IPv4-compatible（已废弃）：末 4 字节按 IPv4 规则校验
+            boolean first12Zero = true;
+            for (int i = 0; i < 12; i++) {
+                if (raw[i] != 0) {
+                    first12Zero = false;
+                    break;
+                }
+            }
+            if (first12Zero) {
+                rejectIfBlockedEmbedded(raw, 12, url);
+                return;
+            }
+
             // fc00::/7 ULA（唯一本地地址）——Java isSiteLocalAddress 只认已废弃的 fec0::/10，
             // 需显式拦截 fc00::/7（含 fd00::/8 前缀）
-            int b0 = raw[0] & 0xFF;
             if ((b0 & 0xFE) == 0xFC) {
                 throw new IllegalArgumentException(
                         "Webhook URL 指向 ULA 保留段(fc00::/7)，已拒绝(SSRF防护): " + url);
@@ -157,6 +210,12 @@ public class WebhookUrlValidator {
         if (raw.length == 4) {
             int b0 = raw[0] & 0xFF;
             int b1 = raw[1] & 0xFF;
+            // 0.0.0.0/8「本网络」：0.0.0.0 已由 isAnyLocalAddress 拦截，
+            // 但部分内核/容器网络会把 0.x.x.x 路由到本机，必须显式拒绝。
+            if (b0 == 0) {
+                throw new IllegalArgumentException(
+                        "Webhook URL 指向本网络保留段(0.0.0.0/8)，已拒绝(SSRF防护): " + url);
+            }
             // 100.64.0.0/10 CGNAT
             if (b0 == 100 && (b1 & 0xC0) == 64) {
                 throw new IllegalArgumentException(
@@ -172,6 +231,16 @@ public class WebhookUrlValidator {
                 throw new IllegalArgumentException(
                         "Webhook URL 指向保留地址段(240.0.0.0/4)，已拒绝(SSRF防护): " + url);
             }
+        }
+    }
+
+    /** 把 IPv6 过渡/兼容地址中封装的 4 字节 IPv4 抽出来，复用同一套 IPv4 校验。 */
+    private static void rejectIfBlockedEmbedded(byte[] raw, int offset, String url) {
+        try {
+            rejectIfBlocked(InetAddress.getByAddress(
+                    Arrays.copyOfRange(raw, offset, offset + 4)), url);
+        } catch (UnknownHostException e) {
+            throw new IllegalArgumentException("Webhook URL 地址无效: " + url, e);
         }
     }
 
