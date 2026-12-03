@@ -29,16 +29,6 @@ public interface CustodyService {
     String depositToCold(String address, BigDecimal amount);
 
     /**
-     * Withdraw funds from the cold wallet to the hot wallet.
-     *
-     * @param address     cold wallet address
-     * @param amount      amount to withdraw
-     * @param approvalId  multi-sig approval ID authorizing the withdrawal
-     * @return on-chain transaction hash of the withdrawal
-     */
-    String withdrawFromCold(String address, BigDecimal amount, String approvalId);
-
-    /**
      * Get the current hot wallet balance.
      *
      * @return hot wallet balance

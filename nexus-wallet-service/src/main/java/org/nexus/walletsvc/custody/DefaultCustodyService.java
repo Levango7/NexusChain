@@ -12,6 +12,7 @@ import org.nexus.walletsvc.repository.CustodyBalanceRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -82,6 +83,17 @@ public class DefaultCustodyService implements CustodyService {
     @Autowired
     @Lazy
     private DefaultCustodyService self;
+
+    /**
+     * 遗留冷路径（withdrawFromCold 组合操作 + cold→hot 自动调拨）的硬闸门。
+     *
+     * <p>当前 gateway 的 OnChainExecutionClient 始终用**平台热钱包公钥**签名，
+     * 忽略 fromAddress；所谓 cold→hot 实际是 hot→目标地址，内部账本却 COLD→HOT，
+     * 方向相反。字段默认 false（Spring @Value 同样默认 false），两条路径在审批消耗/
+     * 余额变更前直接抛错；仅测试通过反射显式置 true 以覆盖历史语义。</p>
+     */
+    @Value("${nexus.custody.legacy-cold-paths-enabled:false}")
+    private boolean legacyColdPathsEnabled = false;
 
     public DefaultCustodyService(
             org.springframework.beans.factory.ObjectProvider<CustodyPolicy> custodyPolicyProvider,
@@ -169,8 +181,17 @@ public class DefaultCustodyService implements CustodyService {
         return txHash;
     }
 
-    @Override
+    @Deprecated(forRemoval = true)
     public String withdrawFromCold(String address, BigDecimal amount, String approvalId) {
+        if (!legacyColdPathsEnabled) {
+            throw new UnsupportedOperationException(
+                    "withdrawFromCold is disabled: it composes a payout with a cold-to-hot transfer,"
+                            + " but the current gateway signs every transfer with the hot-wallet key"
+                            + " (fromAddress is ignored), so the cold leg would move funds the wrong way."
+                            + " Use executeApprovedWithdrawal for the payout; cold-to-hot requires MPC"
+                            + " cold-wallet signing or a manual treasury operation"
+                            + " (docs/money-outlet-boundary.md risks #4/#5).");
+        }
         // 强制「审批调用不在事务内」：若被事务方法包围，executeApprovedWithdrawal 的
         // 状态 CAS 会加入外层事务并持有行锁，阶段2 异步 claim（REQUIRES_NEW）自锁。
         if (TransactionSynchronizationManager.isActualTransactionActive()) {
@@ -253,6 +274,13 @@ public class DefaultCustodyService implements CustodyService {
      */
     @Transactional(noRollbackFor = CustodyTransferUnverifiedException.class)
     public String transferColdToHotInternal(String address, BigDecimal amount) {
+        if (!legacyColdPathsEnabled) {
+            throw new UnsupportedOperationException(
+                    "cold-to-hot transfer is disabled: OnChainExecutionClient signs with the platform"
+                            + " hot-wallet key and ignores fromAddress, so this would broadcast hot->address"
+                            + " while debiting COLD. It requires MPC cold-wallet signing or a manual"
+                            + " treasury operation (docs/money-outlet-boundary.md risks #4/#5).");
+        }
         if (address == null || address.isEmpty()) {
             throw new IllegalArgumentException("cold wallet address is required");
         }
@@ -428,6 +456,22 @@ public class DefaultCustodyService implements CustodyService {
     @Override
     @Transactional(noRollbackFor = CustodyTransferUnverifiedException.class)
     public void rebalance(WalletTier target) {
+        // fail-closed 顺序保护：若 floor > autoSweepThreshold，sweep 后 hot 会立刻低于
+        // floor，随后 floor pull 在遗留冷路径关闭时抛错；此时 sweep 已上链、账本却随
+        // 事务回滚 ⇒ 链上与账本分叉。必须在任何链上动作前拒绝这种配置。
+        if (!legacyColdPathsEnabled && custodyPolicy != null
+                && custodyPolicy.getHotWalletFloor() != null
+                && custodyPolicy.getAutoSweepThreshold() != null
+                && custodyPolicy.getHotWalletFloor()
+                        .compareTo(custodyPolicy.getAutoSweepThreshold()) > 0) {
+            throw new IllegalStateException(
+                    "invalid custody policy: hot-wallet-floor ("
+                            + custodyPolicy.getHotWalletFloor()
+                            + ") > auto-sweep-threshold ("
+                            + custodyPolicy.getAutoSweepThreshold()
+                            + "); a sweep would immediately trigger the disabled cold-to-hot path."
+                            + " Configure floor <= threshold or enable a real cold signing path.");
+        }
         if (custodyPolicy == null) {
             log.warn("Rebalance skipped: no custody policy configured");
             return;

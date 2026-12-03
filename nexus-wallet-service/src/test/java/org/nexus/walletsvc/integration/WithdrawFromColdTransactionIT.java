@@ -7,7 +7,7 @@ import org.junit.jupiter.api.Test;
 import org.nexus.sdk.wallet.WalletTransactionResult;
 import org.nexus.sdk.wallet.WithdrawalRequest;
 import org.nexus.walletsvc.approval.WithdrawalApprovalService;
-import org.nexus.walletsvc.custody.CustodyService;
+import org.nexus.walletsvc.custody.DefaultCustodyService;
 import org.nexus.walletsvc.entity.CustodyBalanceEntity;
 import org.nexus.walletsvc.execution.OnChainExecutionClient;
 import org.nexus.walletsvc.repository.CustodyBalanceRepository;
@@ -15,6 +15,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.util.AopTestUtils;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.math.BigDecimal;
 
@@ -37,7 +39,7 @@ class WithdrawFromColdTransactionIT {
     private static final String APPROVAL_ID = "WD-cold-tx-001";
 
     @Autowired
-    private CustodyService custodyService;
+    private DefaultCustodyService custodyService;
 
     @Autowired
     private CustodyBalanceRepository custodyBalanceRepository;
@@ -50,6 +52,9 @@ class WithdrawFromColdTransactionIT {
 
     @BeforeEach
     void seed() {
+        // 生产 Spring 默认关闭遗留冷路径；本 IT 显式开启以覆盖历史事务语义。
+        Object target = AopTestUtils.getUltimateTargetObject(custodyService);
+        ReflectionTestUtils.setField(target, "legacyColdPathsEnabled", true);
         setBalance("HOT", new BigDecimal("100"));
         setBalance("COLD", new BigDecimal("9000"));
         WithdrawalRequest executed = new WithdrawalRequest();
@@ -59,6 +64,8 @@ class WithdrawFromColdTransactionIT {
 
     @AfterEach
     void reset() {
+        Object target = AopTestUtils.getUltimateTargetObject(custodyService);
+        ReflectionTestUtils.setField(target, "legacyColdPathsEnabled", false);
         setBalance("HOT", BigDecimal.ZERO);
         setBalance("COLD", BigDecimal.ZERO);
     }

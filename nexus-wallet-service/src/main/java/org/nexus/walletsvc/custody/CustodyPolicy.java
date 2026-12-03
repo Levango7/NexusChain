@@ -87,6 +87,14 @@ public class CustodyPolicy implements InitializingBean {
                     "nexus.custody.enabled=true requires a real cold-wallet-address; "
                             + "a placeholder would be rejected by address parsing downstream");
         }
+        if (hotWalletFloor != null && autoSweepThreshold != null
+                && hotWalletFloor.compareTo(autoSweepThreshold) > 0) {
+            throw new IllegalStateException(
+                    "nexus.custody.hot-wallet-floor (" + hotWalletFloor
+                            + ") must be <= auto-sweep-threshold (" + autoSweepThreshold
+                            + "): otherwise a sweep immediately triggers the cold-to-hot floor pull,"
+                            + " which has no cold-wallet signing path and is fail-closed");
+        }
     }
 
     public CustodyPolicy(BigDecimal hotWalletCap, BigDecimal warmWalletCap, BigDecimal autoSweepThreshold) {

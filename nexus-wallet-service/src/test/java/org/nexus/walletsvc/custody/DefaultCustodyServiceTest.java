@@ -111,9 +111,15 @@ class DefaultCustodyServiceTest {
         when(pendingRepository.save(any(CustodyTransferPendingEntity.class)))
                 .thenAnswer(invocation -> invocation.getArgument(0));
 
-        service = new DefaultCustodyService(
+        service = enableLegacy(new DefaultCustodyService(
                 provider(policy), provider(approvalService), custodyBalanceRepository,
-                provider(realChainClient()), provider(pendingRecorder));
+                provider(realChainClient()), provider(pendingRecorder)));
+    }
+
+    /** 单测显式开启历史冷路径；生产 Spring 默认 false（@Value 覆盖）。 */
+    private static DefaultCustodyService enableLegacy(DefaultCustodyService svc) {
+        ReflectionTestUtils.setField(svc, "legacyColdPathsEnabled", true);
+        return svc;
     }
 
     /** 返回真实链上哈希的桩执行客户端（simulated=false，模拟已上链）。 */
@@ -151,8 +157,8 @@ class DefaultCustodyServiceTest {
     }
 
     private DefaultCustodyService serviceReturning(WalletTransactionResult result) {
-        return new DefaultCustodyService(provider(policy), provider(approvalService),
-                custodyBalanceRepository, provider(clientReturning(result)), provider(pendingRecorder));
+        return enableLegacy(new DefaultCustodyService(provider(policy), provider(approvalService),
+                custodyBalanceRepository, provider(clientReturning(result)), provider(pendingRecorder)));
     }
 
     /** 取出 Recorder 实际落库的待处置行。 */
@@ -499,6 +505,23 @@ class DefaultCustodyServiceTest {
     }
 
     @Test
+    void custodyServiceContractDoesNotExposeCompositeWithdraw() {
+        assertThrows(NoSuchMethodException.class, () -> CustodyService.class.getMethod(
+                        "withdrawFromCold", String.class, BigDecimal.class, String.class),
+                "组合操作已从接口移除；重新加入前必须先裁定两腿语义（docs/money-outlet-boundary.md #5）");
+    }
+
+    @Test
+    void withdrawFromCold_disabledInProductionFailsBeforeApproval() {
+        ReflectionTestUtils.setField(service, "legacyColdPathsEnabled", false);
+        service.seedBalances(new BigDecimal("100"), new BigDecimal("9000"));
+
+        assertThrows(UnsupportedOperationException.class,
+                () -> service.withdrawFromCold(COLD_ADDR, new BigDecimal("100"), "approval-1"));
+        verify(approvalService, never()).executeApprovedWithdrawal(anyString());
+    }
+
+    @Test
     void withdrawFromCold_nullAddressThrows() {
         service.seedBalances(BigDecimal.ZERO, new BigDecimal("1000"));
         assertThrows(IllegalArgumentException.class,
@@ -543,8 +566,8 @@ class DefaultCustodyServiceTest {
     @Test
     void withdrawFromCold_noApprovalServiceThrows() {
         // fail closed：审批服务缺失时冷钱包出金整体禁用（且执行通道缺失，双闸门均 fail-closed）
-        DefaultCustodyService svc = new DefaultCustodyService(
-                provider(policy), provider(null), custodyBalanceRepository, provider(realChainClient()), provider(pendingRecorder));
+        DefaultCustodyService svc = enableLegacy(new DefaultCustodyService(
+                provider(policy), provider(null), custodyBalanceRepository, provider(realChainClient()), provider(pendingRecorder)));
         svc.seedBalances(BigDecimal.ZERO, new BigDecimal("1000"));
 
         IllegalStateException ex = assertThrows(
@@ -615,6 +638,32 @@ class DefaultCustodyServiceTest {
         assertEquals(0, new BigDecimal("4600").compareTo(service.getColdBalance()));
         // 内部回补不经过审批服务
         verify(approvalService, never()).executeApprovedWithdrawal(anyString());
+    }
+
+    @Test
+    void rebalance_floorPullDisabledInProductionFailsClosed() {
+        ReflectionTestUtils.setField(service, "legacyColdPathsEnabled", false);
+        service.seedBalances(new BigDecimal("100"), new BigDecimal("5000"));
+
+        assertThrows(UnsupportedOperationException.class,
+                () -> service.rebalance(WalletTier.HOT));
+
+        assertEquals(0, new BigDecimal("100").compareTo(service.getHotBalance()));
+        assertEquals(0, new BigDecimal("5000").compareTo(service.getColdBalance()));
+    }
+
+    @Test
+    void rebalance_floorAboveThresholdFailsBeforeAnySweep() {
+        // floor(5000) > threshold(3000)：sweep 后 hot 会低于 floor，floor pull 关闭时
+        // 必须在链上 sweep 之前拒绝，否则会「链上已 sweep、账本回滚」。
+        policy.setHotWalletFloor(new BigDecimal("5000"));
+        ReflectionTestUtils.setField(service, "legacyColdPathsEnabled", false);
+        service.seedBalances(new BigDecimal("4000"), new BigDecimal("5000"));
+
+        assertThrows(IllegalStateException.class, () -> service.rebalance(WalletTier.COLD));
+
+        assertEquals(0, new BigDecimal("4000").compareTo(service.getHotBalance()));
+        assertEquals(0, new BigDecimal("5000").compareTo(service.getColdBalance()));
     }
 
     @Test
