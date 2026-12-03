@@ -49,7 +49,7 @@
 | 2 | 自动提现调度无 ShedLock、无开关 | 多副本重复出款 | **已修**（v2.71.0：`@SchedulerLock` + `nexus.auto-withdraw.enabled`） |
 | 3 | 出款户名一致性校验因无解析器 Bean 而恒跳过 | 可绑定非同名账户（二清环节失守） | **已修**（v2.71.0：生产改由 `MerchantRepository` 取商户名，护栏真正生效） |
 | 4 | `POST /api/v1/wallet/custody/rebalance` 的 floor pull 名为冷→热，实际由 gateway 用**热钱包公钥**签名（`fromAddress` 被忽略）⇒ 链上 hot→目标地址、账本 COLD→HOT，方向相反 | 自动回补会走错方向并造成账实不符 | **已 fail-closed**（2026-12-03：`legacyColdPathsEnabled=false`，floor pull 在余额变更/链上调用前抛错）。自动 cold→hot 仍未实现：需 MPC 冷钱包签名（`MpcColdWalletController`，ROLE_SIGNER/2-of-3）或人工离线操作；`CUSTODY_REBALANCE` 审批类型/限额/热地址配置未定义。 |
-| 5 | `withdrawFromCold` 一次调用触发**两次**链上动作（消耗一次提现审批 + 冷热调拨），且冷腿同受 #4 的热钱包签名问题影响 | 语义重叠，误接即重复/反向动账 | **已从 `CustodyService` 接口移除且生产实现硬关闭**（2026-12-03：接口无声明；`legacyColdPathsEnabled=false` 时在审批消耗前抛错；实现标 `@Deprecated(forRemoval)`，仅单测通过反射开启）。**拆分仍待产品决策**：Payout 腿可用热钱包；cold→hot 腿必须先有冷签名通道（MPC/人工），不得复用当前 gateway 通道。 |
+| 5 | `withdrawFromCold` 一次调用触发**两次**链上动作（消耗一次提现审批 + 冷热调拨），且冷腿同受 #4 的热钱包签名问题影响 | 语义重叠，误接即重复/反向动账 | **已从 `CustodyService` 接口移除且生产实现硬关闭**（2026-12-03：接口无声明；`legacyColdPathsEnabled=false` 时在审批消耗前抛错；实现标 `@Deprecated(forRemoval)`，测试显式反射开启）。**拆分仍待产品决策**：Payout 腿可用热钱包；cold→hot 腿必须先有冷签名通道（MPC/人工），不得复用当前 gateway 通道。 |
 | 6 | 提现审批链不校验/不冻结托管余额 | 理论上可超额提现 | **未修**（建议：执行前比对 `custody_balances`，不足 fail-closed） |
 | 7 | 大额提现（≥1 万）在 signing 侧转人工审批后，wallet 侧直接置 FAILED | 语义错（不是失败而是待审批），两条审批流未打通 | **未修**（建议：识别 2001/PENDING 语义，新增 `PENDING_MANUAL_REVIEW` 而非 FAILED） |
 | 8 | `ManualPayoutExecutor` 的"台账"只在进程内存 | 重启失忆、无核销端点 | **未修**（建议：落库 `payout_tasks` + 核销端点） |
@@ -84,7 +84,12 @@
 3. 引入独立 `CUSTODY_REBALANCE` 审批类型/限额/目标地址配置；没有这些前置项时，自动路径必须 fail-closed；
 4. 以 payout `approvalId` 建 leg 记录（唯一约束）与状态 `PENDING/EXECUTING/DONE/UNVERIFIED`，
    冷腿金额由 payout 审批与配置派生并做等值校验；重试先查 leg，禁止二次广播；
-5. 账本 `COLD -= amount`、`HOT += amount` 与链上冷签名广播同事务/同 durable intent。
+5. 跨服务冷签名不能用本地事务：顺序必须是「写 leg intent（唯一键）→ 条件 claim 为 EXECUTING
+   → MPC 冷签名广播 → 同一 durable 状态机落 DONE（COLD-=、HOT+=）或 UNVERIFIED」；
+   广播前崩溃 ⇒ intent 停留 PENDING/EXECUTING，人工核对后决定补做或标记失败；
+   广播后崩溃 ⇒ 只能按 UNVERIFIED 人工核对，禁止自动重试；
+6. `coldWalletAddress` 必须绑定到指定 MPC walletId/publicKey（账本 COLD 地址 == 冷签名 joint key
+   对应地址），否则账本与链上冷钱包不是同一个账户，必须在启动/配置校验期 fail-closed。
 
 **净效果与失败语义**：
 
@@ -97,7 +102,7 @@
   （`CUSTODY_REBALANCE_*` + 复用 withdrawal audit）。
 
 定案前 `withdrawFromCold` 已从 `CustodyService` 接口移除；实现标 `@Deprecated(forRemoval)`，
-且生产 Spring 环境下硬关闭（仅单测通过反射开启），禁止新增调用方。
+且生产 Spring 环境下硬关闭（单测与 `WithdrawFromColdTransactionIT` 显式反射开启），禁止新增调用方。
 
 ## 4. 改动检查清单（动任一条链前先过一遍）
 

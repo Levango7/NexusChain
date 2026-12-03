@@ -93,7 +93,7 @@ public class DefaultCustodyService implements CustodyService {
      * 余额变更前直接抛错。单测直接 new 时字段初值 true，仅为保留历史语义覆盖。</p>
      */
     @Value("${nexus.custody.legacy-cold-paths-enabled:false}")
-    private boolean legacyColdPathsEnabled = true;
+    private boolean legacyColdPathsEnabled = false;
 
     public DefaultCustodyService(
             org.springframework.beans.factory.ObjectProvider<CustodyPolicy> custodyPolicyProvider,
@@ -456,6 +456,22 @@ public class DefaultCustodyService implements CustodyService {
     @Override
     @Transactional(noRollbackFor = CustodyTransferUnverifiedException.class)
     public void rebalance(WalletTier target) {
+        // fail-closed 顺序保护：若 floor > autoSweepThreshold，sweep 后 hot 会立刻低于
+        // floor，随后 floor pull 在遗留冷路径关闭时抛错；此时 sweep 已上链、账本却随
+        // 事务回滚 ⇒ 链上与账本分叉。必须在任何链上动作前拒绝这种配置。
+        if (!legacyColdPathsEnabled && custodyPolicy != null
+                && custodyPolicy.getHotWalletFloor() != null
+                && custodyPolicy.getAutoSweepThreshold() != null
+                && custodyPolicy.getHotWalletFloor()
+                        .compareTo(custodyPolicy.getAutoSweepThreshold()) > 0) {
+            throw new IllegalStateException(
+                    "invalid custody policy: hot-wallet-floor ("
+                            + custodyPolicy.getHotWalletFloor()
+                            + ") > auto-sweep-threshold ("
+                            + custodyPolicy.getAutoSweepThreshold()
+                            + "); a sweep would immediately trigger the disabled cold-to-hot path."
+                            + " Configure floor <= threshold or enable a real cold signing path.");
+        }
         if (custodyPolicy == null) {
             log.warn("Rebalance skipped: no custody policy configured");
             return;
