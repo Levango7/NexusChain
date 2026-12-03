@@ -12,6 +12,7 @@ import org.nexus.walletsvc.repository.CustodyBalanceRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -82,6 +83,17 @@ public class DefaultCustodyService implements CustodyService {
     @Autowired
     @Lazy
     private DefaultCustodyService self;
+
+    /**
+     * 遗留冷路径（withdrawFromCold 组合操作 + cold→hot 自动调拨）的硬闸门。
+     *
+     * <p>当前 gateway 的 OnChainExecutionClient 始终用**平台热钱包公钥**签名，
+     * 忽略 fromAddress；所谓 cold→hot 实际是 hot→目标地址，内部账本却 COLD→HOT，
+     * 方向相反。生产 Spring 环境默认 false（下面 @Value 覆盖），两条路径在审批消耗/
+     * 余额变更前直接抛错。单测直接 new 时字段初值 true，仅为保留历史语义覆盖。</p>
+     */
+    @Value("${nexus.custody.legacy-cold-paths-enabled:false}")
+    private boolean legacyColdPathsEnabled = true;
 
     public DefaultCustodyService(
             org.springframework.beans.factory.ObjectProvider<CustodyPolicy> custodyPolicyProvider,
@@ -171,6 +183,15 @@ public class DefaultCustodyService implements CustodyService {
 
     @Deprecated(forRemoval = true)
     public String withdrawFromCold(String address, BigDecimal amount, String approvalId) {
+        if (!legacyColdPathsEnabled) {
+            throw new UnsupportedOperationException(
+                    "withdrawFromCold is disabled: it composes a payout with a cold-to-hot transfer,"
+                            + " but the current gateway signs every transfer with the hot-wallet key"
+                            + " (fromAddress is ignored), so the cold leg would move funds the wrong way."
+                            + " Use executeApprovedWithdrawal for the payout; cold-to-hot requires MPC"
+                            + " cold-wallet signing or a manual treasury operation"
+                            + " (docs/money-outlet-boundary.md risks #4/#5).");
+        }
         // 强制「审批调用不在事务内」：若被事务方法包围，executeApprovedWithdrawal 的
         // 状态 CAS 会加入外层事务并持有行锁，阶段2 异步 claim（REQUIRES_NEW）自锁。
         if (TransactionSynchronizationManager.isActualTransactionActive()) {
@@ -253,6 +274,13 @@ public class DefaultCustodyService implements CustodyService {
      */
     @Transactional(noRollbackFor = CustodyTransferUnverifiedException.class)
     public String transferColdToHotInternal(String address, BigDecimal amount) {
+        if (!legacyColdPathsEnabled) {
+            throw new UnsupportedOperationException(
+                    "cold-to-hot transfer is disabled: OnChainExecutionClient signs with the platform"
+                            + " hot-wallet key and ignores fromAddress, so this would broadcast hot->address"
+                            + " while debiting COLD. It requires MPC cold-wallet signing or a manual"
+                            + " treasury operation (docs/money-outlet-boundary.md risks #4/#5).");
+        }
         if (address == null || address.isEmpty()) {
             throw new IllegalArgumentException("cold wallet address is required");
         }

@@ -48,31 +48,56 @@
 | 1 | 提现 `execute` 曾可被并发/重复调用各自广播 | 同一笔提现重复出款 | **已修**（v2.71.0：`APPROVED→EXECUTING` 原子抢占 + 两条回归门禁） |
 | 2 | 自动提现调度无 ShedLock、无开关 | 多副本重复出款 | **已修**（v2.71.0：`@SchedulerLock` + `nexus.auto-withdraw.enabled`） |
 | 3 | 出款户名一致性校验因无解析器 Bean 而恒跳过 | 可绑定非同名账户（二清环节失守） | **已修**（v2.71.0：生产改由 `MerchantRepository` 取商户名，护栏真正生效） |
-| 4 | `POST /api/v1/wallet/custody/rebalance` 可不经审批做冷→热链上转账 | 内部流动性操作无审批留痕 | **未修**（建议：引入 `CUSTODY_REBALANCE` 审批类型 + 必填 approvalId） |
-| 5 | `withdrawFromCold` 一次调用触发**两次**链上动作（消耗一次提现审批 + 冷热调拨） | 语义重叠，误接即重复动账 | **已从 `CustodyService` 接口移除**（2026-12-03：正常接口注入已无法误接；实现保留 `@Deprecated(forRemoval)` 仅供既有单测/迁移参考）。**拆分/删除仍待产品决策**：方案 A=纯提现（只扣 cold、不补 hot、不二次链上动作，审批 `toAddress/amount` 必须与入参绑定）；方案 B=显式两腿编排（payout 用提现审批，cold→hot 用独立 `CUSTODY_REBALANCE` 授权，目标地址必须是配置的热钱包地址）。定案前不得重新加入接口。 |
+| 4 | `POST /api/v1/wallet/custody/rebalance` 的 floor pull 名为冷→热，实际由 gateway 用**热钱包公钥**签名（`fromAddress` 被忽略）⇒ 链上 hot→目标地址、账本 COLD→HOT，方向相反 | 自动回补会走错方向并造成账实不符 | **已 fail-closed**（2026-12-03：`legacyColdPathsEnabled=false`，floor pull 在余额变更/链上调用前抛错）。自动 cold→hot 仍未实现：需 MPC 冷钱包签名（`MpcColdWalletController`，ROLE_SIGNER/2-of-3）或人工离线操作；`CUSTODY_REBALANCE` 审批类型/限额/热地址配置未定义。 |
+| 5 | `withdrawFromCold` 一次调用触发**两次**链上动作（消耗一次提现审批 + 冷热调拨），且冷腿同受 #4 的热钱包签名问题影响 | 语义重叠，误接即重复/反向动账 | **已从 `CustodyService` 接口移除且生产实现硬关闭**（2026-12-03：接口无声明；`legacyColdPathsEnabled=false` 时在审批消耗前抛错；实现标 `@Deprecated(forRemoval)`，仅单测通过反射开启）。**拆分仍待产品决策**：Payout 腿可用热钱包；cold→hot 腿必须先有冷签名通道（MPC/人工），不得复用当前 gateway 通道。 |
 | 6 | 提现审批链不校验/不冻结托管余额 | 理论上可超额提现 | **未修**（建议：执行前比对 `custody_balances`，不足 fail-closed） |
 | 7 | 大额提现（≥1 万）在 signing 侧转人工审批后，wallet 侧直接置 FAILED | 语义错（不是失败而是待审批），两条审批流未打通 | **未修**（建议：识别 2001/PENDING 语义，新增 `PENDING_MANUAL_REVIEW` 而非 FAILED） |
 | 8 | `ManualPayoutExecutor` 的"台账"只在进程内存 | 重启失忆、无核销端点 | **未修**（建议：落库 `payout_tasks` + 核销端点） |
 | 9 | `SettlementTransferService` DEBIT 分支不经出款闸门 | 若库中存在存量 PENDING 行会直接扣账 | **未修**（无生产者；建议加与 #2 同款防误接闸门） |
 
-### 3.1 `withdrawFromCold` 拆分方案（建议 B，待产品确认后实施）
+### 3.1 冷钱包出款/调拨拆分（关键前提：当前 gateway 只能热钱包签名）
 
-现状组合操作除“两次链上动作”外还有一笔**账实缺口**：提现审批的 payout 从平台热钱包广播后，
-托管账本的 HOT 未扣减；随后 `transferColdToHotInternal` 又把 COLD→HOT 加回去 ⇒ 内部 HOT
-被高估一个 `amount`。正确的两腿模型应是：
+**现状事实**：`OnChainExecutionClient` → gateway `DefaultOnChainExecutionChannel.executeProduction`
+始终使用 `gatewayConfig.getExchangeWallet().getPlatformPubkey()`（平台热钱包）签名；
+`WalletTransactionRequest.fromAddress` 只做非空校验，不参与选钥。因此：
 
-1. **Payout 腿**（独立审批）：`executeApprovedWithdrawal(approvalId)` 广播热钱包→收款人；
-   校验审批单的 `toAddress / amount / currency` 与本次出金意图逐项一致；
-   托管账本 `HOT -= amount`（热钱包链上已减少）；失败时按提现状态机处理，不回滚已广播。
-2. **Cold→HOT 调拨腿**（独立 `CUSTODY_REBALANCE` 授权）：链上 COLD→配置的热钱包地址；
-   托管账本 `COLD -= amount`、`HOT += amount`；目标地址必须来自配置，不能由调用方任意传入。
-3. **净效果**：`COLD -= amount`、`HOT` 不变；链上与账本一致（热钱包先出款、再从冷钱包补回）。
-4. **失败语义**：Payout 成功、调拨失败 ⇒ 登记待人工核对（HOT 未补回），不得重放 payout；
-   调拨成功、Payout 失败 ⇒ 由 payout 审批状态机处理，不得再次调拨。
-5. **禁止**把两腿重新组合进一个 `CustodyService` 方法；编排放在显式的上层用例，两个动作各有授权与留痕。
+- 当前不存在“冷钱包签名广播”的自动通道；
+- `transferColdToHotInternal` 实际是“热钱包 → 调用方传入地址”，内部账本却 COLD→HOT；
+- 自动 floor pull / `withdrawFromCold` 第二腿都会走错方向。两条路径已在生产默认关闭
+  （`legacyColdPathsEnabled=false`，在审批消耗/余额变更前 fail-closed）。
+
+**Payout 腿（可从热钱包实施）**：
+
+1. `executeApprovedWithdrawal(approvalId)` 广播热钱包→收款人；
+2. 校验审批单 `toAddress / amount / currency` 与出金意图逐项一致（托管当前仅支持 NEX，
+   非 NEX 必须 fail-closed，或把 `custody_balances` 改为 `(tier, asset)` 复合键）；
+3. 托管账本 `HOT -= amount` 必须与提现 `EXECUTED/EXECUTED_UNVERIFIED` 状态落库在
+   **同一本地事务/同一 durable payout-intent** 内；`AWAITING_APPROVAL`/确定 `FAILED` 不扣，
+   `EXECUTED_UNVERIFIED` 按“可能已出”扣减或挂 pending，禁止只广播不扣账。
+4. 普通 `/wallet/withdrawal/execute` 与冷钱包编排共用同一提现状态机，也必须同步扣 HOT。
+
+**Cold→HOT 腿（当前不可自动实施）**：
+
+1. 需要真正的冷钱包签名通道：signing-service 的 MPC 冷钱包 `MpcColdWalletController`
+   （`ROLE_SIGNER`、2-of-3、多步 init/sign/broadcast、集群不可用 503）或人工/离线金库操作；
+2. 链上目标必须是**配置的热钱包地址**，不能由调用方任意传入；
+3. 引入独立 `CUSTODY_REBALANCE` 审批类型/限额/目标地址配置；没有这些前置项时，自动路径必须 fail-closed；
+4. 以 payout `approvalId` 建 leg 记录（唯一约束）与状态 `PENDING/EXECUTING/DONE/UNVERIFIED`，
+   冷腿金额由 payout 审批与配置派生并做等值校验；重试先查 leg，禁止二次广播；
+5. 账本 `COLD -= amount`、`HOT += amount` 与链上冷签名广播同事务/同 durable intent。
+
+**净效果与失败语义**：
+
+- 成功：`COLD -= amount`、`HOT` 不变；链上为“热钱包出款 + 冷钱包补回”，
+  平台总托管减少 `amount`；
+- Payout 成功、冷腿确定失败 ⇒ 记 `REBALANCE_REQUIRED`（流动性未补回，不是链上核对），
+  不得重放 payout；
+- 冷腿结果不明 ⇒ 记 `COLD_LEG_UNVERIFIED`，禁止重试并人工核对链上；
+- 禁止把两腿重新组合进一个 `CustodyService` 方法；编排在上层用例，两腿各有授权与审计事件
+  （`CUSTODY_REBALANCE_*` + 复用 withdrawal audit）。
 
 定案前 `withdrawFromCold` 已从 `CustodyService` 接口移除；实现标 `@Deprecated(forRemoval)`，
-仅保留既有单测覆盖，禁止新增调用方。
+且生产 Spring 环境下硬关闭（仅单测通过反射开启），禁止新增调用方。
 
 ## 4. 改动检查清单（动任一条链前先过一遍）
 

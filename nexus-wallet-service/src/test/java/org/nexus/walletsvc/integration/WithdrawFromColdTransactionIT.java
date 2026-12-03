@@ -15,6 +15,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.util.AopTestUtils;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.math.BigDecimal;
 
@@ -50,6 +52,9 @@ class WithdrawFromColdTransactionIT {
 
     @BeforeEach
     void seed() {
+        // 生产 Spring 默认关闭遗留冷路径；本 IT 显式开启以覆盖历史事务语义。
+        Object target = AopTestUtils.getUltimateTargetObject(custodyService);
+        ReflectionTestUtils.setField(target, "legacyColdPathsEnabled", true);
         setBalance("HOT", new BigDecimal("100"));
         setBalance("COLD", new BigDecimal("9000"));
         WithdrawalRequest executed = new WithdrawalRequest();

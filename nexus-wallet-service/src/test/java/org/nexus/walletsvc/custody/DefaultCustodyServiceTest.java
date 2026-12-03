@@ -506,6 +506,16 @@ class DefaultCustodyServiceTest {
     }
 
     @Test
+    void withdrawFromCold_disabledInProductionFailsBeforeApproval() {
+        ReflectionTestUtils.setField(service, "legacyColdPathsEnabled", false);
+        service.seedBalances(new BigDecimal("100"), new BigDecimal("9000"));
+
+        assertThrows(UnsupportedOperationException.class,
+                () -> service.withdrawFromCold(COLD_ADDR, new BigDecimal("100"), "approval-1"));
+        verify(approvalService, never()).executeApprovedWithdrawal(anyString());
+    }
+
+    @Test
     void withdrawFromCold_nullAddressThrows() {
         service.seedBalances(BigDecimal.ZERO, new BigDecimal("1000"));
         assertThrows(IllegalArgumentException.class,
@@ -622,6 +632,18 @@ class DefaultCustodyServiceTest {
         assertEquals(0, new BigDecimal("4600").compareTo(service.getColdBalance()));
         // 内部回补不经过审批服务
         verify(approvalService, never()).executeApprovedWithdrawal(anyString());
+    }
+
+    @Test
+    void rebalance_floorPullDisabledInProductionFailsClosed() {
+        ReflectionTestUtils.setField(service, "legacyColdPathsEnabled", false);
+        service.seedBalances(new BigDecimal("100"), new BigDecimal("5000"));
+
+        assertThrows(UnsupportedOperationException.class,
+                () -> service.rebalance(WalletTier.HOT));
+
+        assertEquals(0, new BigDecimal("100").compareTo(service.getHotBalance()));
+        assertEquals(0, new BigDecimal("5000").compareTo(service.getColdBalance()));
     }
 
     @Test
