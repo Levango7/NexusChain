@@ -46,7 +46,8 @@ class JwtTokenProviderTest {
     }
 
     @Test
-    void legacyOrCrossAudienceTokenIsRejected() {        var key = Keys.hmacShaKeyFor(secret.getBytes(StandardCharsets.UTF_8));
+    void legacyOrCrossAudienceTokenIsRejected() {
+        var key = Keys.hmacShaKeyFor(secret.getBytes(StandardCharsets.UTF_8));
         String legacy = Jwts.builder()
                 .subject("nexus-gateway")
                 .signWith(key, Jwts.SIG.HS256)
@@ -63,10 +64,30 @@ class JwtTokenProviderTest {
                 .audience().add("nexus-api").and()
                 .signWith(key, Jwts.SIG.HS256)
                 .compact();
+        String wrongIssuer = Jwts.builder()
+                .subject("nexus-gateway")
+                .issuer("another-issuer")
+                .audience().add(JwtTokenProvider.TOKEN_AUDIENCE).and()
+                .signWith(key, Jwts.SIG.HS256)
+                .compact();
 
         assertFalse(provider.validateToken(legacy));
         assertFalse(provider.validateToken(wrongAudience));
         assertFalse(provider.validateToken(adminAudience));
+        assertFalse(provider.validateToken(wrongIssuer));
+    }
+
+    @Test
+    void literalWireContractIsAccepted() {
+        var key = Keys.hmacShaKeyFor(secret.getBytes(StandardCharsets.UTF_8));
+        String token = Jwts.builder()
+                .subject("nexus-gateway")
+                .issuer("nexuschain")
+                .audience().add("nexus-internal").and()
+                .signWith(key, Jwts.SIG.HS256)
+                .compact();
+
+        assertTrue(provider.validateToken(token));
     }
 
     @Test
@@ -87,5 +108,15 @@ class JwtTokenProviderTest {
 
         IllegalStateException e = assertThrows(IllegalStateException.class, strict::init);
         assertTrue(e.getMessage().contains("32"));
+    }
+
+    @Test
+    void requireSecretFalseWithoutSecretStartsWithRandomKey() {
+        JwtTokenProvider lenientProvider = new JwtTokenProvider();
+        ReflectionTestUtils.setField(lenientProvider, "secret", "");
+
+        lenientProvider.init();
+        String token = lenientProvider.generateToken("svc", List.of("ADMIN"));
+        assertTrue(lenientProvider.validateToken(token));
     }
 }

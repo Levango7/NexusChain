@@ -80,7 +80,7 @@ curl -sS -X POST "$GW/api/v1/merchants/register" \
        "settlementAddress":"1SandboxPlatformPubkey0000000000000000000000000"}'
 
 # b) 自签 ADMIN token（与网关共用 JWT_SECRET，HS256）
-#    claims: {"sub":"drill-admin","iat":<now>,"exp":<now+3600>,"roles":"ADMIN"}
+#    claims: {"sub":"drill-admin","iat":<now>,"exp":<now+3600>,"iss":"nexuschain","aud":"nexus-api","roles":"ADMIN"}
 JWT=<上一步生成的 token>
 
 # c) 置为 VERIFIED

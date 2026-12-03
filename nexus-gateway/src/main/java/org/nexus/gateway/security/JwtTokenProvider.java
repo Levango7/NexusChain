@@ -31,11 +31,13 @@ import java.util.stream.Collectors;
  * 对所有人（含合法管理员）一律 403，形成「死端点」。本类与配套
  * {@link JwtAuthenticationFilter} 补齐认证闭环。</p>
  *
- * <p>与 {@code nexus-signing-service} 的 {@code JwtTokenProvider} 对齐
+ * <p>与 {@code nexus-signing-service} / {@code nexus-wallet-service} 的 Provider 对齐
  * （jjwt 0.12.x API、HS256、roles claim 逗号分隔字符串），密钥读取同一配置项
  * {@code nexus.security.jwt.secret}（生产环境经 {@code JWT_SECRET} 环境变量注入，
- * 与 FeignJwtRequestInterceptor / signing-service 共享），实现服务间 token
- * 在 gateway 侧同样可解析。</p>
+ * 与 FeignJwtRequestInterceptor / signing-service 共享）。gateway 同时是管理端入口
+ * 与服务执行入口：管理端 token 使用 {@link #TOKEN_AUDIENCE}，wallet 等服务调用执行
+ * 入口使用 {@link #INTERNAL_AUDIENCE}，两者都接受；signing / wallet 只接受
+ * {@code nexus-internal}。</p>
  *
  * <p>角色（authorities）以 {@code roles} claim 形式存储为逗号分隔字符串，
  * 解析时由 {@link JwtAuthenticationFilter} 映射为 {@code ROLE_<name>}
@@ -159,15 +161,25 @@ public class JwtTokenProvider {
 
     /**
      * 解析 token 的 Claims（不捕获异常，由调用方决定如何处理）。
+     *
+     * <p>gateway 同时是管理端入口与服务执行入口：管理端 token 使用
+     * {@link #TOKEN_AUDIENCE}，wallet 等内部服务调用执行入口使用
+     * {@link #INTERNAL_AUDIENCE}，两者都接受；具体权限仍由 roles 与
+     * {@code @PreAuthorize} 决定。</p>
      */
     public Claims parseClaims(String token) {
-        return Jwts.parser()
+        Claims claims = Jwts.parser()
                 .verifyWith(signingKey)
                 .requireIssuer(TOKEN_ISSUER)
-                .requireAudience(TOKEN_AUDIENCE)
                 .build()
                 .parseSignedClaims(token)
                 .getPayload();
+        var audience = claims.getAudience();
+        if (audience == null
+                || !(audience.contains(TOKEN_AUDIENCE) || audience.contains(INTERNAL_AUDIENCE))) {
+            throw new JwtException("JWT audience 不在 gateway 接受范围: " + audience);
+        }
+        return claims;
     }
 
     /**

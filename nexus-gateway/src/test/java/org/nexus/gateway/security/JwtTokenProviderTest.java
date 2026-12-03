@@ -10,6 +10,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -26,13 +27,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class JwtTokenProviderTest {
 
     private JwtTokenProvider provider;
+    private String secret;
 
     @BeforeEach
     void setUp() {
         provider = new JwtTokenProvider();
-        // 测试密钥：≥32 字节（HS256 要求），与生产 JWT_SECRET 注入方式等价
-        ReflectionTestUtils.setField(provider, "secret",
-                "test-secret-key-0123456789-0123456789-0123456789");
+        // 运行时生成 ≥32 字节测试密钥，避免把任何凭据形态的字面量写入仓库
+        secret = "test-" + UUID.randomUUID() + "-" + UUID.randomUUID();
+        ReflectionTestUtils.setField(provider, "secret", secret);
         provider.init();
     }
 
@@ -52,8 +54,7 @@ class JwtTokenProviderTest {
     @Test
     void tokenWithoutExpectedIssuerOrAudience_shouldBeRejected() {
         // 同一共享密钥签出的旧 token / 跨域 token 也必须被拒绝
-        var key = Keys.hmacShaKeyFor(
-                "test-secret-key-0123456789-0123456789-0123456789".getBytes(StandardCharsets.UTF_8));
+        var key = Keys.hmacShaKeyFor(secret.getBytes(StandardCharsets.UTF_8));
         String legacy = Jwts.builder()
                 .subject("admin-op")
                 .signWith(key, Jwts.SIG.HS256)
@@ -64,16 +65,51 @@ class JwtTokenProviderTest {
                 .audience().add("other-service").and()
                 .signWith(key, Jwts.SIG.HS256)
                 .compact();
-        String internalAudience = Jwts.builder()
+        String wrongIssuer = Jwts.builder()
                 .subject("admin-op")
-                .issuer(JwtTokenProvider.TOKEN_ISSUER)
-                .audience().add(JwtTokenProvider.INTERNAL_AUDIENCE).and()
+                .issuer("another-issuer")
+                .audience().add(JwtTokenProvider.TOKEN_AUDIENCE).and()
                 .signWith(key, Jwts.SIG.HS256)
                 .compact();
 
         assertFalse(provider.validateToken(legacy));
         assertFalse(provider.validateToken(wrongAudience));
-        assertFalse(provider.validateToken(internalAudience));
+        assertFalse(provider.validateToken(wrongIssuer));
+    }
+
+    @Test
+    void internalServiceAudienceIsAcceptedForServiceCalls() {
+        // wallet 的执行入口调用使用 aud=nexus-internal；gateway 作为服务入口必须接受
+        var key = Keys.hmacShaKeyFor(secret.getBytes(StandardCharsets.UTF_8));
+        String token = Jwts.builder()
+                .subject("wallet-service")
+                .issuer(JwtTokenProvider.TOKEN_ISSUER)
+                .audience().add(JwtTokenProvider.INTERNAL_AUDIENCE).and()
+                .signWith(key, Jwts.SIG.HS256)
+                .compact();
+
+        assertTrue(provider.validateToken(token));
+    }
+
+    @Test
+    void literalWireContractIsAccepted() {
+        // 钉死跨服务 wire 契约字面量，防止本模块常量漂移后"自签自验"仍假绿
+        var key = Keys.hmacShaKeyFor(secret.getBytes(StandardCharsets.UTF_8));
+        String token = Jwts.builder()
+                .subject("admin-op")
+                .issuer("nexuschain")
+                .audience().add("nexus-api").and()
+                .signWith(key, Jwts.SIG.HS256)
+                .compact();
+        String internal = Jwts.builder()
+                .subject("wallet-service")
+                .issuer("nexuschain")
+                .audience().add("nexus-internal").and()
+                .signWith(key, Jwts.SIG.HS256)
+                .compact();
+
+        assertTrue(provider.validateToken(token));
+        assertTrue(provider.validateToken(internal));
     }
 
     @Test

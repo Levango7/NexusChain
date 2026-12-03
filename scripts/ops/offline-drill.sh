@@ -120,7 +120,7 @@ if [ "$up" -eq 1 ] && [ -f "$BUNDLE/scripts/acceptance-e2e.sh" ]; then
   b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
   now="$(date +%s)"; exp=$((now + 3600))
   h="$(printf '%s' '{"alg":"HS256","typ":"JWT"}' | b64url)"
-  p="$(printf '{"sub":"drill-admin","iat":%s,"exp":%s,"roles":"ADMIN"}' "$now" "$exp" | b64url)"
+  p="$(printf '{"sub":"drill-admin","iat":%s,"exp":%s,"iss":"nexuschain","aud":"nexus-api","roles":"ADMIN"}' "$now" "$exp" | b64url)"
   sg="$(printf '%s' "$h.$p" | openssl dgst -sha256 -hmac "$JWT_SECRET" -binary | b64url)"
   JWT="$h.$p.$sg"
   reg="$(curl -sS -X POST "http://127.0.0.1:$PORT/api/v1/merchants/register" -H 'Content-Type: application/json' \

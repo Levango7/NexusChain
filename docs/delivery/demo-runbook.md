@@ -87,7 +87,7 @@ curl -sS -X POST "$GW/api/v1/merchants/register" -H 'Content-Type: application/j
 b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
 now=$(date +%s); exp=$((now+3600))
 h=$(printf '%s' '{"alg":"HS256","typ":"JWT"}' | b64url)
-p=$(printf '{"sub":"drill-admin","iat":%s,"exp":%s,"roles":"ADMIN"}' "$now" "$exp" | b64url)
+p=$(printf '{"sub":"drill-admin","iat":%s,"exp":%s,"iss":"nexuschain","aud":"nexus-api","roles":"ADMIN"}' "$now" "$exp" | b64url)
 s=$(printf '%s' "$h.$p" | openssl dgst -sha256 -hmac "$SECRET" -binary | b64url)
 JWT="$h.$p.$s"
 

@@ -78,7 +78,8 @@ master 631357a（PR #8 Boot4 兼容批）合并后，Security Scan 出现 3 个�
 **改动**：
 1. docker-compose.yml（dev 栈）：gateway 环境补确定性 dev JWT 密钥（值标注 DEV-ONLY；若现 env 名缺失则一并补绑定，实施时核实 application.yml 的 `${JWT_SECRET:...}` 映射）
 2. 新增 `perf/k6/seed-perf-credentials.ps1`（+ 等价 .sh）：
-   - 用 dev JWT 密钥离线签发 ADMIN token（HS256，roles=ADMIN）
+   - 用 dev JWT 密钥离线签发 ADMIN token（HS256，roles=ADMIN；**必须带
+     `iss=nexuschain` 与 `aud=nexus-api`**，否则 gateway 解析侧拒绝）
    - register → verify → api-keys 三连
    - 输出 API_KEY/SIGNING_SECRET 与现成的 `k6 run -e API_KEY=… -e SIGNING_SECRET=…` 命令
    - 不改任何 Java 代码 / DB schema——零 schema 耦合，任何环境只要配了已知密钥即可用

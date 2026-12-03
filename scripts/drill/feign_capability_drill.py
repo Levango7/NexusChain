@@ -41,6 +41,7 @@ def service_jwt(roles):
     header = b64url(json.dumps({"alg": "HS256", "typ": "JWT"}, separators=(",", ":")).encode())
     payload = b64url(json.dumps({
         "sub": "nexus-gateway", "iat": now, "exp": now + 300, "roles": roles,
+        "iss": "nexuschain", "aud": "nexus-internal",
     }, separators=(",", ":")).encode())
     signing_input = f"{header}.{payload}".encode("ascii")
     signature = b64url(hmac.new(JWT_SECRET.encode("utf-8"), signing_input, hashlib.sha256).digest())
