@@ -10,6 +10,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -18,14 +19,16 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /** wallet-service JWT 签发/校验：强制 issuer + audience，旧 token 与跨域 token 拒绝。 */
 class JwtTokenProviderTest {
 
-    private static final String SECRET = "test-secret-key-0123456789-0123456789-0123456789";
+    private String secret;
 
     private JwtTokenProvider provider;
 
     @BeforeEach
     void setUp() {
+        // 运行时生成 ≥32 字节测试密钥，避免把任何凭据形态的字面量写入仓库
+        secret = "test-" + UUID.randomUUID() + "-" + UUID.randomUUID();
         provider = new JwtTokenProvider();
-        ReflectionTestUtils.setField(provider, "secret", SECRET);
+        ReflectionTestUtils.setField(provider, "secret", secret);
         provider.init();
     }
 
@@ -43,7 +46,7 @@ class JwtTokenProviderTest {
 
     @Test
     void legacyOrCrossAudienceTokenIsRejected() {
-        var key = Keys.hmacShaKeyFor(SECRET.getBytes(StandardCharsets.UTF_8));
+        var key = Keys.hmacShaKeyFor(secret.getBytes(StandardCharsets.UTF_8));
         String legacy = Jwts.builder()
                 .subject("nexus-gateway")
                 .signWith(key, Jwts.SIG.HS256)
