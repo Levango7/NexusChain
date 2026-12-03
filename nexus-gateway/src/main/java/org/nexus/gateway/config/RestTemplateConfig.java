@@ -1,11 +1,21 @@
 package org.nexus.gateway.config;
 
+import org.apache.hc.client5.http.DnsResolver;
+import org.apache.hc.client5.http.config.ConnectionConfig;
+import org.apache.hc.client5.http.config.RequestConfig;
+import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
+import org.apache.hc.client5.http.impl.classic.HttpClients;
+import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManagerBuilder;
+import org.apache.hc.core5.http.io.SocketConfig;
+import org.apache.hc.core5.util.Timeout;
+import org.nexus.gateway.webhook.PublicOnlyDnsResolver;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Primary;
 import org.springframework.http.client.ClientHttpRequestFactory;
+import org.springframework.http.client.HttpComponentsClientHttpRequestFactory;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.web.client.RestTemplate;
 
@@ -21,9 +31,14 @@ import java.time.Duration;
  * 替代各处 {@code new RestTemplate()} 创建的无连接池实例。</p>
  *
  * <h3>实现方案</h3>
- * <p>使用 JDK 内置的 {@link java.net.http.HttpClient}（Java 11+）作为底层 HTTP 引擎，
- * 通过 {@link JdkClientHttpRequestFactory} 适配到 RestTemplate。
- * JDK HttpClient 自带连接池（keep-alive 连接复用），无需引入第三方依赖。</p>
+ * <p>通用共享 Bean 使用 JDK 内置的 {@link java.net.http.HttpClient}（Java 11+）
+ * 作为底层 HTTP 引擎，通过 {@link JdkClientHttpRequestFactory} 适配到 RestTemplate。
+ * JDK HttpClient 自带连接池（keep-alive 连接复用）。</p>
+ *
+ * <p>Webhook 专用 Bean 单独使用 Apache HttpClient 5：JDK HttpClient 不暴露自定义
+ * {@code DnsResolver}，无法在 TCP 建连时把 DNS 解析结果钉死并逐 IP 校验；Apache
+ * 客户端可以用 {@link PublicOnlyDnsResolver} 在连接期解析，解析结果直接用于建连，
+ * 从而闭合「投递前校验公网 → 建连时重绑定到内网」的 TOCTOU 窗口。</p>
  *
  * <h3>性能收益</h3>
  * <ul>
@@ -32,7 +47,8 @@ import java.time.Duration;
  *       对链节点 RPC（每笔支付确认查询 1-2 次）和 Webhook 投递（每事件 1 次 POST）
  *       收益显著。</li>
  *   <li><b>超时控制</b>：连接超时 5s、读取超时 30s，避免线程长时间挂起。</li>
- *   <li><b>零新依赖</b>：基于 JDK 内置 HttpClient，不引入任何第三方库。</li>
+ *   <li><b>最小依赖</b>：共享 Bean 仅用 JDK 内置 HttpClient；第三方 Apache
+ *       HttpClient 5 只服务 webhook 出站这一个安全敏感场景。</li>
  * </ul>
  *
  * <h3>使用方式</h3>
@@ -89,13 +105,36 @@ public class RestTemplateConfig {
      */
     @Bean("webhookRestTemplate")
     public RestTemplate webhookRestTemplate() {
-        HttpClient httpClient = HttpClient.newBuilder()
-                .connectTimeout(Duration.ofMillis(CONNECT_TIMEOUT_MS))
-                .followRedirects(HttpClient.Redirect.NEVER)
+        return webhookRestTemplate(new PublicOnlyDnsResolver());
+    }
+
+    /**
+     * 测试可传入自定义 {@link DnsResolver}（例如允许 loopback 的本地 HttpServer），
+     * 生产 Bean 永远使用 {@link PublicOnlyDnsResolver}。
+     */
+    RestTemplate webhookRestTemplate(DnsResolver dnsResolver) {
+        var connectionManager = PoolingHttpClientConnectionManagerBuilder.create()
+                .setDnsResolver(dnsResolver)
+                .setDefaultConnectionConfig(ConnectionConfig.custom()
+                        .setConnectTimeout(Timeout.ofMilliseconds(CONNECT_TIMEOUT_MS))
+                        .build())
+                .setDefaultSocketConfig(SocketConfig.custom()
+                        .setSoTimeout(Timeout.ofMilliseconds(READ_TIMEOUT_MS))
+                        .build())
                 .build();
-        JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(httpClient);
-        factory.setReadTimeout(Duration.ofMillis(READ_TIMEOUT_MS));
-        log.info("Webhook RestTemplate initialized with redirects=NEVER");
+        CloseableHttpClient httpClient = HttpClients.custom()
+                .setConnectionManager(connectionManager)
+                .disableRedirectHandling()
+                .setDefaultRequestConfig(RequestConfig.custom()
+                        .setResponseTimeout(Timeout.ofMilliseconds(READ_TIMEOUT_MS))
+                        .build())
+                .build();
+        // 超时全部由上面的 RequestConfig / SocketConfig 在 Apache 客户端内生效；
+        // Spring Framework 7 的 HttpComponentsClientHttpRequestFactory 已不再提供
+        // setConnectTimeout(Duration)，此处不得重复设置。
+        HttpComponentsClientHttpRequestFactory factory =
+                new HttpComponentsClientHttpRequestFactory(httpClient);
+        log.info("Webhook RestTemplate initialized with redirects=NEVER and connect-time DNS filtering");
         return new RestTemplate(factory);
     }
 

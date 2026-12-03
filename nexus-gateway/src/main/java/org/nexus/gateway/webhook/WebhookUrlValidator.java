@@ -21,9 +21,11 @@ import java.util.Arrays;
  *   <li>IPv4-mapped IPv6（::ffff:a.b.c.d）解包后按 IPv4 规则校验</li>
  * </ol>
  *
- * <p>安全模型说明：解析时校验可拦截大多数重绑定攻击，但不能 100% 防御
- * TOCTOU 型 DNS rebinding（解析后到连接前地址变化）。如部署环境可承受
- * 额外成本，建议叠加出口代理 + 防火墙对出站流量做网络层限制。
+ * <p>安全模型说明：投递前解析校验可拦截大多数重绑定攻击；投递所用的
+ * webhook RestTemplate 另外通过 {@link PublicOnlyDnsResolver} 在 TCP 建连时
+ * 重新解析并复用本类同一张黑名单，解析结果直接交给连接器，不再二次解析，
+ * 从而消除「校验时公网 → 建连时内网」的 TOCTOU 窗口。纵深防御仍建议部署
+ * 出口代理/防火墙，对出站流量做网络层限制。
  */
 @Component
 public class WebhookUrlValidator {
@@ -103,6 +105,15 @@ public class WebhookUrlValidator {
         } catch (UnknownHostException e) {
             return null;
         }
+    }
+
+    /**
+     * 供连接期 DNS resolver 复用同一张 IP 黑名单。
+     *
+     * @throws IllegalArgumentException 地址属于内网/保留段
+     */
+    public static void assertPublicAddress(InetAddress addr) {
+        rejectIfBlocked(addr, "webhook outbound connection");
     }
 
     private static void rejectIfBlocked(InetAddress addr, String url) {
