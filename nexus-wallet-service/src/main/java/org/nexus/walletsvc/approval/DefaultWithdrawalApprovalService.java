@@ -957,7 +957,8 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
 
     /**
      * catch 路径的 5000/4000/4030 判定：signing 的 `failResponse` 用 HTTP 4xx/5xx
-     * 携业务信封返回预广播失败（no signing key / pubkey mismatch / nonce / tx build），
+     * 携业务信封返回预广播失败（no signing key / pubkey mismatch / nonce / tx build /
+     * authorization），
      * body 只有 statusCode/message/data，没有顶层 status；此时审批已由 signing
      * `revertExecuting` 回 APPROVED，可清 marker。404（审批已不存在）、409/504
      * （MPC 超时，执行点可能在广播之后）与网络异常一律保留。
@@ -974,7 +975,7 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
             return false;
         }
         int httpStatus = feignFailure.status();
-        if (httpStatus != 400 && httpStatus != 500
+        if (httpStatus != 400 && httpStatus != 403 && httpStatus != 500
                 && httpStatus != 502 && httpStatus != 503) {
             return false;
         }

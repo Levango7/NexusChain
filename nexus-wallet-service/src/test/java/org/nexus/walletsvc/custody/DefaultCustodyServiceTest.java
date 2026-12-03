@@ -20,6 +20,7 @@ import org.nexus.walletsvc.execution.OnChainExecutionClient;
 import org.nexus.walletsvc.repository.CustodyBalanceRepository;
 import org.nexus.walletsvc.repository.CustodyTransferPendingRepository;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.math.BigDecimal;
 import java.util.Optional;
@@ -478,6 +479,23 @@ class DefaultCustodyServiceTest {
         assertEquals(0, new BigDecimal("400").compareTo(service.getHotBalance()));
         assertEquals(0, new BigDecimal("8700").compareTo(service.getColdBalance()));
         verify(approvalService).executeApprovedWithdrawal(approvalId);
+    }
+
+    @Test
+    void withdrawFromCold_routesBalanceTransferThroughSelfProxy() {
+        service.seedBalances(new BigDecimal("100"), new BigDecimal("9000"));
+        String approvalId = "WD-approved-proxy";
+        stubApprovalOk(approvalId);
+        DefaultCustodyService selfProxy = mock(DefaultCustodyService.class);
+        when(selfProxy.transferColdToHotInternal(COLD_ADDR, new BigDecimal("300")))
+                .thenReturn("0xPROXY");
+        ReflectionTestUtils.setField(service, "self", selfProxy);
+
+        String txHash = service.withdrawFromCold(COLD_ADDR, new BigDecimal("300"), approvalId);
+
+        assertEquals("0xPROXY", txHash,
+                "审批完成后必须经自身代理进入独立事务，而不是 this 直调绕过 @Transactional");
+        verify(selfProxy).transferColdToHotInternal(COLD_ADDR, new BigDecimal("300"));
     }
 
     @Test

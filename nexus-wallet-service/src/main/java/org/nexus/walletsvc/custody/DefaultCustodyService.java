@@ -11,8 +11,11 @@ import org.nexus.walletsvc.entity.CustodyTransferPendingEntity.PendingStatus;
 import org.nexus.walletsvc.repository.CustodyBalanceRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.math.BigDecimal;
 import java.util.UUID;
@@ -70,6 +73,15 @@ public class DefaultCustodyService implements CustodyService {
      * 但会打 ERROR 说明「这笔需要人工核对的出金没能落表」。</p>
      */
     private final CustodyTransferPendingRecorder pendingTransferRecorder;
+
+    /**
+     * 自身代理引用：仅用于让 {@link #withdrawFromCold} 在审批调用（无外层事务）之后
+     * 通过 Spring 代理进入 {@link #transferColdToHotInternal} 的独立事务。
+     * 直接 {@code this.transfer...} 会绕过代理，注解失效。
+     */
+    @Autowired
+    @Lazy
+    private DefaultCustodyService self;
 
     public DefaultCustodyService(
             org.springframework.beans.factory.ObjectProvider<CustodyPolicy> custodyPolicyProvider,
@@ -158,8 +170,14 @@ public class DefaultCustodyService implements CustodyService {
     }
 
     @Override
-    @Transactional(noRollbackFor = CustodyTransferUnverifiedException.class)
     public String withdrawFromCold(String address, BigDecimal amount, String approvalId) {
+        // 强制「审批调用不在事务内」：若被事务方法包围，executeApprovedWithdrawal 的
+        // 状态 CAS 会加入外层事务并持有行锁，阶段2 异步 claim（REQUIRES_NEW）自锁。
+        if (TransactionSynchronizationManager.isActualTransactionActive()) {
+            throw new IllegalStateException(
+                    "withdrawFromCold must be called outside a transaction;"
+                            + " wrap only the balance transfer, not the approval call");
+        }
         if (address == null || address.isEmpty()) {
             throw new IllegalArgumentException("cold wallet address is required");
         }
@@ -194,9 +212,9 @@ public class DefaultCustodyService implements CustodyService {
         //   * FAILED / REJECTED：确定没出。
         // 若像原实现那样忽略返回值，后续的冷→热划转仍会执行 ⇒ 提现单还停在
         // 「等签名审批/未确认」而托管余额已被划走 ⇒ 账实不符。
-        // 抛 IllegalStateException ⇒ 本方法事务回滚（noRollbackFor 只放行
-        // CustodyTransferUnverifiedException），托管余额不动；提现单状态由
-        // executeApprovedWithdrawal 内部 REQUIRES_NEW 阶段3 独立提交，保留原状态等待推进。
+        // 抛 IllegalStateException ⇒ 尚未进入余额划转事务，托管余额不动；
+        // 提现单状态由 executeApprovedWithdrawal 内部 REQUIRES_NEW 阶段3 独立提交，
+        // 保留原状态等待推进。
         if (executed == null
                 || executed.getStatus() != WithdrawalRequest.WithdrawalStatus.EXECUTED) {
             // 用枚举判断「钱可能已出」，不依赖 rejectionReason 字符串前缀（易漂移）。
@@ -211,7 +229,13 @@ public class DefaultCustodyService implements CustodyService {
                             + "; custody balances left untouched");
         }
 
-        String txHash = transferColdToHotInternal(address, amount);
+        // 审批调用必须在任何本地事务之外完成：若在事务内调用
+        // executeApprovedWithdrawal，其状态 CAS 会加入外层事务并长期持有行锁，
+        // 阶段2 异步线程的 claim（REQUIRES_NEW）会阻塞到外层提交，形成自锁。
+        // 批准后通过自身代理进入独立事务，noRollbackFor 语义由被调方法保留。
+        String txHash = self != null
+                ? self.transferColdToHotInternal(address, amount)
+                : transferColdToHotInternal(address, amount);
         log.info("Cold withdrawal authorized by approvalId={}, txHash={}", approvalId, txHash);
         return txHash;
     }
@@ -222,10 +246,13 @@ public class DefaultCustodyService implements CustodyService {
      * <p>仅供 {@link #withdrawFromCold}（已通过审批闸门）与策略自动再平衡
      * （{@link #rebalance}，内部受控路径）调用，禁止作为对外接口暴露。</p>
      *
-     * <p>事务边界：由 public 调用方（{@code @Transactional}）传播，不单独标注
-     * （Spring {@code @Transactional} 在 private 方法上不生效）。</p>
+     * <p><b>为什么是 public</b>：Spring 的 {@code @Transactional} 不拦截 private
+     * 自调用。{@link #withdrawFromCold} 已改为无事务方法，审批完成后通过自身代理
+     * 调用本方法以开启独立事务；若改回 private，注解会静默失效（#807 复验 Important 3）。
+     * 从 {@link #rebalance} 直接调用时，本方法加入外层事务。</p>
      */
-    private String transferColdToHotInternal(String address, BigDecimal amount) {
+    @Transactional(noRollbackFor = CustodyTransferUnverifiedException.class)
+    public String transferColdToHotInternal(String address, BigDecimal amount) {
         if (address == null || address.isEmpty()) {
             throw new IllegalArgumentException("cold wallet address is required");
         }

@@ -27,6 +27,25 @@ spring:
   # spring.cloud.* 属性 main context 读不到 → discovery 不装配（kind 全栈演练
   # 实证）。迁到 application.yml 后 main context 可见即装配。bootstrap.yml 已退役。
   cloud:
+    # Spring Cloud 2022+ 的 OpenFeign 配置前缀；旧 `feign.client.config` /
+    # `feign.compression` 在 2025.1 不被绑定（配置元数据只有 spring.cloud.openfeign.*）。
+    # 这里恢复原意：签名调用 2s 连接 / 8s 读取，其余 3s/10s，并启用请求/响应压缩。
+    openfeign:
+      client:
+        config:
+          default:
+            connect-timeout: 3000
+            read-timeout: 10000
+            logger-level: BASIC
+          # 键必须是 @FeignClient 的 contextId（有 contextId 时 Spring 不用 name）。
+          signingServiceFeignClient:
+            connect-timeout: 2000
+            read-timeout: 8000
+      compression:
+        request:
+          enabled: true
+        response:
+          enabled: true
     nacos:
       discovery:
         server-addr: ${NEX_NACOS_SERVER:localhost:8848}
@@ -176,29 +195,16 @@ feign:
   # 本模块当前**未启用** Feign 熔断（fallbackFactory 不是生产路径）。signing 的
   # 非 2xx 业务信封由 DefaultWithdrawalApprovalService 在异常处直接解析，
   # 两条路径共用 SigningResponses 判据，避免依赖 Feign 装配细节。
-  client:
-    config:
-      default:
-        connect-timeout: 3000
-        read-timeout: 10000
-        logger-level: BASIC
-      # 签名服务调用：签名 + 广播，允许较长超时
-      nexus-signing-service:
-        connect-timeout: 2000
-        read-timeout: 8000
-  compression:
-    request:
-      enabled: true
-    response:
-      enabled: true
   # === REQ-14 安全加固：Feign 服务间调用启用 TLS（mTLS） ===
-  # 证书路径通过环境变量注入，dev profile 通过 application-dev.yml 关闭。
+  # 证书路径通过环境变量注入；密码不写默认值（无凭据字面量），未注入即空串。
+  # 注意：当前模块没有读取 feign.tls.* 的 Java 代码，本块保留为部署契约占位，
+  # 真正启用 mTLS 前必须在 Feign 客户端装配层消费这些字段并做 fail-fast 校验。
   tls:
-    enabled: ${FEIGN_TLS_ENABLED:true}
-    key-store-path: ${FEIGN_KEYSTORE_PATH:classpath:keystore/feign-keystore.jks}
-    key-store-password: ${FEIGN_KEYSTORE_PASSWORD:changeit}
-    trust-store-path: ${FEIGN_TRUSTSTORE_PATH:classpath:keystore/feign-truststore.jks}
-    trust-store-password: ${FEIGN_TRUSTSTORE_PASSWORD:changeit}
+    enabled: ${FEIGN_TLS_ENABLED:false}
+    key-store-path: ${FEIGN_KEYSTORE_PATH:}
+    key-store-password: ${FEIGN_KEYSTORE_PASSWORD:}
+    trust-store-path: ${FEIGN_TRUSTSTORE_PATH:}
+    trust-store-password: ${FEIGN_TRUSTSTORE_PASSWORD:}
 
 # === Spring Cloud LoadBalancer 配置 ===
 spring.cloud.loadbalancer:
