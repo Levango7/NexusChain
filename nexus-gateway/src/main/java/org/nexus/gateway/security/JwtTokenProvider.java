@@ -50,6 +50,15 @@ public class JwtTokenProvider {
     /** roles claim 名称（与 FeignJwtRequestInterceptor.CLAIM_ROLES / signing-service 对齐）。 */
     public static final String CLAIM_ROLES = "roles";
 
+    /** 签发者：gateway / signing-service / wallet-service 共用的内部 token 域。 */
+    public static final String TOKEN_ISSUER = "nexuschain";
+
+    /** 受众：gateway 签发的管理端/运维 token，仅由 gateway 解析。 */
+    public static final String TOKEN_AUDIENCE = "nexus-api";
+
+    /** 受众：服务间 Feign token，仅由 signing-service / wallet-service 解析。 */
+    public static final String INTERNAL_AUDIENCE = "nexus-internal";
+
     /** 默认 token TTL（毫秒）：1 小时。 */
     public static final long DEFAULT_TTL_MILLIS = 3600_000L;
 
@@ -117,6 +126,8 @@ public class JwtTokenProvider {
         long nowMillis = System.currentTimeMillis();
         var builder = Jwts.builder()
                 .subject(subject)
+                .issuer(TOKEN_ISSUER)
+                .audience().add(TOKEN_AUDIENCE).and()
                 .issuedAt(new Date(nowMillis))
                 .claim(CLAIM_ROLES, roles.stream().collect(Collectors.joining(",")))
                 .signWith(signingKey, Jwts.SIG.HS256);
@@ -152,6 +163,8 @@ public class JwtTokenProvider {
     public Claims parseClaims(String token) {
         return Jwts.parser()
                 .verifyWith(signingKey)
+                .requireIssuer(TOKEN_ISSUER)
+                .requireAudience(TOKEN_AUDIENCE)
                 .build()
                 .parseSignedClaims(token)
                 .getPayload();

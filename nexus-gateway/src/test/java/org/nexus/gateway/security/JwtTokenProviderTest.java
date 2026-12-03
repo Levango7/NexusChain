@@ -1,11 +1,15 @@
 package org.nexus.gateway.security;
 
 import io.jsonwebtoken.Claims;
+import io.jsonwebtoken.Jwts;
+import io.jsonwebtoken.security.Keys;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -40,7 +44,36 @@ class JwtTokenProviderTest {
 
         assertEquals("admin-op", claims.getSubject());
         assertEquals(List.of("ADMIN", "OPERATOR"), JwtTokenProvider.extractRoles(claims));
+        assertEquals(JwtTokenProvider.TOKEN_ISSUER, claims.getIssuer());
+        assertEquals(Set.of(JwtTokenProvider.TOKEN_AUDIENCE), claims.getAudience());
         assertTrue(provider.validateToken(token));
+    }
+
+    @Test
+    void tokenWithoutExpectedIssuerOrAudience_shouldBeRejected() {
+        // 同一共享密钥签出的旧 token / 跨域 token 也必须被拒绝
+        var key = Keys.hmacShaKeyFor(
+                "test-secret-key-0123456789-0123456789-0123456789".getBytes(StandardCharsets.UTF_8));
+        String legacy = Jwts.builder()
+                .subject("admin-op")
+                .signWith(key, Jwts.SIG.HS256)
+                .compact();
+        String wrongAudience = Jwts.builder()
+                .subject("admin-op")
+                .issuer(JwtTokenProvider.TOKEN_ISSUER)
+                .audience().add("other-service").and()
+                .signWith(key, Jwts.SIG.HS256)
+                .compact();
+        String internalAudience = Jwts.builder()
+                .subject("admin-op")
+                .issuer(JwtTokenProvider.TOKEN_ISSUER)
+                .audience().add(JwtTokenProvider.INTERNAL_AUDIENCE).and()
+                .signWith(key, Jwts.SIG.HS256)
+                .compact();
+
+        assertFalse(provider.validateToken(legacy));
+        assertFalse(provider.validateToken(wrongAudience));
+        assertFalse(provider.validateToken(internalAudience));
     }
 
     @Test

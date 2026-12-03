@@ -75,6 +75,13 @@ spring:
     baseline-on-migrate: true
     baseline-version: 0
 
+# === 生产环境 JWT 启动守卫（与 gateway / signing-service 对齐）===
+nexus:
+  security:
+    jwt:
+      # JWT_SECRET 漏注入/短于 32 字节时拒绝启动，不再用随机密钥静默运行到首个 401
+      require-secret: true
+
 # === 生产环境日志级别 ===
 logging:
   level:
