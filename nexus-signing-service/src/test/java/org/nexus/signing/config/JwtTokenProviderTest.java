@@ -1,14 +1,19 @@
 package org.nexus.signing.config;
 
 import io.jsonwebtoken.Claims;
+import io.jsonwebtoken.Jwts;
+import io.jsonwebtoken.security.Keys;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -38,7 +43,28 @@ class JwtTokenProviderTest {
         Claims claims = provider.parseClaims(token);
         assertEquals("gateway", claims.getSubject());
         assertEquals(List.of("SIGNING_SERVICE"), JwtTokenProvider.extractRoles(claims));
+        assertEquals(JwtTokenProvider.TOKEN_ISSUER, claims.getIssuer());
+        assertEquals(Set.of(JwtTokenProvider.TOKEN_AUDIENCE), claims.getAudience());
         assertTrue(provider.validateToken(token));
+    }
+
+    @Test
+    void tokenWithoutExpectedIssuerOrAudience_shouldBeRejected() {
+        var key = Keys.hmacShaKeyFor(
+                "test-secret-key-0123456789-0123456789-0123456789".getBytes(StandardCharsets.UTF_8));
+        String legacy = Jwts.builder()
+                .subject("gateway")
+                .signWith(key, Jwts.SIG.HS256)
+                .compact();
+        String wrongIssuer = Jwts.builder()
+                .subject("gateway")
+                .issuer("another-issuer")
+                .audience().add(JwtTokenProvider.TOKEN_AUDIENCE).and()
+                .signWith(key, Jwts.SIG.HS256)
+                .compact();
+
+        assertFalse(provider.validateToken(legacy));
+        assertFalse(provider.validateToken(wrongIssuer));
     }
 
     // --- require-secret 启动守卫（批次⑤ P0 加固，2026-10-18） ---

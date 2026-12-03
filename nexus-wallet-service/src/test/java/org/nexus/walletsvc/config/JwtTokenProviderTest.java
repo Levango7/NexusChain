@@ -1,0 +1,61 @@
+package org.nexus.walletsvc.config;
+
+import io.jsonwebtoken.Claims;
+import io.jsonwebtoken.Jwts;
+import io.jsonwebtoken.security.Keys;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.test.util.ReflectionTestUtils;
+
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Set;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/** wallet-service JWT 签发/校验：强制 issuer + audience，旧 token 与跨域 token 拒绝。 */
+class JwtTokenProviderTest {
+
+    private static final String SECRET = "test-secret-key-0123456789-0123456789-0123456789";
+
+    private JwtTokenProvider provider;
+
+    @BeforeEach
+    void setUp() {
+        provider = new JwtTokenProvider();
+        ReflectionTestUtils.setField(provider, "secret", SECRET);
+        provider.init();
+    }
+
+    @Test
+    void roundTripCarriesIssuerAudienceAndRoles() {
+        String token = provider.generateToken("nexus-gateway", List.of("SIGNER"));
+
+        Claims claims = provider.parseClaims(token);
+        assertEquals("nexus-gateway", claims.getSubject());
+        assertEquals(JwtTokenProvider.TOKEN_ISSUER, claims.getIssuer());
+        assertEquals(Set.of(JwtTokenProvider.TOKEN_AUDIENCE), claims.getAudience());
+        assertEquals(List.of("SIGNER"), JwtTokenProvider.extractRoles(claims));
+        assertTrue(provider.validateToken(token));
+    }
+
+    @Test
+    void legacyOrCrossAudienceTokenIsRejected() {
+        var key = Keys.hmacShaKeyFor(SECRET.getBytes(StandardCharsets.UTF_8));
+        String legacy = Jwts.builder()
+                .subject("nexus-gateway")
+                .signWith(key, Jwts.SIG.HS256)
+                .compact();
+        String wrongAudience = Jwts.builder()
+                .subject("nexus-gateway")
+                .issuer(JwtTokenProvider.TOKEN_ISSUER)
+                .audience().add("other-service").and()
+                .signWith(key, Jwts.SIG.HS256)
+                .compact();
+
+        assertFalse(provider.validateToken(legacy));
+        assertFalse(provider.validateToken(wrongAudience));
+    }
+}

@@ -5,6 +5,7 @@ import feign.RequestTemplate;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.security.Keys;
 import jakarta.annotation.PostConstruct;
+import org.nexus.gateway.security.JwtTokenProvider;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -125,6 +126,8 @@ public class FeignJwtRequestInterceptor implements RequestInterceptor {
         long nowMillis = System.currentTimeMillis();
         return Jwts.builder()
                 .subject(serviceSubject)
+                .issuer(JwtTokenProvider.TOKEN_ISSUER)
+                .audience().add(JwtTokenProvider.TOKEN_AUDIENCE).and()
                 .issuedAt(new Date(nowMillis))
                 .expiration(new Date(nowMillis + ttlMillis))
                 .claim(CLAIM_ROLES, String.join(",", rolesList))

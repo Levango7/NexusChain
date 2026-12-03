@@ -5,6 +5,7 @@ import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.security.Keys;
 import org.junit.jupiter.api.Test;
+import org.nexus.gateway.security.JwtTokenProvider;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.yaml.snakeyaml.Yaml;
@@ -56,6 +57,8 @@ class FeignJwtRequestInterceptorTest {
                 .parseSignedClaims(token)
                 .getPayload();
         assertEquals("nexus-gateway", claims.getSubject());
+        assertEquals(JwtTokenProvider.TOKEN_ISSUER, claims.getIssuer());
+        assertTrue(claims.getAudience().contains(JwtTokenProvider.TOKEN_AUDIENCE));
         assertTrue(Arrays.asList(String.valueOf(claims.get("roles")).split(",")).contains("SIGNING_SERVICE"));
         assertTrue(Arrays.asList(String.valueOf(claims.get("roles")).split(",")).contains("READ"));
     }
