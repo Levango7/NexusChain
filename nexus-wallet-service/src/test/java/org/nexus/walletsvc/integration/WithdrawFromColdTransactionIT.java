@@ -7,7 +7,7 @@ import org.junit.jupiter.api.Test;
 import org.nexus.sdk.wallet.WalletTransactionResult;
 import org.nexus.sdk.wallet.WithdrawalRequest;
 import org.nexus.walletsvc.approval.WithdrawalApprovalService;
-import org.nexus.walletsvc.custody.CustodyService;
+import org.nexus.walletsvc.custody.DefaultCustodyService;
 import org.nexus.walletsvc.entity.CustodyBalanceEntity;
 import org.nexus.walletsvc.execution.OnChainExecutionClient;
 import org.nexus.walletsvc.repository.CustodyBalanceRepository;
@@ -37,7 +37,7 @@ class WithdrawFromColdTransactionIT {
     private static final String APPROVAL_ID = "WD-cold-tx-001";
 
     @Autowired
-    private CustodyService custodyService;
+    private DefaultCustodyService custodyService;
 
     @Autowired
     private CustodyBalanceRepository custodyBalanceRepository;

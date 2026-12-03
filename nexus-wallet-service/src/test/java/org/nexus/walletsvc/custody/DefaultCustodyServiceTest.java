@@ -499,6 +499,13 @@ class DefaultCustodyServiceTest {
     }
 
     @Test
+    void custodyServiceContractDoesNotExposeCompositeWithdraw() {
+        assertThrows(NoSuchMethodException.class, () -> CustodyService.class.getMethod(
+                        "withdrawFromCold", String.class, BigDecimal.class, String.class),
+                "组合操作已从接口移除；重新加入前必须先裁定两腿语义（docs/money-outlet-boundary.md #5）");
+    }
+
+    @Test
     void withdrawFromCold_nullAddressThrows() {
         service.seedBalances(BigDecimal.ZERO, new BigDecimal("1000"));
         assertThrows(IllegalArgumentException.class,

@@ -49,11 +49,30 @@
 | 2 | 自动提现调度无 ShedLock、无开关 | 多副本重复出款 | **已修**（v2.71.0：`@SchedulerLock` + `nexus.auto-withdraw.enabled`） |
 | 3 | 出款户名一致性校验因无解析器 Bean 而恒跳过 | 可绑定非同名账户（二清环节失守） | **已修**（v2.71.0：生产改由 `MerchantRepository` 取商户名，护栏真正生效） |
 | 4 | `POST /api/v1/wallet/custody/rebalance` 可不经审批做冷→热链上转账 | 内部流动性操作无审批留痕 | **未修**（建议：引入 `CUSTODY_REBALANCE` 审批类型 + 必填 approvalId） |
-| 5 | `withdrawFromCold` 一次调用触发**两次**链上动作（消耗一次提现审批 + 冷热调拨） | 语义重叠，误接即重复动账 | **未修**（零生产入口；建议按不变量 2 拆成单一动作或删除） |
+| 5 | `withdrawFromCold` 一次调用触发**两次**链上动作（消耗一次提现审批 + 冷热调拨） | 语义重叠，误接即重复动账 | **已从 `CustodyService` 接口移除**（2026-12-03：正常接口注入已无法误接；实现保留 `@Deprecated(forRemoval)` 仅供既有单测/迁移参考）。**拆分/删除仍待产品决策**：方案 A=纯提现（只扣 cold、不补 hot、不二次链上动作，审批 `toAddress/amount` 必须与入参绑定）；方案 B=显式两腿编排（payout 用提现审批，cold→hot 用独立 `CUSTODY_REBALANCE` 授权，目标地址必须是配置的热钱包地址）。定案前不得重新加入接口。 |
 | 6 | 提现审批链不校验/不冻结托管余额 | 理论上可超额提现 | **未修**（建议：执行前比对 `custody_balances`，不足 fail-closed） |
 | 7 | 大额提现（≥1 万）在 signing 侧转人工审批后，wallet 侧直接置 FAILED | 语义错（不是失败而是待审批），两条审批流未打通 | **未修**（建议：识别 2001/PENDING 语义，新增 `PENDING_MANUAL_REVIEW` 而非 FAILED） |
 | 8 | `ManualPayoutExecutor` 的"台账"只在进程内存 | 重启失忆、无核销端点 | **未修**（建议：落库 `payout_tasks` + 核销端点） |
 | 9 | `SettlementTransferService` DEBIT 分支不经出款闸门 | 若库中存在存量 PENDING 行会直接扣账 | **未修**（无生产者；建议加与 #2 同款防误接闸门） |
+
+### 3.1 `withdrawFromCold` 拆分方案（建议 B，待产品确认后实施）
+
+现状组合操作除“两次链上动作”外还有一笔**账实缺口**：提现审批的 payout 从平台热钱包广播后，
+托管账本的 HOT 未扣减；随后 `transferColdToHotInternal` 又把 COLD→HOT 加回去 ⇒ 内部 HOT
+被高估一个 `amount`。正确的两腿模型应是：
+
+1. **Payout 腿**（独立审批）：`executeApprovedWithdrawal(approvalId)` 广播热钱包→收款人；
+   校验审批单的 `toAddress / amount / currency` 与本次出金意图逐项一致；
+   托管账本 `HOT -= amount`（热钱包链上已减少）；失败时按提现状态机处理，不回滚已广播。
+2. **Cold→HOT 调拨腿**（独立 `CUSTODY_REBALANCE` 授权）：链上 COLD→配置的热钱包地址；
+   托管账本 `COLD -= amount`、`HOT += amount`；目标地址必须来自配置，不能由调用方任意传入。
+3. **净效果**：`COLD -= amount`、`HOT` 不变；链上与账本一致（热钱包先出款、再从冷钱包补回）。
+4. **失败语义**：Payout 成功、调拨失败 ⇒ 登记待人工核对（HOT 未补回），不得重放 payout；
+   调拨成功、Payout 失败 ⇒ 由 payout 审批状态机处理，不得再次调拨。
+5. **禁止**把两腿重新组合进一个 `CustodyService` 方法；编排放在显式的上层用例，两个动作各有授权与留痕。
+
+定案前 `withdrawFromCold` 已从 `CustodyService` 接口移除；实现标 `@Deprecated(forRemoval)`，
+仅保留既有单测覆盖，禁止新增调用方。
 
 ## 4. 改动检查清单（动任一条链前先过一遍）
 

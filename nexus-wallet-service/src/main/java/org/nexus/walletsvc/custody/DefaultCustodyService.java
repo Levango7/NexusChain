@@ -169,7 +169,7 @@ public class DefaultCustodyService implements CustodyService {
         return txHash;
     }
 
-    @Override
+    @Deprecated(forRemoval = true)
     public String withdrawFromCold(String address, BigDecimal amount, String approvalId) {
         // 强制「审批调用不在事务内」：若被事务方法包围，executeApprovedWithdrawal 的
         // 状态 CAS 会加入外层事务并持有行锁，阶段2 异步 claim（REQUIRES_NEW）自锁。
