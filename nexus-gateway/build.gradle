@@ -116,6 +116,11 @@ dependencies {
     // HTTP/HPACK 头 DoS），显式声明 5.4.3 强制升级消除
     implementation 'org.apache.httpcomponents.core5:httpcore5:5.4.3'
     implementation 'org.apache.httpcomponents.core5:httpcore5-h2:5.4.3'
+    // Webhook 专用客户端：Apache HttpClient 5 的 DnsResolver 在连接建立时解析并
+    // 逐 IP 校验，消除「校验后 DNS 重绑定」的 TOCTOU 窗口（JDK HttpClient 17
+    // 不暴露自定义 resolver）。版本与 Spring Boot 4.0.8 BOM 管理版本一致，
+    // 避免把平台已统一的其他依赖降级。
+    implementation 'org.apache.httpcomponents.client5:httpclient5:5.5.2'
 
     // === Sentinel 熔断 / 限流（替代 Resilience4j） ===
     implementation 'com.alibaba.cloud:spring-cloud-starter-alibaba-sentinel'
