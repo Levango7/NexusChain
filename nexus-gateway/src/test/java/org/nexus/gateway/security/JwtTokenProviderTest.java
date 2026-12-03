@@ -64,9 +64,16 @@ class JwtTokenProviderTest {
                 .audience().add("other-service").and()
                 .signWith(key, Jwts.SIG.HS256)
                 .compact();
+        String internalAudience = Jwts.builder()
+                .subject("admin-op")
+                .issuer(JwtTokenProvider.TOKEN_ISSUER)
+                .audience().add(JwtTokenProvider.INTERNAL_AUDIENCE).and()
+                .signWith(key, Jwts.SIG.HS256)
+                .compact();
 
         assertFalse(provider.validateToken(legacy));
         assertFalse(provider.validateToken(wrongAudience));
+        assertFalse(provider.validateToken(internalAudience));
     }
 
     @Test

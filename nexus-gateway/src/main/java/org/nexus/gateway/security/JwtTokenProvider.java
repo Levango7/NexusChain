@@ -53,8 +53,11 @@ public class JwtTokenProvider {
     /** 签发者：gateway / signing-service / wallet-service 共用的内部 token 域。 */
     public static final String TOKEN_ISSUER = "nexuschain";
 
-    /** 受众：仅限内部服务间 token，解析时强制校验，防止跨域重放。 */
-    public static final String TOKEN_AUDIENCE = "nexus-internal";
+    /** 受众：gateway 签发的管理端/运维 token，仅由 gateway 解析。 */
+    public static final String TOKEN_AUDIENCE = "nexus-api";
+
+    /** 受众：服务间 Feign token，仅由 signing-service / wallet-service 解析。 */
+    public static final String INTERNAL_AUDIENCE = "nexus-internal";
 
     /** 默认 token TTL（毫秒）：1 小时。 */
     public static final long DEFAULT_TTL_MILLIS = 3600_000L;

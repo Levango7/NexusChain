@@ -62,9 +62,16 @@ class JwtTokenProviderTest {
                 .audience().add(JwtTokenProvider.TOKEN_AUDIENCE).and()
                 .signWith(key, Jwts.SIG.HS256)
                 .compact();
+        String adminAudience = Jwts.builder()
+                .subject("gateway")
+                .issuer(JwtTokenProvider.TOKEN_ISSUER)
+                .audience().add("nexus-api").and()
+                .signWith(key, Jwts.SIG.HS256)
+                .compact();
 
         assertFalse(provider.validateToken(legacy));
         assertFalse(provider.validateToken(wrongIssuer));
+        assertFalse(provider.validateToken(adminAudience));
     }
 
     // --- require-secret 启动守卫（批次⑤ P0 加固，2026-10-18） ---

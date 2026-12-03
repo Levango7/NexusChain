@@ -58,7 +58,7 @@ class FeignJwtRequestInterceptorTest {
                 .getPayload();
         assertEquals("nexus-gateway", claims.getSubject());
         assertEquals(JwtTokenProvider.TOKEN_ISSUER, claims.getIssuer());
-        assertTrue(claims.getAudience().contains(JwtTokenProvider.TOKEN_AUDIENCE));
+        assertTrue(claims.getAudience().contains(JwtTokenProvider.INTERNAL_AUDIENCE));
         assertTrue(Arrays.asList(String.valueOf(claims.get("roles")).split(",")).contains("SIGNING_SERVICE"));
         assertTrue(Arrays.asList(String.valueOf(claims.get("roles")).split(",")).contains("READ"));
     }

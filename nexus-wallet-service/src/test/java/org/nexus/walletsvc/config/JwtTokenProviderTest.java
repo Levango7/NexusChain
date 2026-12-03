@@ -14,6 +14,7 @@ import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** wallet-service JWT 签发/校验：强制 issuer + audience，旧 token 与跨域 token 拒绝。 */
@@ -45,8 +46,7 @@ class JwtTokenProviderTest {
     }
 
     @Test
-    void legacyOrCrossAudienceTokenIsRejected() {
-        var key = Keys.hmacShaKeyFor(secret.getBytes(StandardCharsets.UTF_8));
+    void legacyOrCrossAudienceTokenIsRejected() {        var key = Keys.hmacShaKeyFor(secret.getBytes(StandardCharsets.UTF_8));
         String legacy = Jwts.builder()
                 .subject("nexus-gateway")
                 .signWith(key, Jwts.SIG.HS256)
@@ -57,8 +57,35 @@ class JwtTokenProviderTest {
                 .audience().add("other-service").and()
                 .signWith(key, Jwts.SIG.HS256)
                 .compact();
+        String adminAudience = Jwts.builder()
+                .subject("nexus-gateway")
+                .issuer(JwtTokenProvider.TOKEN_ISSUER)
+                .audience().add("nexus-api").and()
+                .signWith(key, Jwts.SIG.HS256)
+                .compact();
 
         assertFalse(provider.validateToken(legacy));
         assertFalse(provider.validateToken(wrongAudience));
+        assertFalse(provider.validateToken(adminAudience));
+    }
+
+    @Test
+    void requireSecretTrueWithoutSecretFailsFast() {
+        JwtTokenProvider strict = new JwtTokenProvider();
+        ReflectionTestUtils.setField(strict, "secret", "");
+        ReflectionTestUtils.setField(strict, "requireSecret", true);
+
+        IllegalStateException e = assertThrows(IllegalStateException.class, strict::init);
+        assertTrue(e.getMessage().contains("require-secret"));
+    }
+
+    @Test
+    void requireSecretTrueWithShortSecretFailsFast() {
+        JwtTokenProvider strict = new JwtTokenProvider();
+        ReflectionTestUtils.setField(strict, "secret", "short-secret");
+        ReflectionTestUtils.setField(strict, "requireSecret", true);
+
+        IllegalStateException e = assertThrows(IllegalStateException.class, strict::init);
+        assertTrue(e.getMessage().contains("32"));
     }
 }

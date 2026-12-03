@@ -181,9 +181,4 @@ public class JwtTokenProvider {
                 .filter(s -> !s.isEmpty())
                 .toList();
     }
-
-    /** 暴露签名密钥（仅供同包 JwtAuthenticationFilter / SecurityConfig 使用）。 */
-    SecretKey getSigningKey() {
-        return signingKey;
-    }
 }
