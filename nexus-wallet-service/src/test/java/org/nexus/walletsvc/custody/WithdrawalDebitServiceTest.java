@@ -1,0 +1,137 @@
+package org.nexus.walletsvc.custody;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.nexus.walletsvc.entity.CustodyBalanceEntity;
+import org.nexus.walletsvc.entity.CustodyWithdrawalDebitEntity;
+import org.nexus.walletsvc.repository.CustodyBalanceRepository;
+import org.nexus.walletsvc.repository.CustodyWithdrawalDebitRepository;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.context.ActiveProfiles;
+
+import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/** 提现出款 HOT 扣账：幂等、余额不足留 PENDING、币种/金额不匹配 fail-closed。 */
+@SpringBootTest
+@ActiveProfiles("test")
+class WithdrawalDebitServiceTest {
+
+    @Autowired
+    private WithdrawalDebitService service;
+
+    @Autowired
+    private CustodyBalanceRepository balanceRepository;
+
+    @Autowired
+    private CustodyWithdrawalDebitRepository debitRepository;
+
+    @BeforeEach
+    void resetState() {
+        debitRepository.deleteAll();
+        CustodyBalanceEntity hot = balanceRepository.findByTier("HOT").orElseGet(() -> {
+            CustodyBalanceEntity created = new CustodyBalanceEntity();
+            created.setTier("HOT");
+            return created;
+        });
+        hot.setBalance(new BigDecimal("1000"));
+        balanceRepository.save(hot);
+    }
+
+    @Test
+    @DisplayName("同一 requestId 重复调用只扣一次")
+    void debitsOnlyOncePerRequest() {
+        assertEquals(CustodyWithdrawalDebitEntity.STATUS_DEBITED,
+                service.recordAndDebit("WD-DEBIT-1", new BigDecimal("100"), "NEX"));
+        assertEquals(0, new BigDecimal("900").compareTo(service.getHotBalance()));
+
+        assertEquals(CustodyWithdrawalDebitEntity.STATUS_DEBITED,
+                service.recordAndDebit("WD-DEBIT-1", new BigDecimal("100"), "NEX"));
+        assertEquals(0, new BigDecimal("900").compareTo(service.getHotBalance()));
+
+        CustodyWithdrawalDebitEntity row = debitRepository.findById("WD-DEBIT-1").orElseThrow();
+        assertEquals(CustodyWithdrawalDebitEntity.STATUS_DEBITED, row.getStatus());
+    }
+
+    @Test
+    @DisplayName("余额不足：留 PENDING 且不扣成负数；补足后重试成功")
+    void insufficientBalanceLeavesPendingUntilRetry() {
+        CustodyBalanceEntity hot = balanceRepository.findByTier("HOT").orElseThrow();
+        hot.setBalance(new BigDecimal("10"));
+        balanceRepository.save(hot);
+
+        assertEquals(CustodyWithdrawalDebitEntity.STATUS_PENDING,
+                service.recordAndDebit("WD-DEBIT-2", new BigDecimal("100"), "NEX"));
+        assertEquals(0, new BigDecimal("10").compareTo(service.getHotBalance()));
+        assertEquals(CustodyWithdrawalDebitEntity.STATUS_PENDING,
+                debitRepository.findById("WD-DEBIT-2").orElseThrow().getStatus());
+
+        hot = balanceRepository.findByTier("HOT").orElseThrow();
+        hot.setBalance(new BigDecimal("500"));
+        balanceRepository.save(hot);
+
+        service.retryPendingDebits();
+
+        assertEquals(0, new BigDecimal("400").compareTo(service.getHotBalance()));
+        assertEquals(CustodyWithdrawalDebitEntity.STATUS_DEBITED,
+                debitRepository.findById("WD-DEBIT-2").orElseThrow().getStatus());
+    }
+
+    @Test
+    @DisplayName("非托管币种 fail-closed，不写意图、不扣余额")
+    void unsupportedCurrencyIsRejected() {
+        assertThrows(IllegalStateException.class,
+                () -> service.recordAndDebit("WD-DEBIT-3", new BigDecimal("100"), "USDT"));
+        assertEquals(0, new BigDecimal("1000").compareTo(service.getHotBalance()));
+        assertTrue(debitRepository.findById("WD-DEBIT-3").isEmpty());
+    }
+
+    @Test
+    @DisplayName("同一 requestId 金额不一致 fail-closed，绝不复用幂等键扣另一笔钱")
+    void amountMismatchOnSameRequestIsRejected() {
+        service.recordAndDebit("WD-DEBIT-4", new BigDecimal("100"), "NEX");
+
+        assertThrows(IllegalStateException.class,
+                () -> service.recordAndDebit("WD-DEBIT-4", new BigDecimal("101"), "NEX"));
+        assertEquals(0, new BigDecimal("900").compareTo(service.getHotBalance()));
+    }
+
+    @Test
+    @DisplayName("同一 requestId 并发调用只扣一次")
+    void concurrentSameRequestDebitsOnce() throws Exception {
+        ExecutorService pool = Executors.newFixedThreadPool(4);
+        CountDownLatch start = new CountDownLatch(1);
+        List<Future<String>> futures = new ArrayList<>();
+        try {
+            for (int i = 0; i < 4; i++) {
+                futures.add(pool.submit(() -> {
+                    start.await();
+                    return service.recordAndDebit("WD-DEBIT-CONC", new BigDecimal("100"), "NEX");
+                }));
+            }
+            start.countDown();
+            for (Future<String> future : futures) {
+                assertEquals(CustodyWithdrawalDebitEntity.STATUS_DEBITED,
+                        future.get(15, TimeUnit.SECONDS));
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+
+        assertEquals(0, new BigDecimal("900").compareTo(service.getHotBalance()));
+        assertEquals(CustodyWithdrawalDebitEntity.STATUS_DEBITED,
+                debitRepository.findById("WD-DEBIT-CONC").orElseThrow().getStatus());
+    }
+}
