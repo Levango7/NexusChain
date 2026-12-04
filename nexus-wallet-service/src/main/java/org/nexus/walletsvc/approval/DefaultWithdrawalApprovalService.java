@@ -163,6 +163,20 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
     private final ThreePhaseExecutionTemplate threePhaseTemplate;
 
     /**
+     * 提现出款 HOT 扣账（payout 腿，docs/money-outlet-boundary.md §3.1）。
+     *
+     * <p>setter 注入：本类已有多构造器历史，不再加构造参数。Spring 环境必须存在；
+     * 手工构造的纯单测不注入时为 null，跳过扣账（生产 bean 缺失会启动失败）。</p>
+     */
+    private org.nexus.walletsvc.custody.WithdrawalDebitService withdrawalDebitService;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setWithdrawalDebitService(
+            org.nexus.walletsvc.custody.WithdrawalDebitService withdrawalDebitService) {
+        this.withdrawalDebitService = withdrawalDebitService;
+    }
+
+    /**
      * 主构造器：注入审批策略、签名服务 Feign 客户端、平台钱包地址、
      * 提现请求 Repository、审批人 Repository（Phase 4 任务 #72，设计文档 §4.4.3）。
      *
@@ -376,6 +390,14 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
                         "withdrawal disappeared after claim: " + approvalId));
         entity.setStatus(WithdrawalRequest.WithdrawalStatus.EXECUTING);
 
+        // 出款前 fail-closed 前置检查：非 NEX 或 HOT 余额不足时不得发起签名广播。
+        // （并发提现仍可能在上链后把余额花超；那种情况由阶段3的 durable debit intent
+        //   留 PENDING 待补足，不会把余额扣成负数。）
+        if (!ensureDebitable(entity, approvalId)) {
+            return WithdrawalRequestMapper.toDto(entity,
+                    withdrawalApproverRepository.findByRequestId(approvalId));
+        }
+
         // P2-F3：使用三阶段执行模板
         // 如果 threePhaseTemplate 为 null（测试构造器），降级为内联三阶段逻辑
         if (threePhaseTemplate != null) {
@@ -414,6 +436,7 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
                     if (!alreadyPersistedAwaiting) {
                         persistExecutionOutcome(e, approvalId);
                     }
+                    debitExecutedWithdrawal(e, approvalId);
                 });
 
         return WithdrawalRequestMapper.toDto(entity,
@@ -458,11 +481,13 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
                 // 保留原始异常（它才是结果不明的根因），把持久化失败挂为 suppressed
                 e.addSuppressed(persistFailure);
             }
+            debitExecutedWithdrawal(entity, approvalId);
             log.error("Withdrawal execution threw (outcome indeterminate, NOT recorded as not-executed): "
                     + "requestId={}", approvalId, e);
             throw e;
         }
         persistExecutionOutcome(entity, approvalId);
+        debitExecutedWithdrawal(entity, approvalId);
         return WithdrawalRequestMapper.toDto(entity, withdrawalApproverRepository.findByRequestId(approvalId));
     }
 
@@ -1020,6 +1045,64 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
                 && e.getSigningApprovalId() != null
                 && !e.getSigningApprovalId().isBlank()
                 && e.getSigningExecutionAttemptedAt() == null;
+    }
+
+    /**
+     * 出款前 fail-closed 前置检查：币种必须是托管账本支持的资产，且 HOT 余额足够。
+     *
+     * <p>检查失败按确定性 FAILED 落库（未发起签名广播），返回 false 让调用方跳过
+     * 阶段2/3。并发提现仍可能在上链后花超余额；那种情况由阶段3的 durable debit
+     * intent 留 PENDING 待补足，不会把余额扣成负数。</p>
+     */
+    private boolean ensureDebitable(WithdrawalRequestEntity entity, String approvalId) {
+        if (withdrawalDebitService == null) {
+            return true; // 手工构造的纯单测未注入扣账服务
+        }
+        String reason = null;
+        if (!withdrawalDebitService.isSupportedCurrency(entity.getCurrency())) {
+            reason = "unsupported custody asset: " + entity.getCurrency()
+                    + " (custody ledger supports only the configured asset)";
+        } else if (!withdrawalDebitService.hasSufficientHot(entity.getAmount())) {
+            reason = "insufficient custody hot balance: need=" + entity.getAmount()
+                    + ", have=" + withdrawalDebitService.getHotBalance();
+        }
+        if (reason == null) {
+            return true;
+        }
+        applyExecutionOutcome(entity, OnChainResult.failure(reason, false), approvalId);
+        persistExecutionOutcome(entity, approvalId);
+        log.error("Withdrawal aborted before signing (fail-closed): requestId={}, reason={}",
+                approvalId, reason);
+        return false;
+    }
+
+    /**
+     * 提现已进入 EXECUTED / EXECUTED_UNVERIFIED 后扣减托管 HOT（幂等）。
+     *
+     * <p>与阶段3状态落库处于同一事务（阶段3 TransactionTemplate → 本方法 → 扣账服务
+     * REQUIRED）。余额不足不抛错，扣账意图保持 PENDING 随状态一起提交，由重试任务
+     * 补做；其他扣账异常记录 CRITICAL + 审计，不掩盖已上链的执行结果。</p>
+     */
+    private void debitExecutedWithdrawal(WithdrawalRequestEntity e, String approvalId) {
+        if (withdrawalDebitService == null || e == null) {
+            return;
+        }
+        if (e.getStatus() != WithdrawalRequest.WithdrawalStatus.EXECUTED
+                && e.getStatus() != WithdrawalRequest.WithdrawalStatus.EXECUTED_UNVERIFIED) {
+            return;
+        }
+        try {
+            String result = withdrawalDebitService.recordAndDebit(
+                    e.getRequestId(), e.getAmount(), e.getCurrency());
+            if (org.nexus.walletsvc.entity.CustodyWithdrawalDebitEntity.STATUS_PENDING.equals(result)) {
+                log.error("CRITICAL: withdrawal {} is {} but HOT debit remains PENDING (insufficient balance)",
+                        approvalId, e.getStatus());
+            }
+        } catch (RuntimeException ex) {
+            log.error("CRITICAL: withdrawal {} is {} but HOT debit failed; manual reconciliation required",
+                    approvalId, e.getStatus(), ex);
+            audit("WITHDRAWAL_DEBIT_FAILED", e, "error=" + ex.getMessage());
+        }
     }
 
     /**

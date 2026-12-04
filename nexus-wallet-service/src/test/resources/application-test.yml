@@ -66,6 +66,9 @@ feign:
 # 资金安全 fail-closed 语义见 DefaultCustodyService.executeOnChainTransfer ——
 # 生产（sandbox=false）下链上失败会抛异常回滚，绝不伪造 SIMULATED- 哈希。
 nexus:
+  # 提现扣账重试任务在测试中不自动触发；需要时由用例显式调用 retryPendingDebits()
+  custody:
+    debit-retry-initial-delay-ms: 3600000
   wallet:
     execution:
       sandbox: true

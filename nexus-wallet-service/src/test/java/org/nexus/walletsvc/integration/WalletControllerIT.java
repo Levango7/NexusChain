@@ -5,7 +5,9 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.nexus.sdk.client.feign.SigningServiceFeignClient;
 import org.nexus.sdk.wallet.WalletUtils;
+import org.nexus.walletsvc.entity.CustodyBalanceEntity;
 import org.nexus.walletsvc.entity.WhitelistEntryEntity;
+import org.nexus.walletsvc.repository.CustodyBalanceRepository;
 import org.nexus.walletsvc.repository.WhitelistEntryRepository;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -70,6 +72,9 @@ class WalletControllerIT {
     @Autowired
     private WhitelistEntryRepository whitelistEntryRepository;
 
+    @Autowired
+    private CustodyBalanceRepository custodyBalanceRepository;
+
     @MockitoBean
     private SigningServiceFeignClient signingServiceClient;
 
@@ -78,6 +83,16 @@ class WalletControllerIT {
 
     @BeforeEach
     void setupWhitelist() {
+        // 出款前置检查要求 HOT 账本余额充足（payout 腿扣账）。
+        CustodyBalanceEntity hot = custodyBalanceRepository.findByTier("HOT")
+                .orElseGet(() -> {
+                    CustodyBalanceEntity created = new CustodyBalanceEntity();
+                    created.setTier("HOT");
+                    return created;
+                });
+        hot.setBalance(new BigDecimal("1000000"));
+        custodyBalanceRepository.save(hot);
+
         if (!whitelistEntryRepository.existsByAddress(WHITELISTED_ADDR)) {
             WhitelistEntryEntity entry = new WhitelistEntryEntity();
             entry.setAddress(WHITELISTED_ADDR);

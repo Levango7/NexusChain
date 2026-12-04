@@ -7,8 +7,11 @@ import org.nexus.sdk.client.feign.SigningServiceFeignClient;
 import org.nexus.sdk.wallet.WalletUtils;
 import org.nexus.sdk.wallet.WithdrawalRequest;
 import org.nexus.walletsvc.approval.WithdrawalApprovalService;
+import org.nexus.walletsvc.entity.CustodyBalanceEntity;
 import org.nexus.walletsvc.entity.WhitelistEntryEntity;
 import org.nexus.walletsvc.entity.WithdrawalRequestEntity;
+import org.nexus.walletsvc.repository.CustodyBalanceRepository;
+import org.nexus.walletsvc.repository.CustodyWithdrawalDebitRepository;
 import org.nexus.walletsvc.repository.WhitelistEntryRepository;
 import org.nexus.walletsvc.repository.WithdrawalRequestRepository;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -25,6 +28,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -63,6 +68,12 @@ class WithdrawalServiceIntegrationTest {
     @Autowired
     private WhitelistEntryRepository whitelistEntryRepository;
 
+    @Autowired
+    private CustodyBalanceRepository custodyBalanceRepository;
+
+    @Autowired
+    private CustodyWithdrawalDebitRepository withdrawalDebitRepository;
+
     @MockitoBean
     private SigningServiceFeignClient signingServiceClient;
 
@@ -73,6 +84,16 @@ class WithdrawalServiceIntegrationTest {
 
     @BeforeEach
     void setupWhitelist() {
+        // 出款前置检查要求 HOT 账本余额充足（payout 腿扣账）；每个用例重置为充足额度。
+        CustodyBalanceEntity hot = custodyBalanceRepository.findByTier("HOT")
+                .orElseGet(() -> {
+                    CustodyBalanceEntity created = new CustodyBalanceEntity();
+                    created.setTier("HOT");
+                    return created;
+                });
+        hot.setBalance(new BigDecimal("1000000"));
+        custodyBalanceRepository.save(hot);
+
         // 预置白名单（DefaultApprovalPolicy.isAddressWhitelisted 查询 address_whitelist 表）
         if (!whitelistEntryRepository.existsByAddress(WHITELISTED_ADDR)) {
             WhitelistEntryEntity entry = new WhitelistEntryEntity();
@@ -204,6 +225,7 @@ class WithdrawalServiceIntegrationTest {
         WithdrawalRequest request = withdrawalApprovalService.requestWithdrawal(
                 WHITELISTED_ADDR, new BigDecimal("500"), "NEX");
         withdrawalApprovalService.approve(request.getRequestId(), "approver-1");
+        BigDecimal hotBefore = custodyBalanceRepository.findByTier("HOT").orElseThrow().getBalance();
 
         WithdrawalRequest executed = withdrawalApprovalService.executeApprovedWithdrawal(request.getRequestId());
 
@@ -217,6 +239,52 @@ class WithdrawalServiceIntegrationTest {
                 .findByRequestId(request.getRequestId()).orElseThrow();
         assertEquals(WithdrawalRequest.WithdrawalStatus.EXECUTED, entity.getStatus());
         assertNotNull(entity.getChainTxHash());
+
+        // payout 腿：HOT 在同一次提现执行中被扣减，且扣账意图为 DEBITED
+        BigDecimal hotAfter = custodyBalanceRepository.findByTier("HOT").orElseThrow().getBalance();
+        assertEquals(0, hotBefore.subtract(new BigDecimal("500")).compareTo(hotAfter));
+        assertEquals(org.nexus.walletsvc.entity.CustodyWithdrawalDebitEntity.STATUS_DEBITED,
+                withdrawalDebitRepository.findById(request.getRequestId()).orElseThrow().getStatus());
+    }
+
+    @Test
+    @DisplayName("executeApprovedWithdrawal: 签名前确定失败不扣 HOT、不登记扣账意图")
+    void executeApprovedWithdrawal_deterministicFailureDoesNotDebitHot() {
+        when(signingServiceClient.signTransfer(anyString(), anyString(), any(BigDecimal.class)))
+                .thenReturn(java.util.Map.of("statusCode", 5000, "message", "pre-broadcast failure"));
+
+        WithdrawalRequest request = withdrawalApprovalService.requestWithdrawal(
+                WHITELISTED_ADDR, new BigDecimal("500"), "NEX");
+        withdrawalApprovalService.approve(request.getRequestId(), "approver-2");
+        BigDecimal hotBefore = custodyBalanceRepository.findByTier("HOT").orElseThrow().getBalance();
+
+        WithdrawalRequest failed = withdrawalApprovalService.executeApprovedWithdrawal(request.getRequestId());
+
+        assertEquals(WithdrawalRequest.WithdrawalStatus.FAILED, failed.getStatus());
+        BigDecimal hotAfter = custodyBalanceRepository.findByTier("HOT").orElseThrow().getBalance();
+        assertEquals(0, hotBefore.compareTo(hotAfter));
+        assertTrue(withdrawalDebitRepository.findById(request.getRequestId()).isEmpty());
+    }
+
+    @Test
+    @DisplayName("executeApprovedWithdrawal: HOT 余额不足时签名广播前 fail-closed")
+    void executeApprovedWithdrawal_insufficientHotFailsBeforeSigning() {
+        CustodyBalanceEntity hot = custodyBalanceRepository.findByTier("HOT").orElseThrow();
+        hot.setBalance(new BigDecimal("10"));
+        custodyBalanceRepository.save(hot);
+
+        WithdrawalRequest request = withdrawalApprovalService.requestWithdrawal(
+                WHITELISTED_ADDR, new BigDecimal("500"), "NEX");
+        withdrawalApprovalService.approve(request.getRequestId(), "approver-insufficient");
+
+        WithdrawalRequest failed = withdrawalApprovalService.executeApprovedWithdrawal(request.getRequestId());
+
+        assertEquals(WithdrawalRequest.WithdrawalStatus.FAILED, failed.getStatus());
+        verify(signingServiceClient, never())
+                .signTransfer(anyString(), anyString(), any(BigDecimal.class));
+        assertEquals(0, new BigDecimal("10")
+                .compareTo(custodyBalanceRepository.findByTier("HOT").orElseThrow().getBalance()));
+        assertTrue(withdrawalDebitRepository.findById(request.getRequestId()).isEmpty());
     }
 
     @Test

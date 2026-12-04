@@ -7,8 +7,10 @@ import org.nexus.sdk.client.feign.SigningServiceFeignClient;
 import org.nexus.sdk.wallet.WalletUtils;
 import org.nexus.sdk.wallet.WithdrawalRequest;
 import org.nexus.walletsvc.approval.WithdrawalApprovalService;
+import org.nexus.walletsvc.entity.CustodyBalanceEntity;
 import org.nexus.walletsvc.entity.WhitelistEntryEntity;
 import org.nexus.walletsvc.entity.WithdrawalRequestEntity;
+import org.nexus.walletsvc.repository.CustodyBalanceRepository;
 import org.nexus.walletsvc.repository.WhitelistEntryRepository;
 import org.nexus.walletsvc.repository.WithdrawalRequestRepository;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -68,6 +70,9 @@ class WithdrawalRollbackTest {
     @Autowired
     private WhitelistEntryRepository whitelistEntryRepository;
 
+    @Autowired
+    private CustodyBalanceRepository custodyBalanceRepository;
+
     @MockitoBean
     private SigningServiceFeignClient signingServiceClient;
 
@@ -76,6 +81,16 @@ class WithdrawalRollbackTest {
 
     @BeforeEach
     void setupWhitelist() {
+        // 出款前置检查要求 HOT 余额充足（payout 腿扣账）；共享 H2 库上每个用例重置。
+        CustodyBalanceEntity hot = custodyBalanceRepository.findByTier("HOT")
+                .orElseGet(() -> {
+                    CustodyBalanceEntity created = new CustodyBalanceEntity();
+                    created.setTier("HOT");
+                    return created;
+                });
+        hot.setBalance(new BigDecimal("1000000"));
+        custodyBalanceRepository.save(hot);
+
         if (!whitelistEntryRepository.existsByAddress(WHITELISTED_ADDR)) {
             WhitelistEntryEntity entry = new WhitelistEntryEntity();
             entry.setAddress(WHITELISTED_ADDR);

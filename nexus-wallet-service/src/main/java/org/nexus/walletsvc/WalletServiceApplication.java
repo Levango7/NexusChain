@@ -3,6 +3,7 @@ package org.nexus.walletsvc;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.cloud.openfeign.EnableFeignClients;
+import org.springframework.scheduling.annotation.EnableScheduling;
 
 /**
  * 钱包管理服务独立启动入口。
@@ -31,6 +32,7 @@ import org.springframework.cloud.openfeign.EnableFeignClients;
  */
 @SpringBootApplication
 @EnableFeignClients(basePackages = {"org.nexus.sdk.client.feign"})
+@EnableScheduling
 public class WalletServiceApplication {
 
     public static void main(String[] args) {

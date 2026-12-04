@@ -1,13 +1,16 @@
 package org.nexus.walletsvc.seata;
 
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.nexus.sdk.client.feign.SigningServiceFeignClient;
 import org.nexus.sdk.wallet.WalletUtils;
 import org.nexus.sdk.wallet.WithdrawalRequest;
 import org.nexus.walletsvc.approval.WithdrawalApprovalService;
+import org.nexus.walletsvc.entity.CustodyBalanceEntity;
 import org.nexus.walletsvc.entity.WhitelistEntryEntity;
 import org.nexus.walletsvc.entity.WithdrawalRequestEntity;
+import org.nexus.walletsvc.repository.CustodyBalanceRepository;
 import org.nexus.walletsvc.repository.WhitelistEntryRepository;
 import org.nexus.walletsvc.repository.WithdrawalRequestRepository;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -69,8 +72,24 @@ class SeataIntegrationTest {
     @Autowired
     private WhitelistEntryRepository whitelistEntryRepository;
 
+    @Autowired
+    private CustodyBalanceRepository custodyBalanceRepository;
+
     @MockitoBean
     private SigningServiceFeignClient signingServiceClient;
+
+    @BeforeEach
+    void seedHotBalance() {
+        // 出款前置检查要求 HOT 余额充足（payout 腿扣账）；共享 H2 库上每个用例重置。
+        CustodyBalanceEntity hot = custodyBalanceRepository.findByTier("HOT")
+                .orElseGet(() -> {
+                    CustodyBalanceEntity created = new CustodyBalanceEntity();
+                    created.setTier("HOT");
+                    return created;
+                });
+        hot.setBalance(new BigDecimal("1000000"));
+        custodyBalanceRepository.save(hot);
+    }
 
     private static final String WHITELISTED_ADDR =
             WalletUtils.pubkeyHashToAddress("cccc4442deadbeefdeadbeefdeadbeefdeadbeef");

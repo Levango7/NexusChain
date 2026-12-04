@@ -49,8 +49,8 @@
 | 2 | 自动提现调度无 ShedLock、无开关 | 多副本重复出款 | **已修**（v2.71.0：`@SchedulerLock` + `nexus.auto-withdraw.enabled`） |
 | 3 | 出款户名一致性校验因无解析器 Bean 而恒跳过 | 可绑定非同名账户（二清环节失守） | **已修**（v2.71.0：生产改由 `MerchantRepository` 取商户名，护栏真正生效） |
 | 4 | `POST /api/v1/wallet/custody/rebalance` 的 floor pull 名为冷→热，实际由 gateway 用**热钱包公钥**签名（`fromAddress` 被忽略）⇒ 链上 hot→目标地址、账本 COLD→HOT，方向相反 | 自动回补会走错方向并造成账实不符 | **已 fail-closed**（2026-12-03：`legacyColdPathsEnabled=false`，floor pull 在余额变更/链上调用前抛错）。自动 cold→hot 仍未实现：需 MPC 冷钱包签名（`MpcColdWalletController`，ROLE_SIGNER/2-of-3）或人工离线操作；`CUSTODY_REBALANCE` 审批类型/限额/热地址配置未定义。 |
-| 5 | `withdrawFromCold` 一次调用触发**两次**链上动作（消耗一次提现审批 + 冷热调拨），且冷腿同受 #4 的热钱包签名问题影响 | 语义重叠，误接即重复/反向动账 | **已从 `CustodyService` 接口移除且生产实现硬关闭**（2026-12-03：接口无声明；`legacyColdPathsEnabled=false` 时在审批消耗前抛错；实现标 `@Deprecated(forRemoval)`，测试显式反射开启）。**拆分仍待产品决策**：Payout 腿可用热钱包；cold→hot 腿必须先有冷签名通道（MPC/人工），不得复用当前 gateway 通道。 |
-| 6 | 提现审批链不校验/不冻结托管余额 | 理论上可超额提现 | **未修**（建议：执行前比对 `custody_balances`，不足 fail-closed） |
+| 5 | `withdrawFromCold` 一次调用触发**两次**链上动作（消耗一次提现审批 + 冷热调拨），且冷腿同受 #4 的热钱包签名问题影响 | 语义重叠，误接即重复/反向动账 | **已从 `CustodyService` 接口移除且生产实现硬关闭**（2026-12-03：接口无声明；`legacyColdPathsEnabled=false` 时在审批消耗前抛错；实现标 `@Deprecated(forRemoval)`，测试显式反射开启）。**Payout 腿已实现**（2026-12-04：热钱包出款 + HOT 幂等扣账）；**cold→hot 腿仍待产品决策**：必须先有冷签名通道（MPC/人工）与 `CUSTODY_REBALANCE` 审批/限额，不得复用当前 gateway 通道。 |
+| 6 | 提现审批链不校验/不冻结托管余额 | 理论上可超额提现 | **已修**（2026-12-04）：签名广播前校验币种（仅托管资产）与 HOT 余额，不足 fail-closed；`EXECUTED/EXECUTED_UNVERIFIED` 同事务幂等扣 HOT（`custody_withdrawal_debits`，V9），余额不足留 PENDING 重试，不扣成负数。 |
 | 7 | 大额提现（≥1 万）在 signing 侧转人工审批后，wallet 侧直接置 FAILED | 语义错（不是失败而是待审批），两条审批流未打通 | **未修**（建议：识别 2001/PENDING 语义，新增 `PENDING_MANUAL_REVIEW` 而非 FAILED） |
 | 8 | `ManualPayoutExecutor` 的"台账"只在进程内存 | 重启失忆、无核销端点 | **未修**（建议：落库 `payout_tasks` + 核销端点） |
 | 9 | `SettlementTransferService` DEBIT 分支不经出款闸门 | 若库中存在存量 PENDING 行会直接扣账 | **未修**（无生产者；建议加与 #2 同款防误接闸门） |
@@ -103,6 +103,18 @@
 
 定案前 `withdrawFromCold` 已从 `CustodyService` 接口移除；实现标 `@Deprecated(forRemoval)`，
 且生产 Spring 环境下硬关闭（单测与 `WithdrawFromColdTransactionIT` 显式反射开启），禁止新增调用方。
+
+**实现状态（2026-12-04）**：
+
+- **Payout 腿已落地**：`executeApprovedWithdrawal` 在签名广播前校验币种（仅托管资产，默认 NEX）
+  与 HOT 余额；`EXECUTED / EXECUTED_UNVERIFIED` 落库的同一事务内通过
+  `custody_withdrawal_debits`（`request_id` 唯一）幂等扣减 HOT。余额不足时扣账意图保持
+  `PENDING` 由定时任务补做，不允许把 HOT 扣成负数，也不因扣账失败回滚已上链结果。
+- **Cold→HOT 腿仍未实现**：依赖 `MpcColdWalletController` 真冷签名通道（或人工离线金库）
+  与 `CUSTODY_REBALANCE` 审批类型/限额/热地址配置；这些前置项未定之前自动路径保持 fail-closed。
+- **升级注意**：V9 迁移只覆盖升级后的新执行。升级前已 `EXECUTED/EXECUTED_UNVERIFIED` 的
+  历史提现没有扣账记录，需一次性人工对账（按链上热钱包流水核对 HOT 余额），不得用本功能
+  自动回补。
 
 ## 4. 改动检查清单（动任一条链前先过一遍）
 
