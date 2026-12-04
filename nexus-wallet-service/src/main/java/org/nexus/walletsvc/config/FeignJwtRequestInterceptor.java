@@ -90,6 +90,8 @@ public class FeignJwtRequestInterceptor implements RequestInterceptor {
         long now = System.currentTimeMillis();
         return Jwts.builder()
                 .subject(serviceSubject)
+                .issuer(JwtTokenProvider.TOKEN_ISSUER)
+                .audience().add(JwtTokenProvider.TOKEN_AUDIENCE).and()
                 .issuedAt(new Date(now))
                 .expiration(new Date(now + ttlMillis))
                 .claim(CLAIM_ROLES, String.join(",", rolesList))

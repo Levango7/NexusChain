@@ -12,7 +12,7 @@ function ConvertTo-Base64Url([byte[]]$Bytes) {
 }
 $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
 $headerJson = '{"alg":"HS256","typ":"JWT"}'
-$payloadJson = '{"sub":"perf-admin","iat":' + $now + ',"exp":' + ($now + 1800) + ',"roles":"ADMIN"}'
+$payloadJson = '{"sub":"perf-admin","iat":' + $now + ',"exp":' + ($now + 1800) + ',"iss":"nexuschain","aud":"nexus-api","roles":"ADMIN"}'
 $h64 = ConvertTo-Base64Url ([Text.Encoding]::UTF8.GetBytes($headerJson))
 $p64 = ConvertTo-Base64Url ([Text.Encoding]::UTF8.GetBytes($payloadJson))
 $hmac = [System.Security.Cryptography.HMACSHA256]::new([Text.Encoding]::UTF8.GetBytes($JwtSecret))

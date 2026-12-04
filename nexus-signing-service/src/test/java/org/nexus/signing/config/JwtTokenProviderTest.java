@@ -1,14 +1,20 @@
 package org.nexus.signing.config;
 
 import io.jsonwebtoken.Claims;
+import io.jsonwebtoken.Jwts;
+import io.jsonwebtoken.security.Keys;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Set;
+import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -21,13 +27,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class JwtTokenProviderTest {
 
     private JwtTokenProvider provider;
+    private String secret;
 
     @BeforeEach
     void setUp() {
         provider = new JwtTokenProvider();
-        // 测试密钥：≥32 字节（HS256 要求），与生产 JWT_SECRET 注入方式等价
-        ReflectionTestUtils.setField(provider, "secret",
-                "test-secret-key-0123456789-0123456789-0123456789");
+        // 运行时生成 ≥32 字节测试密钥，避免把任何凭据形态的字面量写入仓库
+        secret = "test-" + UUID.randomUUID() + "-" + UUID.randomUUID();
+        ReflectionTestUtils.setField(provider, "secret", secret);
         provider.init();
     }
 
@@ -38,6 +45,46 @@ class JwtTokenProviderTest {
         Claims claims = provider.parseClaims(token);
         assertEquals("gateway", claims.getSubject());
         assertEquals(List.of("SIGNING_SERVICE"), JwtTokenProvider.extractRoles(claims));
+        assertEquals(JwtTokenProvider.TOKEN_ISSUER, claims.getIssuer());
+        assertEquals(Set.of(JwtTokenProvider.TOKEN_AUDIENCE), claims.getAudience());
+        assertTrue(provider.validateToken(token));
+    }
+
+    @Test
+    void tokenWithoutExpectedIssuerOrAudience_shouldBeRejected() {
+        var key = Keys.hmacShaKeyFor(secret.getBytes(StandardCharsets.UTF_8));
+        String legacy = Jwts.builder()
+                .subject("gateway")
+                .signWith(key, Jwts.SIG.HS256)
+                .compact();
+        String wrongIssuer = Jwts.builder()
+                .subject("gateway")
+                .issuer("another-issuer")
+                .audience().add(JwtTokenProvider.TOKEN_AUDIENCE).and()
+                .signWith(key, Jwts.SIG.HS256)
+                .compact();
+        String adminAudience = Jwts.builder()
+                .subject("gateway")
+                .issuer(JwtTokenProvider.TOKEN_ISSUER)
+                .audience().add("nexus-api").and()
+                .signWith(key, Jwts.SIG.HS256)
+                .compact();
+
+        assertFalse(provider.validateToken(legacy));
+        assertFalse(provider.validateToken(wrongIssuer));
+        assertFalse(provider.validateToken(adminAudience));
+    }
+
+    @Test
+    void literalWireContractIsAccepted() {
+        var key = Keys.hmacShaKeyFor(secret.getBytes(StandardCharsets.UTF_8));
+        String token = Jwts.builder()
+                .subject("nexus-gateway")
+                .issuer("nexuschain")
+                .audience().add("nexus-internal").and()
+                .signWith(key, Jwts.SIG.HS256)
+                .compact();
+
         assertTrue(provider.validateToken(token));
     }
 

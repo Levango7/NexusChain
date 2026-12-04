@@ -45,11 +45,25 @@ public class JwtTokenProvider {
     /** roles claim 名称。 */
     public static final String CLAIM_ROLES = "roles";
 
+    /** 签发者：gateway / signing-service / wallet-service 共用的内部 token 域。 */
+    public static final String TOKEN_ISSUER = "nexuschain";
+
+    /** 受众：仅限内部服务间 token，解析时强制校验，防止跨域重放。 */
+    public static final String TOKEN_AUDIENCE = "nexus-internal";
+
     /** 默认服务间 token TTL（毫秒）：1 小时。 */
     public static final long DEFAULT_TTL_MILLIS = 3600_000L;
 
     @Value("${nexus.security.jwt.secret:}")
     private String secret;
+
+    /**
+     * 启动守卫（与 gateway / signing-service 对齐）：为 true 时，密钥未配置或短于
+     * HS256 所需 32 字节 → 启动期直接 fail-fast，拒绝以随机密钥/零填充静默降级。
+     * 生产 profile 置 true（application-prod.yml）；dev / 测试默认 false。
+     */
+    @Value("${nexus.security.jwt.require-secret:false}")
+    private boolean requireSecret;
 
     /** HS256 至少需要 32 字节密钥。 */
     private SecretKey signingKey;
@@ -57,6 +71,11 @@ public class JwtTokenProvider {
     @PostConstruct
     void init() {
         if (secret == null || secret.isBlank()) {
+            if (requireSecret) {
+                throw new IllegalStateException(
+                        "nexus.security.jwt.require-secret=true 但 nexus.security.jwt.secret 未配置："
+                                + "拒绝启动；请通过 JWT_SECRET 注入 ≥32 字节共享密钥（gateway / signing-service / wallet-service 同值）");
+            }
             // 未配置密钥时记录警告但不抛异常，避免单测上下文启动失败；
             // SecurityConfig 在 JWT 模式下会显式校验并 fail-fast。
             log.warn("nexus.security.jwt.secret 未配置，JWT 鉴权将不可用；"
@@ -71,6 +90,11 @@ public class JwtTokenProvider {
         byte[] keyBytes = secret.getBytes(StandardCharsets.UTF_8);
         // HS256 要求 ≥32 字节；不足则零填充到 32 字节
         if (keyBytes.length < 32) {
+            if (requireSecret) {
+                throw new IllegalStateException(
+                        "nexus.security.jwt.secret 长度不足 32 字节（HS256 要求）："
+                                + "require-secret=true 时拒绝启动，请轮换为 ≥32 字节密钥");
+            }
             byte[] padded = new byte[32];
             System.arraycopy(keyBytes, 0, padded, 0, keyBytes.length);
             keyBytes = padded;
@@ -92,6 +116,8 @@ public class JwtTokenProvider {
         long nowMillis = System.currentTimeMillis();
         var builder = Jwts.builder()
                 .subject(subject)
+                .issuer(TOKEN_ISSUER)
+                .audience().add(TOKEN_AUDIENCE).and()
                 .issuedAt(new Date(nowMillis))
                 .claim(CLAIM_ROLES, roles.stream().collect(Collectors.joining(",")))
                 .signWith(signingKey, Jwts.SIG.HS256);
@@ -127,6 +153,8 @@ public class JwtTokenProvider {
     public Claims parseClaims(String token) {
         return Jwts.parser()
                 .verifyWith(signingKey)
+                .requireIssuer(TOKEN_ISSUER)
+                .requireAudience(TOKEN_AUDIENCE)
                 .build()
                 .parseSignedClaims(token)
                 .getPayload();
@@ -148,10 +176,5 @@ public class JwtTokenProvider {
                 .map(String::trim)
                 .filter(s -> !s.isEmpty())
                 .toList();
-    }
-
-    /** 暴露签名密钥（仅供同包 JwtAuthenticationFilter / SecurityConfig 使用）。 */
-    SecretKey getSigningKey() {
-        return signingKey;
     }
 }

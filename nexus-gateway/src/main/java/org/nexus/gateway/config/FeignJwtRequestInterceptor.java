@@ -5,6 +5,7 @@ import feign.RequestTemplate;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.security.Keys;
 import jakarta.annotation.PostConstruct;
+import org.nexus.gateway.security.JwtTokenProvider;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -40,7 +41,7 @@ import java.util.List;
  *   <li>{@code nexus.security.jwt.secret}：共享密钥，生产环境通过
  *       {@code JWT_SECRET} 环境变量注入</li>
  *   <li>{@code nexus.security.jwt.service-roles}：服务间 token 的角色列表，
- *       默认 {@code SIGNING_SERVICE,READ}（与 signing-service TxController
+ *       默认 {@code SIGNING_SERVICE}（与 signing-service TxController
  *       {@code @PreAuthorize} 匹配）</li>
  *   <li>{@code nexus.security.jwt.ttl-millis}：token TTL，默认 300000（5 分钟）</li>
  * </ul>
@@ -125,6 +126,8 @@ public class FeignJwtRequestInterceptor implements RequestInterceptor {
         long nowMillis = System.currentTimeMillis();
         return Jwts.builder()
                 .subject(serviceSubject)
+                .issuer(JwtTokenProvider.TOKEN_ISSUER)
+                .audience().add(JwtTokenProvider.INTERNAL_AUDIENCE).and()
                 .issuedAt(new Date(nowMillis))
                 .expiration(new Date(nowMillis + ttlMillis))
                 .claim(CLAIM_ROLES, String.join(",", rolesList))

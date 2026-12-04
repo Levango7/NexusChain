@@ -17,10 +17,10 @@ fi
 b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
 
 # 1. 离线签发 ADMIN JWT（契约对齐 JwtTokenProvider.generateToken：HS256，
-#    sub/iat/exp/roles 逗号串）
+#    sub/iat/exp/iss/aud/roles 逗号串）
 now=$(date +%s)
 header=$(printf '{"alg":"HS256","typ":"JWT"}' | openssl base64 -A | tr '+/' '-_' | tr -d '=')
-payload=$(printf '{"sub":"perf-admin","iat":%s,"exp":%s,"roles":"ADMIN"}' "$now" "$((now + 900))" | openssl base64 -A | tr '+/' '-_' | tr -d '=')
+payload=$(printf '{"sub":"perf-admin","iat":%s,"exp":%s,"iss":"nexuschain","aud":"nexus-api","roles":"ADMIN"}' "$now" "$((now + 900))" | openssl base64 -A | tr '+/' '-_' | tr -d '=')
 sig=$(printf '%s.%s' "$header" "$payload" | openssl dgst -sha256 -hmac "$JWT_SECRET" -binary | b64url)
 JWT="${header}.${payload}.${sig}"
 echo "[1/4] ADMIN JWT 离线签发完成（15 分钟有效）"
