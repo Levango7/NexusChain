@@ -453,6 +453,7 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
         // 扣账必须在阶段3状态事务提交之后执行（REQUIRES_NEW）：
         // 否则扣账异常会把 Spring 事务标成 rollback-only，连已上链的
         // EXECUTED/EXECUTED_UNVERIFIED + txHash 一起回滚，诱发人工重放双付。
+        auditExecutionOutcome(entity);
         debitExecutedWithdrawal(entity, approvalId);
 
         return WithdrawalRequestMapper.toDto(entity,
@@ -472,6 +473,7 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
                         "signing service client not configured; withdrawal aborted (fail-closed)", false);
                 applyExecutionOutcome(entity, failClosed, approvalId);
                 persistExecutionOutcome(entity, approvalId);
+                auditExecutionOutcome(entity);
                 log.error("Withdrawal aborted (fail-closed): no signing service client, requestId={}", approvalId);
                 return WithdrawalRequestMapper.toDto(entity,
                         withdrawalApproverRepository.findByRequestId(approvalId));
@@ -480,6 +482,7 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
             boolean alreadyPersistedAwaiting = alreadyPersistedAwaiting(entity, result);
             applyExecutionOutcome(entity, result, approvalId);
             if (alreadyPersistedAwaiting) {
+                auditExecutionOutcome(entity);
                 return WithdrawalRequestMapper.toDto(entity,
                         withdrawalApproverRepository.findByRequestId(approvalId));
             }
@@ -497,12 +500,14 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
                 // 保留原始异常（它才是结果不明的根因），把持久化失败挂为 suppressed
                 e.addSuppressed(persistFailure);
             }
+            auditExecutionOutcome(entity);
             debitExecutedWithdrawal(entity, approvalId);
             log.error("Withdrawal execution threw (outcome indeterminate, NOT recorded as not-executed): "
                     + "requestId={}", approvalId, e);
             throw e;
         }
         persistExecutionOutcome(entity, approvalId);
+        auditExecutionOutcome(entity);
         debitExecutedWithdrawal(entity, approvalId);
         return WithdrawalRequestMapper.toDto(entity, withdrawalApproverRepository.findByRequestId(approvalId));
     }
@@ -1087,6 +1092,7 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
         }
         applyExecutionOutcome(entity, OnChainResult.failure(reason, false), approvalId);
         persistExecutionOutcome(entity, approvalId);
+        auditExecutionOutcome(entity);
         log.error("Withdrawal aborted before signing (fail-closed): requestId={}, reason={}",
                 approvalId, reason);
         return false;
@@ -1138,7 +1144,6 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
             e.setExecutedAt(LocalDateTime.now());
             log.info("Withdrawal executed via signing-service: requestId={}, txHash={}",
                     requestId, result.getTxHash());
-            audit("WITHDRAWAL_EXECUTED", e, "txHash=" + result.getTxHash());
             return;
         }
         if (result.isAwaitingApproval()) {
@@ -1147,8 +1152,6 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
             e.setRejectionReason(null);
             log.warn("Withdrawal awaiting signing approval: requestId={}, signingApprovalId={}",
                     requestId, result.getApprovalId());
-            audit("WITHDRAWAL_AWAITING_SIGNING_APPROVAL", e,
-                    "signingApprovalId=" + result.getApprovalId());
             return;
         }
         if (result.isExecutedUnverified()) {
@@ -1156,15 +1159,37 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
             e.setRejectionReason(result.getError());
             log.error("Withdrawal UNVERIFIED (possible on-chain effect, manual check required): requestId={}, reason={}",
                     requestId, result.getError());
-            audit("WITHDRAWAL_UNVERIFIED", e, "error=" + result.getError()
-                    + "; signingExecutionAttemptedAt=" + e.getSigningExecutionAttemptedAt()
-                    + "; signingApprovalId=" + e.getSigningApprovalId());
             return;
         }
         e.setStatus(WithdrawalRequest.WithdrawalStatus.FAILED);
         e.setRejectionReason(result.getError());
         log.error("Withdrawal execution failed: requestId={}, reason={}", requestId, result.getError());
-        audit("WITHDRAWAL_FAILED", e, "error=" + result.getError());
+    }
+
+    /**
+     * 在阶段3/内联状态事务提交之后写执行审计。
+     *
+     * <p>审计写入（{@code WalletAuditService} → repository）在 Spring Data 默认事务下会
+     * 加入调用方事务；若在阶段3 lambda 内写，审计表故障会把阶段3标成 rollback-only，
+     * 连已上链的 EXECUTED + txHash 一起回滚。审计因此统一移到事务提交之后。</p>
+     */
+    private void auditExecutionOutcome(WithdrawalRequestEntity e) {
+        if (e == null || e.getStatus() == null) {
+            return;
+        }
+        switch (e.getStatus()) {
+            case EXECUTED -> audit("WITHDRAWAL_EXECUTED", e, "txHash=" + e.getChainTxHash());
+            case AWAITING_APPROVAL -> audit("WITHDRAWAL_AWAITING_SIGNING_APPROVAL", e,
+                    "signingApprovalId=" + e.getSigningApprovalId());
+            case EXECUTED_UNVERIFIED -> audit("WITHDRAWAL_UNVERIFIED", e,
+                    "error=" + e.getRejectionReason()
+                            + "; signingExecutionAttemptedAt=" + e.getSigningExecutionAttemptedAt()
+                            + "; signingApprovalId=" + e.getSigningApprovalId());
+            case FAILED -> audit("WITHDRAWAL_FAILED", e, "error=" + e.getRejectionReason());
+            default -> {
+                // PENDING/APPROVED/REJECTED 等非执行结果不在这里写
+            }
+        }
     }
 
     /**

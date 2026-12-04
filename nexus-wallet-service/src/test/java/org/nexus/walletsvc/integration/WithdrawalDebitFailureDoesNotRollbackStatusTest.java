@@ -7,9 +7,10 @@ import org.nexus.sdk.client.feign.SigningServiceFeignClient;
 import org.nexus.sdk.wallet.WalletUtils;
 import org.nexus.sdk.wallet.WithdrawalRequest;
 import org.nexus.walletsvc.approval.WithdrawalApprovalService;
-import org.nexus.walletsvc.custody.WithdrawalDebitService;
+import org.nexus.walletsvc.entity.CustodyBalanceEntity;
 import org.nexus.walletsvc.entity.WhitelistEntryEntity;
 import org.nexus.walletsvc.entity.WithdrawalRequestEntity;
+import org.nexus.walletsvc.repository.CustodyBalanceRepository;
 import org.nexus.walletsvc.repository.WhitelistEntryRepository;
 import org.nexus.walletsvc.repository.WithdrawalRequestRepository;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -19,6 +20,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -48,8 +50,12 @@ class WithdrawalDebitFailureDoesNotRollbackStatusTest {
     @MockitoBean
     private SigningServiceFeignClient signingServiceClient;
 
+    /**
+     * 用真实 WithdrawalDebitService（真实 Spring 事务代理），只让余额行锁
+     * 抛异常，从而复现「扣账事务失败」而不是 mock 掉整个扣账 Bean。
+     */
     @MockitoBean
-    private WithdrawalDebitService withdrawalDebitService;
+    private CustodyBalanceRepository custodyBalanceRepository;
 
     private static final String WHITELISTED_ADDR =
             WalletUtils.pubkeyHashToAddress("dddd5555deadbeefdeadbeefdeadbeefdeadbeef");
@@ -65,12 +71,13 @@ class WithdrawalDebitFailureDoesNotRollbackStatusTest {
             entry.setActive(true);
             whitelistEntryRepository.save(entry);
         }
-        // 让前置检查通过；扣账本身故意抛异常
-        when(withdrawalDebitService.isSupportedCurrency(anyString())).thenReturn(true);
-        when(withdrawalDebitService.hasSufficientHot(any(BigDecimal.class))).thenReturn(true);
-        when(withdrawalDebitService.getHotBalance()).thenReturn(new BigDecimal("1000000"));
-        when(withdrawalDebitService.recordAndDebit(anyString(), any(BigDecimal.class), anyString()))
-                .thenThrow(new IllegalStateException("simulated debit failure"));
+        // 前置检查通过；真正扣账时余额行锁抛异常
+        CustodyBalanceEntity hot = new CustodyBalanceEntity();
+        hot.setTier("HOT");
+        hot.setBalance(new BigDecimal("1000000"));
+        when(custodyBalanceRepository.findByTier("HOT")).thenReturn(Optional.of(hot));
+        when(custodyBalanceRepository.findByTierForUpdate("HOT"))
+                .thenThrow(new IllegalStateException("simulated debit transaction failure"));
         when(signingServiceClient.signTransfer(anyString(), anyString(), any(BigDecimal.class)))
                 .thenReturn(java.util.Map.of("statusCode", 2000, "data", "0xdebitFailureTxHash1234567890"));
     }

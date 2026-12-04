@@ -1,6 +1,7 @@
 package org.nexus.walletsvc.custody;
 
 import org.nexus.sdk.wallet.WithdrawalRequest;
+import org.nexus.walletsvc.audit.WalletAuditService;
 import org.nexus.walletsvc.entity.CustodyBalanceEntity;
 import org.nexus.walletsvc.entity.CustodyWithdrawalDebitEntity;
 import org.nexus.walletsvc.entity.WithdrawalRequestEntity;
@@ -57,6 +58,14 @@ public class WithdrawalDebitService {
     private final CustodyWithdrawalDebitRepository debitRepository;
     private final CustodyBalanceRepository balanceRepository;
     private final WithdrawalRequestRepository withdrawalRequestRepository;
+
+    /** 审计（旁路）：仅在扣账事务返回后调用，失败不影响资金路径。 */
+    private WalletAuditService walletAuditService;
+
+    @Autowired(required = false)
+    public void setWalletAuditService(WalletAuditService walletAuditService) {
+        this.walletAuditService = walletAuditService;
+    }
 
     /** 自身代理：定时重试/对账需要让 recordAndDebit 的 @Transactional 生效。 */
     @Autowired
@@ -185,7 +194,12 @@ public class WithdrawalDebitService {
         }
         for (CustodyWithdrawalDebitEntity debit : pending) {
             try {
-                self.recordAndDebit(debit.getRequestId(), debit.getAmount(), debit.getCurrency());
+                String result = self.recordAndDebit(
+                        debit.getRequestId(), debit.getAmount(), debit.getCurrency());
+                if (CustodyWithdrawalDebitEntity.STATUS_DEBITED.equals(result)) {
+                    auditDebit("WITHDRAWAL_HOT_DEBITED", debit.getRequestId(),
+                            debit.getAmount(), debit.getCurrency(), "retry applied");
+                }
             } catch (RuntimeException e) {
                 log.error("Withdrawal debit retry failed: requestId={}, error={}",
                         debit.getRequestId(), e.getMessage(), e);
@@ -224,11 +238,28 @@ public class WithdrawalDebitService {
         }
         for (WithdrawalRequestEntity request : missing) {
             try {
-                self.recordAndDebit(request.getRequestId(), request.getAmount(), request.getCurrency());
+                String result = self.recordAndDebit(
+                        request.getRequestId(), request.getAmount(), request.getCurrency());
+                if (CustodyWithdrawalDebitEntity.STATUS_DEBITED.equals(result)) {
+                    auditDebit("WITHDRAWAL_HOT_DEBITED", request.getRequestId(),
+                            request.getAmount(), request.getCurrency(), "reconcile applied");
+                }
             } catch (RuntimeException e) {
                 log.error("Withdrawal debit reconciliation failed: requestId={}, error={}",
                         request.getRequestId(), e.getMessage(), e);
             }
+        }
+    }
+
+    private void auditDebit(String action, String requestId, BigDecimal amount,
+                            String currency, String detail) {
+        if (walletAuditService == null) {
+            return;
+        }
+        try {
+            walletAuditService.record(action, requestId, null, amount, currency, detail);
+        } catch (RuntimeException ignored) {
+            // 旁路：审计失败不影响扣账结果
         }
     }
 }
