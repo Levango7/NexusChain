@@ -1,17 +1,21 @@
 package org.nexus.walletsvc.custody;
 
-import org.nexus.walletsvc.audit.WalletAuditService;
+import org.nexus.sdk.wallet.WithdrawalRequest;
 import org.nexus.walletsvc.entity.CustodyBalanceEntity;
 import org.nexus.walletsvc.entity.CustodyWithdrawalDebitEntity;
+import org.nexus.walletsvc.entity.WithdrawalRequestEntity;
 import org.nexus.walletsvc.repository.CustodyBalanceRepository;
 import org.nexus.walletsvc.repository.CustodyWithdrawalDebitRepository;
+import org.nexus.walletsvc.repository.WithdrawalRequestRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Lazy;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
@@ -41,26 +45,30 @@ public class WithdrawalDebitService {
     @Value("${nexus.custody.asset:NEX}")
     private String custodyAsset = "NEX";
 
+    /**
+     * 对账扫描是否自动补扣缺失的 debit 行。
+     *
+     * <p>默认 false：升级前历史提现的 HOT 扣账需人工对账/回填后才能开启，
+     * 否则会把历史执行全部补扣到当前余额。开启前必须先完成历史核对。</p>
+     */
+    @Value("${nexus.custody.debit-reconcile-enabled:false}")
+    private boolean reconcileEnabled = false;
+
     private final CustodyWithdrawalDebitRepository debitRepository;
     private final CustodyBalanceRepository balanceRepository;
+    private final WithdrawalRequestRepository withdrawalRequestRepository;
 
-    /** 审计为旁路注入：单测可缺省；Spring 环境中存在。 */
-    private WalletAuditService walletAuditService;
-
-    /** 自身代理：定时重试需要让 recordAndDebit 的 @Transactional 生效。 */
+    /** 自身代理：定时重试/对账需要让 recordAndDebit 的 @Transactional 生效。 */
     @Autowired
     @Lazy
     private WithdrawalDebitService self;
 
     public WithdrawalDebitService(CustodyWithdrawalDebitRepository debitRepository,
-                                  CustodyBalanceRepository balanceRepository) {
+                                  CustodyBalanceRepository balanceRepository,
+                                  WithdrawalRequestRepository withdrawalRequestRepository) {
         this.debitRepository = debitRepository;
         this.balanceRepository = balanceRepository;
-    }
-
-    @Autowired(required = false)
-    public void setWalletAuditService(WalletAuditService walletAuditService) {
-        this.walletAuditService = walletAuditService;
+        this.withdrawalRequestRepository = withdrawalRequestRepository;
     }
 
     public boolean isSupportedCurrency(String currency) {
@@ -82,14 +90,14 @@ public class WithdrawalDebitService {
     /**
      * 登记并尝试执行一次提现 HOT 扣账（幂等）。
      *
-     * <p>必须在提现 {@code EXECUTED / EXECUTED_UNVERIFIED} 落库的同一事务内调用：
-     * 余额充足时状态与扣账一起提交；余额不足时意图仍随状态提交为 PENDING，
-     * 由重试任务补做。</p>
+     * <p>必须由调用方在提现状态事务<b>提交之后</b>调用（REQUIRES_NEW 独立事务）。
+     * 扣账失败只影响本事务，绝不回滚已上链的 EXECUTED/EXECUTED_UNVERIFIED 状态；
+     * 余额充足时扣账与意图一起提交，余额不足时意图留 PENDING 由重试任务补做。</p>
      *
      * @return {@link CustodyWithdrawalDebitEntity#STATUS_DEBITED} 或
      *         {@link CustodyWithdrawalDebitEntity#STATUS_PENDING}
      */
-    @Transactional
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
     public String recordAndDebit(String requestId, BigDecimal amount, String currency) {
         if (requestId == null || requestId.isBlank()) {
             throw new IllegalArgumentException("requestId is required");
@@ -110,7 +118,6 @@ public class WithdrawalDebitService {
 
         CustodyWithdrawalDebitEntity debit = debitRepository.findByRequestIdForUpdate(requestId)
                 .orElse(null);
-        boolean newIntent = false;
         if (debit != null) {
             boolean sameAmount = debit.getAmount() != null
                     && debit.getAmount().compareTo(amount) == 0;
@@ -137,18 +144,12 @@ public class WithdrawalDebitService {
             debit.setCurrency(currency.trim().toUpperCase(java.util.Locale.ROOT));
             debit.setStatus(CustodyWithdrawalDebitEntity.STATUS_PENDING);
             debitRepository.save(debit);
-            newIntent = true;
         }
 
         BigDecimal current = hot.getBalance() == null ? BigDecimal.ZERO : hot.getBalance();
         if (current.compareTo(amount) < 0) {
             log.error("CRITICAL: withdrawal executed but HOT balance insufficient; debit left PENDING: "
-                            + "requestId={}, need={}, have={}", requestId, amount, current);
-            if (newIntent) {
-                // 只在意图首次登记时写审计，避免定时重试每分钟重复写同一事件
-                audit("WITHDRAWAL_DEBIT_PENDING", requestId, amount, currency,
-                        "insufficient custody hot balance: have=" + current + ", need=" + amount);
-            }
+                    + "requestId={}, need={}, have={}", requestId, amount, current);
             return CustodyWithdrawalDebitEntity.STATUS_PENDING;
         }
 
@@ -158,8 +159,6 @@ public class WithdrawalDebitService {
         debitRepository.save(debit);
         log.info("Withdrawal HOT debit applied: requestId={}, amount={}, currency={}, hotAfter={}",
                 requestId, amount, currency, hot.getBalance());
-        audit("WITHDRAWAL_HOT_DEBITED", requestId, amount, currency,
-                "hotAfter=" + hot.getBalance());
         return CustodyWithdrawalDebitEntity.STATUS_DEBITED;
     }
 
@@ -178,10 +177,15 @@ public class WithdrawalDebitService {
         if (pending.isEmpty()) {
             return;
         }
-        WithdrawalDebitService target = self != null ? self : this;
+        if (self == null) {
+            // 自调用会绕过 @Transactional（余额与 intent 两次独立提交 ⇒ 可能重复扣减）。
+            // 资金路径不做静默降级：代理缺失时拒绝重试并告警。
+            log.error("Withdrawal debit retry skipped: self proxy unavailable; refusing to run without transaction");
+            return;
+        }
         for (CustodyWithdrawalDebitEntity debit : pending) {
             try {
-                target.recordAndDebit(debit.getRequestId(), debit.getAmount(), debit.getCurrency());
+                self.recordAndDebit(debit.getRequestId(), debit.getAmount(), debit.getCurrency());
             } catch (RuntimeException e) {
                 log.error("Withdrawal debit retry failed: requestId={}, error={}",
                         debit.getRequestId(), e.getMessage(), e);
@@ -189,14 +193,42 @@ public class WithdrawalDebitService {
         }
     }
 
-    private void audit(String action, String requestId, BigDecimal amount, String currency, String detail) {
-        if (walletAuditService == null) {
+    /**
+     * 对账扫描：发现「已 EXECUTED/EXECUTED_UNVERIFIED 但没有 debit 行」的提现。
+     *
+     * <p>默认只告警不自动补扣——升级前的历史提现必须先人工对账，不能直接
+     * 用当前 HOT 余额回补。确认历史已核对后，显式开启
+     * {@code nexus.custody.debit-reconcile-enabled=true} 才会自动补登记。</p>
+     */
+    @Scheduled(
+            fixedDelayString = "${nexus.custody.debit-reconcile-interval-ms:300000}",
+            initialDelayString = "${nexus.custody.debit-reconcile-initial-delay-ms:60000}")
+    public void detectMissingDebits() {
+        List<WithdrawalRequestEntity> missing = withdrawalRequestRepository.findExecutedWithoutDebit(
+                List.of(WithdrawalRequest.WithdrawalStatus.EXECUTED,
+                        WithdrawalRequest.WithdrawalStatus.EXECUTED_UNVERIFIED),
+                PageRequest.of(0, 100));
+        if (missing.isEmpty()) {
             return;
         }
-        try {
-            walletAuditService.record(action, requestId, null, amount, currency, detail);
-        } catch (RuntimeException ignored) {
-            // 审计自身已是旁路；这里再兜一层，绝不影响扣账
+        if (!reconcileEnabled) {
+            log.error("CRITICAL: {} executed withdrawal(s) have no HOT debit row; "
+                            + "historical rows require manual reconciliation before enabling auto-reconcile. "
+                            + "firstRequestId={}",
+                    missing.size(), missing.get(0).getRequestId());
+            return;
+        }
+        if (self == null) {
+            log.error("Withdrawal debit reconciliation skipped: self proxy unavailable");
+            return;
+        }
+        for (WithdrawalRequestEntity request : missing) {
+            try {
+                self.recordAndDebit(request.getRequestId(), request.getAmount(), request.getCurrency());
+            } catch (RuntimeException e) {
+                log.error("Withdrawal debit reconciliation failed: requestId={}, error={}",
+                        request.getRequestId(), e.getMessage(), e);
+            }
         }
     }
 }

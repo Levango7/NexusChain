@@ -12,6 +12,13 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.ActiveProfiles;
 
 import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -99,5 +106,32 @@ class WithdrawalDebitServiceTest {
         assertThrows(IllegalStateException.class,
                 () -> service.recordAndDebit("WD-DEBIT-4", new BigDecimal("101"), "NEX"));
         assertEquals(0, new BigDecimal("900").compareTo(service.getHotBalance()));
+    }
+
+    @Test
+    @DisplayName("同一 requestId 并发调用只扣一次")
+    void concurrentSameRequestDebitsOnce() throws Exception {
+        ExecutorService pool = Executors.newFixedThreadPool(4);
+        CountDownLatch start = new CountDownLatch(1);
+        List<Future<String>> futures = new ArrayList<>();
+        try {
+            for (int i = 0; i < 4; i++) {
+                futures.add(pool.submit(() -> {
+                    start.await();
+                    return service.recordAndDebit("WD-DEBIT-CONC", new BigDecimal("100"), "NEX");
+                }));
+            }
+            start.countDown();
+            for (Future<String> future : futures) {
+                assertEquals(CustodyWithdrawalDebitEntity.STATUS_DEBITED,
+                        future.get(15, TimeUnit.SECONDS));
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+
+        assertEquals(0, new BigDecimal("900").compareTo(service.getHotBalance()));
+        assertEquals(CustodyWithdrawalDebitEntity.STATUS_DEBITED,
+                debitRepository.findById("WD-DEBIT-CONC").orElseThrow().getStatus());
     }
 }

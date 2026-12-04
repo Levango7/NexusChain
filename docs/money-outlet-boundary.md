@@ -107,9 +107,11 @@
 **实现状态（2026-12-04）**：
 
 - **Payout 腿已落地**：`executeApprovedWithdrawal` 在签名广播前校验币种（仅托管资产，默认 NEX）
-  与 HOT 余额；`EXECUTED / EXECUTED_UNVERIFIED` 落库的同一事务内通过
-  `custody_withdrawal_debits`（`request_id` 唯一）幂等扣减 HOT。余额不足时扣账意图保持
-  `PENDING` 由定时任务补做，不允许把 HOT 扣成负数，也不因扣账失败回滚已上链结果。
+  与 HOT 余额；提现状态事务**提交后**，通过 `custody_withdrawal_debits`
+  （`request_id` 唯一）以 REQUIRES_NEW 幂等扣减 HOT。扣账失败不会回滚已上链的
+  `EXECUTED/EXECUTED_UNVERIFIED`；余额不足时扣账意图保持 `PENDING` 由定时任务补做，
+  不允许把 HOT 扣成负数。另有对账扫描发现「已执行但无 debit 行」并告警；
+  默认不自动补扣历史提现，须人工核对后才能开启 `nexus.custody.debit-reconcile-enabled`。
 - **Cold→HOT 腿仍未实现**：依赖 `MpcColdWalletController` 真冷签名通道（或人工离线金库）
   与 `CUSTODY_REBALANCE` 审批类型/限额/热地址配置；这些前置项未定之前自动路径保持 fail-closed。
 - **升级注意**：V9 迁移只覆盖升级后的新执行。升级前已 `EXECUTED/EXECUTED_UNVERIFIED` 的

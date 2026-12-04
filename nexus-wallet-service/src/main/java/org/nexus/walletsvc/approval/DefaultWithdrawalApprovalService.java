@@ -177,6 +177,18 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
     }
 
     /**
+     * Spring 生命周期守卫：生产上下文必须装配扣账服务，禁止因 Bean 缺失而
+     * 静默关闭币种/余额校验与 HOT 扣账。手工构造的单测不经过此回调。
+     */
+    @jakarta.annotation.PostConstruct
+    void requireWithdrawalDebitService() {
+        if (withdrawalDebitService == null) {
+            throw new IllegalStateException(
+                    "WithdrawalDebitService is required: withdrawal payout cannot run without HOT debit");
+        }
+    }
+
+    /**
      * 主构造器：注入审批策略、签名服务 Feign 客户端、平台钱包地址、
      * 提现请求 Repository、审批人 Repository（Phase 4 任务 #72，设计文档 §4.4.3）。
      *
@@ -436,8 +448,12 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
                     if (!alreadyPersistedAwaiting) {
                         persistExecutionOutcome(e, approvalId);
                     }
-                    debitExecutedWithdrawal(e, approvalId);
                 });
+
+        // 扣账必须在阶段3状态事务提交之后执行（REQUIRES_NEW）：
+        // 否则扣账异常会把 Spring 事务标成 rollback-only，连已上链的
+        // EXECUTED/EXECUTED_UNVERIFIED + txHash 一起回滚，诱发人工重放双付。
+        debitExecutedWithdrawal(entity, approvalId);
 
         return WithdrawalRequestMapper.toDto(entity,
                 withdrawalApproverRepository.findByRequestId(approvalId));
@@ -1079,12 +1095,13 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
     /**
      * 提现已进入 EXECUTED / EXECUTED_UNVERIFIED 后扣减托管 HOT（幂等）。
      *
-     * <p>与阶段3状态落库处于同一事务（阶段3 TransactionTemplate → 本方法 → 扣账服务
-     * REQUIRED）。余额不足不抛错，扣账意图保持 PENDING 随状态一起提交，由重试任务
-     * 补做；其他扣账异常记录 CRITICAL + 审计，不掩盖已上链的执行结果。</p>
+     * <p>在阶段3状态事务<b>提交之后</b>调用；扣账服务自身以 REQUIRES_NEW 独立事务
+     * 执行。扣账异常/余额不足不会回滚已上链的执行结果：余额不足留 PENDING 由重试
+     * 任务补做，其他异常记录 CRITICAL + 审计，交人工核对。</p>
      */
     private void debitExecutedWithdrawal(WithdrawalRequestEntity e, String approvalId) {
         if (withdrawalDebitService == null || e == null) {
+            // Spring 上下文由 @PostConstruct 强制装配；null 仅出现在手工构造的纯单测。
             return;
         }
         if (e.getStatus() != WithdrawalRequest.WithdrawalStatus.EXECUTED
@@ -1097,6 +1114,9 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
             if (org.nexus.walletsvc.entity.CustodyWithdrawalDebitEntity.STATUS_PENDING.equals(result)) {
                 log.error("CRITICAL: withdrawal {} is {} but HOT debit remains PENDING (insufficient balance)",
                         approvalId, e.getStatus());
+                audit("WITHDRAWAL_DEBIT_PENDING", e, "insufficient custody hot balance");
+            } else {
+                audit("WITHDRAWAL_HOT_DEBITED", e, "hot debit applied");
             }
         } catch (RuntimeException ex) {
             log.error("CRITICAL: withdrawal {} is {} but HOT debit failed; manual reconciliation required",

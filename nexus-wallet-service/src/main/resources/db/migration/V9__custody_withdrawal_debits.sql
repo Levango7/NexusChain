@@ -20,7 +20,9 @@ CREATE TABLE IF NOT EXISTS custody_withdrawal_debits (
     created_at   TIMESTAMP      NOT NULL,
     updated_at   TIMESTAMP      NOT NULL,
     version      BIGINT         NOT NULL DEFAULT 0,   -- 乐观锁版本号（@Version）
-    PRIMARY KEY (request_id)
+    PRIMARY KEY (request_id),
+    CONSTRAINT ck_custody_withdrawal_debits_amount CHECK (amount > 0),
+    CONSTRAINT ck_custody_withdrawal_debits_status CHECK (status IN ('PENDING', 'DEBITED'))
 );
 
 CREATE INDEX idx_custody_withdrawal_debits_status

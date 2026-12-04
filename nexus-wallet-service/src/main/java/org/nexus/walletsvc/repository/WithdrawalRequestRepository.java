@@ -2,6 +2,7 @@ package org.nexus.walletsvc.repository;
 
 import org.nexus.sdk.wallet.WithdrawalRequest;
 import org.nexus.walletsvc.entity.WithdrawalRequestEntity;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
@@ -10,6 +11,7 @@ import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Propagation;
 
 import java.time.LocalDateTime;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
@@ -29,6 +31,20 @@ public interface WithdrawalRequestRepository extends JpaRepository<WithdrawalReq
      * 按业务请求 ID 查询（{@code WD-<uuid>}）。
      */
     Optional<WithdrawalRequestEntity> findByRequestId(String requestId);
+
+    /**
+     * 找出已执行但没有 HOT 扣账意图的提现（对账扫描，只读）。
+     *
+     * <p>用于发现「状态已 EXECUTED/EXECUTED_UNVERIFIED 但 debit 行缺失」的漏扣：
+     * 升级前历史提现、状态提交后进程崩溃、扣账事务整体失败等。默认只告警，
+     * 不自动扣减历史提现（历史余额需人工对账）。</p>
+     */
+    @Query("SELECT r FROM WithdrawalRequestEntity r WHERE r.status IN :statuses "
+            + "AND NOT EXISTS (SELECT d.requestId FROM CustodyWithdrawalDebitEntity d "
+            + "WHERE d.requestId = r.requestId) ORDER BY r.executedAt ASC")
+    List<WithdrawalRequestEntity> findExecutedWithoutDebit(
+            @Param("statuses") Collection<WithdrawalRequest.WithdrawalStatus> statuses,
+            Pageable pageable);
 
     /**
      * 按状态查询所有请求，命中索引 {@code idx_status (status)}。
