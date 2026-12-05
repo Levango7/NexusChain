@@ -8,7 +8,9 @@
 
 - `@GlobalTransactional` 分支注册；
 - 业务写入后注入异常 → 全局回滚（`undo_log` 生效，数据行不存在）；
-- 无异常 → 正常提交。
+- 无异常 → 正常提交；
+- **payout 扣账事务形态**：阶段3 REQUIRES_NEW 先提交状态，随后扣账 REQUIRES_NEW
+  失败但被调用方捕获 → 状态行必须保留（防止扣账异常触发全局回滚、抹掉已上链状态）。
 
 不覆盖：跨服务多 RM 回滚、TC 高可用、Seata 生产参数/容量、网络分区。
 
@@ -18,7 +20,7 @@
 |---|---|---|
 | MySQL 8.0 | `127.0.0.1:3307` | 库 `nexus_wallet`，账号 `nexus_wallet` / `sandbox-pass` |
 | Seata Server 2.5.0 | `127.0.0.1:8091` | file store 模式，仅沙箱 |
-| 测试 | `SeataLiveRollbackIT` | 默认按环境变量跳过 |
+| 测试 | `SeataLiveRollbackIT` + `SeataPayoutPatternProbeIT` | 默认按环境变量跳过 |
 
 ## 启动沙箱
 
@@ -48,11 +50,26 @@ docker build -t nexuschain/seata-server:2.5.0-mysqldrv deploy/seata
 ```bash
 SEATA_LIVE_IT=true JAVA_HOME=/path/to/jdk17 \
   ./gradlew :nexus-wallet-service:test \
-  --tests '*SeataLiveRollbackIT' --no-daemon --rerun-tasks
+  --tests '*SeataLiveRollbackIT' \
+  --tests '*SeataPayoutPatternProbeIT' \
+  --no-daemon --rerun-tasks
 ```
 
-通过判据：`tests=2 failures=0`，且回滚用例断言 `wallet_audit_events` 无残留行。
-本地实测连续 3 轮通过。
+通过判据：`tests=5 failures=0`（回滚 2 + payout 形态 3），且回滚用例断言
+`wallet_audit_events` 无残留行；payout 形态用例断言扣账失败被捕获后 STATUS 行仍在。
+
+## 假绿防线（2026-12-05 实测踩坑）
+
+Seata 的全局事务扫描器**不会给测试 `@Bean` 手工注册的内部类织入**
+`@GlobalTransactional`。那种写法下 `RootContext.getXID()` 为 null；若测试再用
+`assertThrows(IllegalStateException.class)` 包住调用，缺少 XID 的断言异常会被一并
+吞掉，测试会「看起来回滚通过」但实际没有全局事务。
+
+因此事务 Bean 必须是**顶层 public `@Service`**（`SeataLiveTxService` /
+`SeataProbeService`），且测试在调用前断言 `AopUtils.isAopProxy(bean)`；缺 XID 时抛
+`AssertionError`（不会被 `IllegalStateException` 的断言吞掉）。
+
+真实验证结果：`SeataLiveRollbackIT` 2/2、`SeataPayoutPatternProbeIT` 3/3，`failures=0`。
 
 ## 清理
 
