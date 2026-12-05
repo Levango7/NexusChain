@@ -112,6 +112,16 @@
   `EXECUTED/EXECUTED_UNVERIFIED`；余额不足时扣账意图保持 `PENDING` 由定时任务补做，
   不允许把 HOT 扣成负数。另有对账扫描发现「已执行但无 debit 行」并告警；
   默认不自动补扣历史提现，须人工核对后才能开启 `nexus.custody.debit-reconcile-enabled`。
+- **预检位置（2026-12-05 修正）**：币种/HOT 预检只能在**真正发起签名调用之前**执行——
+  首腿等 `claimSigningExecutionAttempt` 抢到 marker 后；resume 等审批状态明确为 `APPROVED`
+  且执行 marker 抢到后。**不得在 `executeApprovedWithdrawal` 入口处预检**：请求可能已带
+  `signingApprovalId` 或执行 marker，signing 侧可能已经广播；此时因 HOT 不足直接判
+  `FAILED` 会把已出款判成未执行，人工重提即二次出款。resume 预检拒绝时保持
+  `AWAITING_APPROVAL`（审批仍 OPEN），不得判 `FAILED`。
+- **升级注意（HOT 初始余额）**：V2 迁移把 `custody_balances.HOT` 预置为 `0`，仓库里没有
+  自动把链上热钱包余额同步进账本的路径。启用提现前必须先把 HOT 初始化为链上热钱包的
+  **实际可支配余额**（人工核对后的受控操作）；否则预检会把所有提现 fail-closed，表现为
+  升级后「全部提现失败」。这不是余额自动发现机制，账本与链上的一致性仍需对账。
 - **Cold→HOT 腿仍未实现**：依赖 `MpcColdWalletController` 真冷签名通道（或人工离线金库）
   与 `CUSTODY_REBALANCE` 审批类型/限额/热地址配置；这些前置项未定之前自动路径保持 fail-closed。
 - **升级注意**：V9 迁移只覆盖升级后的新执行。升级前已 `EXECUTED/EXECUTED_UNVERIFIED` 的
