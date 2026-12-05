@@ -143,8 +143,8 @@ public interface WithdrawalRequestRepository extends JpaRepository<WithdrawalReq
      * 对已有审批的请求必然更新 0 行。这里按 {@code signingApprovalId} 与
      * {@code expectedStatus} 双重匹配，既不覆盖别的审批，也不覆盖已变化的状态。</p>
      *
-     * <p>返回 0 表示状态/审批已被并发推进；调用方必须按结果不明保守处理，不得
-     * 据此继续签名或扣账。</p>
+     * <p>返回 0 表示状态/审批已被并发推进；调用方不得据此继续签名，状态按结果不明
+     * 保守处理（{@code EXECUTED_UNVERIFIED}），扣账遵循 UNVERIFIED 口径。</p>
      */
     @org.springframework.transaction.annotation.Transactional(propagation = Propagation.REQUIRES_NEW)
     @Modifying(clearAutomatically = true, flushAutomatically = true)

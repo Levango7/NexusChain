@@ -887,8 +887,9 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
      *       5001 是并发冲突、另一路可能正在广播，整体属结果不明，保留标记</li>
      *   <li>{@code EXECUTED} → EXECUTED_UNVERIFIED（signing 已执行但本地无哈希 = 可能已动账，
      *       不得判 FAILED / 不得自动重放）</li>
-     *   <li>{@code REJECTED/EXPIRED} 或审批已不存在（404/降级）→ FAILED（链上确认未动账，
-     *       可安全判失败；理由是"审批不存在"而非"签名失败"）</li>
+     *   <li>{@code REJECTED/EXPIRED} → FAILED（signing 显式确认未动账，可安全判失败）</li>
+     *   <li>{@code null}/畸形信封/未知状态（含 404、fallback 降级）→ AWAITING_APPROVAL：
+     *       无法证明未动账，不得判 FAILED；只有显式 REJECTED/EXPIRED 才是安全终态。</li>
      * </ul>
      *
      * <p><b>fail-safe</b>：查状态/执行抛 {@link RuntimeException}（Feign 非 2xx、编解码错误
