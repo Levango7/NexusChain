@@ -1,5 +1,6 @@
 package org.nexus.walletsvc.ops;
 
+import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import org.nexus.walletsvc.custody.CustodyLedgerService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -53,6 +54,10 @@ public class CustodyBootstrapRunner implements ApplicationRunner {
     }
 
     @Override
+    @SuppressFBWarnings(
+            value = "DM_EXIT",
+            justification = "One-shot CLI job needs a nonzero process exit code on failure;"
+                    + " runner is disabled by default and refuses non-web execution")
     public void run(ApplicationArguments args) {
         int exitCode = 0;
         try {
