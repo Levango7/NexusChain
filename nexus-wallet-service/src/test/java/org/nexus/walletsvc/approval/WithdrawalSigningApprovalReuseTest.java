@@ -269,17 +269,32 @@ class WithdrawalSigningApprovalReuseTest {
     }
 
     @Test
-    @DisplayName("重试（审批已不存在 404/降级）：FAILED，原因写明 not found（链上确认未动账）")
-    void retry_approvalNotFound_fails() {
+    @DisplayName("重试（审批状态响应为 null/未知）：保持 AWAITING，不得判 FAILED")
+    void retry_approvalStatusUnknown_staysAwaiting() {
         WithdrawalRequestEntity e = seed("AWAITING_APPROVAL", SIGNING_APPROVAL_ID);
         when(signingServiceClient.getApprovalStatus(SIGNING_APPROVAL_ID)).thenReturn(null);
 
         service.executeApprovedWithdrawal(REQ_ID);
 
-        assertEquals(WithdrawalRequest.WithdrawalStatus.FAILED, e.getStatus());
-        org.junit.jupiter.api.Assertions.assertTrue(
-                e.getRejectionReason().contains("not found"), "原因须写明审批不存在");
+        assertEquals(WithdrawalRequest.WithdrawalStatus.AWAITING_APPROVAL, e.getStatus(),
+                "null/未知响应不能证明未动账；判 FAILED 会让可能已执行的审批被重开");
         verify(signingServiceClient, never()).signTransfer(anyString(), anyString(), any());
+        verify(signingServiceClient, never()).executeApproved(anyString());
+    }
+
+    @Test
+    @DisplayName("重试（未知审批状态 CANCELLED）：保持 AWAITING，不得判 FAILED")
+    void retry_approvalStatusUnknownValue_staysAwaiting() {
+        WithdrawalRequestEntity e = seed("AWAITING_APPROVAL", SIGNING_APPROVAL_ID);
+        when(signingServiceClient.getApprovalStatus(SIGNING_APPROVAL_ID))
+                .thenReturn(approvalStatusEnvelope("CANCELLED"));
+
+        service.executeApprovedWithdrawal(REQ_ID);
+
+        assertEquals(WithdrawalRequest.WithdrawalStatus.AWAITING_APPROVAL, e.getStatus(),
+                "未来/未知状态不得当确定未执行；实际=" + e.getStatus());
+        verify(signingServiceClient, never()).signTransfer(anyString(), anyString(), any());
+        verify(signingServiceClient, never()).executeApproved(anyString());
     }
 
     @Test

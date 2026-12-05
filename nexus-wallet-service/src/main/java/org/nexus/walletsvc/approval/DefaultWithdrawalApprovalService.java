@@ -915,8 +915,15 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
         }
         String status = SigningResponses.approvalStatus(statusResponse);
         if (status == null) {
-            return OnChainResult.failure(
-                    "signing approval not found (expired or cleaned up): " + signingApprovalId, false);
+            // 只有显式 REJECTED/EXPIRED 才能证明「未动账」。null 既可能是 200 空体、
+            // 畸形信封，也可能是 fallback 的「状态未知」；不能当成 404/不存在判 FAILED，
+            // 否则一笔可能已 EXECUTED 的提现会被标成可重提。
+            log.error("signing approval status unknown (null envelope or missing data.status);"
+                            + " keeping AWAITING_APPROVAL: signingApprovalId={}", signingApprovalId);
+            return new OnChainResult(null, OnChainResult.Status.AWAITING_APPROVAL,
+                    "signing approval status unknown (null envelope or missing data.status);"
+                            + " not treated as not-found; manual reconciliation required",
+                    false, signingApprovalId);
         }
         switch (status) {
             case "PENDING":
@@ -943,7 +950,7 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
                 // FAILED：signing 审批仍然 OPEN，之后仍可能被外部执行）。
                 String debitability = debitabilityFailure(entity);
                 if (debitability != null) {
-                    int persisted = withdrawalRequestRepository.persistAwaitingApprovalAndClearAttempt(
+                    int persisted = withdrawalRequestRepository.persistAwaitingAfterResumePrecheck(
                             entity.getRequestId(), signingApprovalId,
                             WithdrawalRequest.WithdrawalStatus.AWAITING_APPROVAL,
                             WithdrawalRequest.WithdrawalStatus.EXECUTING,
@@ -1016,10 +1023,19 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
             case "EXECUTED":
                 return OnChainResult.executedUnverified(
                         "signing approval already EXECUTED but no local txHash: " + signingApprovalId, false);
-            default:
+            case "REJECTED":
+            case "EXPIRED":
                 return OnChainResult.failure(
                         "signing approval " + status.toLowerCase(java.util.Locale.ROOT)
                                 + ": " + signingApprovalId, false);
+            default:
+                // 未来/未知状态不能当「确定未执行」；只有显式 REJECTED/EXPIRED 才可判死。
+                log.error("signing approval returned unknown status '{}'; keeping AWAITING_APPROVAL:"
+                        + " signingApprovalId={}", status, signingApprovalId);
+                return new OnChainResult(null, OnChainResult.Status.AWAITING_APPROVAL,
+                        "signing approval status unknown: " + status
+                                + "; not treated as not-executed; manual reconciliation required",
+                        false, signingApprovalId);
         }
     }
 

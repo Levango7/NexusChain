@@ -91,10 +91,17 @@ class WithdrawalResumePrecheckTest {
                     }
                     return 0;
                 });
-        when(withdrawalRequestRepository.persistAwaitingApprovalAndClearAttempt(
+        when(withdrawalRequestRepository.persistAwaitingAfterResumePrecheck(
                 anyString(), anyString(), any(), any(), any()))
                 .thenAnswer(inv -> {
-                    entity.setSigningApprovalId(inv.getArgument(1));
+                    String approvalId = inv.getArgument(1);
+                    WithdrawalRequest.WithdrawalStatus expected = inv.getArgument(3);
+                    boolean matches = entity.getSigningApprovalId() != null
+                            && entity.getSigningApprovalId().equals(approvalId)
+                            && entity.getStatus() == expected;
+                    if (!matches) {
+                        return 0; // 模拟真实 SQL 的 WHERE 不匹配
+                    }
                     entity.setStatus(inv.getArgument(2));
                     entity.setSigningExecutionAttemptedAt(null);
                     return 1;
