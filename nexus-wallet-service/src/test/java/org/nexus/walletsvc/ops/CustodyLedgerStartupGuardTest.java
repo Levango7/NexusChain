@@ -23,6 +23,18 @@ class CustodyLedgerStartupGuardTest {
     }
 
     @Test
+    @DisplayName("ledger-mode=true + 非 NEX 资产：拒绝启动（Phase 1 单资产）")
+    void rejectsNonNexAssetInLedgerMode() {
+        MockEnvironment environment = new MockEnvironment();
+        environment.setActiveProfiles("test");
+        CustodyLedgerStartupGuard guard = new CustodyLedgerStartupGuard(environment);
+        ReflectionTestUtils.setField(guard, "ledgerMode", true);
+        ReflectionTestUtils.setField(guard, "custodyAsset", "USDT");
+
+        assertThrows(IllegalStateException.class, guard::verifyProductionLedgerMode);
+    }
+
+    @Test
     @DisplayName("prod + ledger-mode=true / test + false：允许")
     void allowsValidCombinations() {
         MockEnvironment prod = new MockEnvironment();
