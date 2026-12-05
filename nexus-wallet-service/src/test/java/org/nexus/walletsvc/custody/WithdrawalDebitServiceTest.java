@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 import org.nexus.walletsvc.entity.CustodyBalanceEntity;
 import org.nexus.walletsvc.entity.CustodyWithdrawalDebitEntity;
 import org.nexus.walletsvc.repository.CustodyBalanceRepository;
+import org.nexus.walletsvc.repository.CustodyLedgerEntryRepository;
 import org.nexus.walletsvc.repository.CustodyWithdrawalDebitRepository;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -38,9 +39,13 @@ class WithdrawalDebitServiceTest {
     @Autowired
     private CustodyWithdrawalDebitRepository debitRepository;
 
+    @Autowired
+    private CustodyLedgerEntryRepository ledgerEntryRepository;
+
     @BeforeEach
     void resetState() {
         debitRepository.deleteAll();
+        ledgerEntryRepository.deleteAll();
         CustodyBalanceEntity hot = balanceRepository.findByTier("HOT").orElseGet(() -> {
             CustodyBalanceEntity created = new CustodyBalanceEntity();
             created.setTier("HOT");
@@ -63,6 +68,8 @@ class WithdrawalDebitServiceTest {
 
         CustodyWithdrawalDebitEntity row = debitRepository.findById("WD-DEBIT-1").orElseThrow();
         assertEquals(CustodyWithdrawalDebitEntity.STATUS_DEBITED, row.getStatus());
+        assertTrue(ledgerEntryRepository.findByEntryKey("WITHDRAWAL:WD-DEBIT-1").isPresent(),
+                "扣账必须同时写入不可变分录");
     }
 
     @Test

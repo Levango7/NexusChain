@@ -220,6 +220,14 @@ class DefaultCustodyServiceTest {
     }
 
     @Test
+    void depositToCold_ledgerModeRejectsDirectBalanceWrite() {
+        ReflectionTestUtils.setField(service, "ledgerMode", true);
+        UnsupportedOperationException ex = assertThrows(UnsupportedOperationException.class,
+                () -> service.depositToCold(COLD_ADDR, new BigDecimal("400")));
+        assertTrue(ex.getMessage().contains("ledger mode"), ex.getMessage());
+    }
+
+    @Test
     void depositToCold_noExecutionClientFailsClosed_andBalanceUnchanged() {
         // Fail-closed：无链上执行通道时抛异常，余额不被扣减（账面不伪造成交）
         DefaultCustodyService svc = new DefaultCustodyService(

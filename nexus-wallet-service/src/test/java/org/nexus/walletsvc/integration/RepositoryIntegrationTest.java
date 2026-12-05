@@ -8,6 +8,7 @@ import org.nexus.walletsvc.entity.WhitelistEntryEntity;
 import org.nexus.walletsvc.entity.WithdrawalApproverEntity;
 import org.nexus.walletsvc.entity.WithdrawalRequestEntity;
 import org.nexus.walletsvc.repository.CustodyBalanceRepository;
+import org.nexus.walletsvc.repository.CustodyLedgerEntryRepository;
 import org.nexus.walletsvc.repository.WhitelistEntryRepository;
 import org.nexus.walletsvc.repository.WithdrawalApproverRepository;
 import org.nexus.walletsvc.repository.WithdrawalRequestRepository;
@@ -57,6 +58,9 @@ class RepositoryIntegrationTest {
     private CustodyBalanceRepository custodyBalanceRepository;
 
     @Autowired
+    private CustodyLedgerEntryRepository custodyLedgerEntryRepository;
+
+    @Autowired
     private WhitelistEntryRepository whitelistEntryRepository;
 
     @Autowired
@@ -72,6 +76,7 @@ class RepositoryIntegrationTest {
     void flywayV2_hotBalanceSeeded() {
         Optional<CustodyBalanceEntity> hot = custodyBalanceRepository.findByTier("HOT");
         assertTrue(hot.isPresent(), "HOT 行应被 V2 seed 预置");
+        assertEquals("NEX", hot.get().getAsset(), "V10 应把旧行归入 NEX");
         assertEquals(0, BigDecimal.ZERO.compareTo(hot.get().getBalance()),
                 "HOT 初始余额应为 0");
     }

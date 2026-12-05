@@ -1,0 +1,41 @@
+package org.nexus.walletsvc.ops;
+
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.mock.env.MockEnvironment;
+import org.springframework.test.util.ReflectionTestUtils;
+
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+
+/** 生产启动守卫：prod 下关闭账本模式必须拒绝启动。 */
+class CustodyLedgerStartupGuardTest {
+
+    @Test
+    @DisplayName("prod + ledger-mode=false：拒绝启动")
+    void rejectsDisabledLedgerModeInProd() {
+        MockEnvironment environment = new MockEnvironment();
+        environment.setActiveProfiles("prod");
+        CustodyLedgerStartupGuard guard = new CustodyLedgerStartupGuard(environment);
+        ReflectionTestUtils.setField(guard, "ledgerMode", false);
+
+        assertThrows(IllegalStateException.class, guard::verifyProductionLedgerMode);
+    }
+
+    @Test
+    @DisplayName("prod + ledger-mode=true / test + false：允许")
+    void allowsValidCombinations() {
+        MockEnvironment prod = new MockEnvironment();
+        prod.setActiveProfiles("prod");
+        CustodyLedgerStartupGuard prodGuard = new CustodyLedgerStartupGuard(prod);
+        ReflectionTestUtils.setField(prodGuard, "ledgerMode", true);
+        ReflectionTestUtils.setField(prodGuard, "custodyAsset", "NEX");
+        assertDoesNotThrow(prodGuard::verifyProductionLedgerMode);
+
+        MockEnvironment test = new MockEnvironment();
+        test.setActiveProfiles("test");
+        CustodyLedgerStartupGuard testGuard = new CustodyLedgerStartupGuard(test);
+        ReflectionTestUtils.setField(testGuard, "ledgerMode", false);
+        assertDoesNotThrow(testGuard::verifyProductionLedgerMode);
+    }
+}

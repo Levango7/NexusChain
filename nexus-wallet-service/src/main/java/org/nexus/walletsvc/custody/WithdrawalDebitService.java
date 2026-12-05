@@ -58,6 +58,7 @@ public class WithdrawalDebitService {
     private final CustodyWithdrawalDebitRepository debitRepository;
     private final CustodyBalanceRepository balanceRepository;
     private final WithdrawalRequestRepository withdrawalRequestRepository;
+    private final CustodyLedgerService custodyLedgerService;
 
     /** 审计（旁路）：仅在扣账事务返回后调用，失败不影响资金路径。 */
     private WalletAuditService walletAuditService;
@@ -74,10 +75,12 @@ public class WithdrawalDebitService {
 
     public WithdrawalDebitService(CustodyWithdrawalDebitRepository debitRepository,
                                   CustodyBalanceRepository balanceRepository,
-                                  WithdrawalRequestRepository withdrawalRequestRepository) {
+                                  WithdrawalRequestRepository withdrawalRequestRepository,
+                                  CustodyLedgerService custodyLedgerService) {
         this.debitRepository = debitRepository;
         this.balanceRepository = balanceRepository;
         this.withdrawalRequestRepository = withdrawalRequestRepository;
+        this.custodyLedgerService = custodyLedgerService;
     }
 
     public boolean isSupportedCurrency(String currency) {
@@ -119,10 +122,10 @@ public class WithdrawalDebitService {
                     "unsupported custody asset: " + currency + " (only " + custodyAsset + ")");
         }
 
-        // 先锁 HOT 余额行：同一时刻只有一个扣账/重试在推进，余额不会被扣成负数。
-        // 再对扣账意图做当前读：REPEATABLE_READ 下普通 findById 可能看不到并发事务
-        // 刚提交的意图，会在同一 requestId 上重复插入/重复扣账。
-        CustodyBalanceEntity hot = balanceRepository.findByTierForUpdate(TIER_HOT)
+        // 先锁 HOT 余额行：同一时刻只有一个扣账/重试在推进，既避免同 requestId 并发
+        // 插入 debit 意图的唯一键冲突，也保证余额不会被扣成负数。随后对扣账意图做
+        // 当前读；分录写入仍由 CustodyLedgerService 在同一事务内完成。
+        balanceRepository.findByTierForUpdate(TIER_HOT)
                 .orElseThrow(() -> new IllegalStateException("HOT balance row not initialized"));
 
         CustodyWithdrawalDebitEntity debit = debitRepository.findByRequestIdForUpdate(requestId)
@@ -155,19 +158,19 @@ public class WithdrawalDebitService {
             debitRepository.save(debit);
         }
 
-        BigDecimal current = hot.getBalance() == null ? BigDecimal.ZERO : hot.getBalance();
-        if (current.compareTo(amount) < 0) {
+        CustodyLedgerService.WithdrawalDebitResult ledgerResult =
+                custodyLedgerService.recordWithdrawalDebit(requestId, amount, currency);
+        if (CustodyLedgerService.WithdrawalDebitResult.INSUFFICIENT_BALANCE.equals(ledgerResult)) {
             log.error("CRITICAL: withdrawal executed but HOT balance insufficient; debit left PENDING: "
-                    + "requestId={}, need={}, have={}", requestId, amount, current);
+                            + "requestId={}, need={}, have={}",
+                    requestId, amount, getHotBalance());
             return CustodyWithdrawalDebitEntity.STATUS_PENDING;
         }
 
-        hot.setBalance(current.subtract(amount));
-        balanceRepository.save(hot);
         debit.setStatus(CustodyWithdrawalDebitEntity.STATUS_DEBITED);
         debitRepository.save(debit);
-        log.info("Withdrawal HOT debit applied: requestId={}, amount={}, currency={}, hotAfter={}",
-                requestId, amount, currency, hot.getBalance());
+        log.info("Withdrawal HOT debit applied via ledger: requestId={}, amount={}, currency={}, hotAfter={}",
+                requestId, amount, currency, getHotBalance());
         return CustodyWithdrawalDebitEntity.STATUS_DEBITED;
     }
 
