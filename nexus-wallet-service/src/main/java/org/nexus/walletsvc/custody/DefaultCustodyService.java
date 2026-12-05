@@ -100,12 +100,12 @@ public class DefaultCustodyService implements CustodyService {
      * （depositToCold / transferColdToHotInternal / seedBalances / rebalance），
      * 避免出现绕过 CustodyLedgerService 的第二条写入口。
      *
-     * <p>字段默认 false 仅用于纯 Mockito 单测；application.yml 显式 true，
-     * 测试 profile 显式 false。生产环境若为 false 属于配置错误，启动守卫见
+     * <p>字段默认 true；只有纯 Mockito 单测/legacy 集成测试通过反射或测试 profile
+     * 显式关闭。生产若为 false 属于配置错误，启动守卫见
      * {@code CustodyLedgerStartupGuard}。</p>
      */
-    @Value("${nexus.custody.ledger-mode:false}")
-    private boolean ledgerMode = false;
+    @Value("${nexus.custody.ledger-mode:true}")
+    private boolean ledgerMode = true;
 
     public DefaultCustodyService(
             org.springframework.beans.factory.ObjectProvider<CustodyPolicy> custodyPolicyProvider,

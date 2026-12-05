@@ -19,8 +19,8 @@ public class CustodyLedgerStartupGuard {
 
     private static final Logger log = LoggerFactory.getLogger(CustodyLedgerStartupGuard.class);
 
-    @Value("${nexus.custody.ledger-mode:false}")
-    private boolean ledgerMode;
+    @Value("${nexus.custody.ledger-mode:true}")
+    private boolean ledgerMode = true;
 
     @Value("${nexus.custody.asset:NEX}")
     private String custodyAsset;
