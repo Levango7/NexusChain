@@ -45,6 +45,11 @@ public class CustodyLedgerStartupGuard {
                     "custody ledger-mode must be true in prod: direct custody_balances writes"
                             + " are disabled; set nexus.custody.ledger-mode=true");
         }
+        if (ledgerMode && (custodyAsset == null || !"NEX".equalsIgnoreCase(custodyAsset.trim()))) {
+            throw new IllegalStateException(
+                    "custody ledger Phase 1 supports only NEX; configured asset=" + custodyAsset
+                            + ". Multi-asset requires the Phase 2 projection migration.");
+        }
         if (ledgerMode) {
             log.info("Custody ledger mode enabled: asset={}, single-asset projection", custodyAsset);
         }
