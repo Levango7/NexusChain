@@ -1,7 +1,5 @@
 package org.nexus.walletsvc.seata;
 
-import io.seata.core.context.RootContext;
-import io.seata.spring.annotation.GlobalTransactional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -9,15 +7,12 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.nexus.sdk.client.feign.SigningServiceFeignClient;
 import org.nexus.walletsvc.audit.WalletAuditEvent;
 import org.nexus.walletsvc.audit.WalletAuditEventRepository;
+import org.springframework.aop.support.AopUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.context.TestConfiguration;
-import org.springframework.context.annotation.Bean;
-import org.springframework.context.annotation.Import;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
-import java.time.LocalDateTime;
 import java.util.List;
 import java.util.UUID;
 
@@ -37,6 +32,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * SEATA_LIVE_IT=true ./gradlew :nexus-wallet-service:test \
  *   --tests '*SeataLiveRollbackIT' --no-daemon
  * </pre>
+ *
+ * <p><b>假绿防线</b>：事务 Bean 必须是顶层 {@code @Service}（见
+ * {@link SeataLiveTxService}）；本测试在调用前断言它确实是 AOP 代理，且缺少 XID 时
+ * 抛的是 {@link AssertionError}，不会被 {@code assertThrows(IllegalStateException)}
+ * 吞掉。</p>
  */
 @SpringBootTest(properties = {
         "spring.datasource.url=jdbc:mysql://127.0.0.1:3307/nexus_wallet?useUnicode=true&characterEncoding=utf-8&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC",
@@ -50,12 +50,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
         "seata.service.grouplist.default=127.0.0.1:8091"
 })
 @ActiveProfiles("test")
-@Import(SeataLiveRollbackIT.TxConfig.class)
 @EnabledIfEnvironmentVariable(named = "SEATA_LIVE_IT", matches = "true")
 class SeataLiveRollbackIT {
 
     @Autowired
-    private FaultInjectionTxService txService;
+    private SeataLiveTxService txService;
 
     @Autowired
     private WalletAuditEventRepository auditRepository;
@@ -65,6 +64,9 @@ class SeataLiveRollbackIT {
 
     @BeforeEach
     void cleanup() {
+        // 没被代理 ⇒ Seata 不会织入 @GlobalTransactional，后续“回滚通过”必是假绿
+        assertTrue(AopUtils.isAopProxy(txService),
+                "SeataLiveTxService 未被 AOP 代理：全局事务不会生效");
         auditRepository.deleteAll();
     }
 
@@ -87,46 +89,5 @@ class SeataLiveRollbackIT {
         txService.writeAndCommit(requestId);
 
         assertEquals(1, auditRepository.findByRequestIdOrderByEventTimeDesc(requestId).size());
-    }
-
-    @TestConfiguration
-    static class TxConfig {
-        @Bean
-        FaultInjectionTxService faultInjectionTxService(WalletAuditEventRepository repository) {
-            return new FaultInjectionTxService(repository);
-        }
-    }
-
-    /** 被测事务 Bean：@GlobalTransactional 必须经 Spring 代理调用。 */
-    static class FaultInjectionTxService {
-
-        private final WalletAuditEventRepository repository;
-
-        FaultInjectionTxService(WalletAuditEventRepository repository) {
-            this.repository = repository;
-        }
-
-        @GlobalTransactional(name = "seata-live-fault", rollbackFor = Exception.class)
-        public void writeThenFail(String requestId) {
-            if (RootContext.getXID() == null) {
-                throw new IllegalStateException("no global transaction XID bound");
-            }
-            repository.save(event(requestId));
-            throw new IllegalStateException("injected fault after local write");
-        }
-
-        @GlobalTransactional(name = "seata-live-commit", rollbackFor = Exception.class)
-        public void writeAndCommit(String requestId) {
-            repository.save(event(requestId));
-        }
-
-        private static WalletAuditEvent event(String requestId) {
-            WalletAuditEvent event = new WalletAuditEvent();
-            event.setEventTime(LocalDateTime.now());
-            event.setAction("SEATA_SANDBOX");
-            event.setRequestId(requestId);
-            event.setDetail("sandbox fault injection");
-            return event;
-        }
     }
 }
