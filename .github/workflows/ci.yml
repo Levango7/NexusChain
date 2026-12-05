@@ -227,6 +227,7 @@ jobs:
         run: |
           python scripts/security/test_trivy_baseline_gate.py
           python scripts/security/test_trivy_db_consistency.py
+          python scripts/security/test_trivy_to_issues.py
 
       - name: 运维任务入口回归测试（健康判定与 compose 参数）
         run: python scripts/ops/test_nc_task.py

@@ -35,7 +35,7 @@ import json
 import os
 import subprocess
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 # ============================================================
 # SLA 定义（与 docs/security-sla.md 对齐）
@@ -246,6 +246,60 @@ def build_issue_body(vuln, package, severity, sla_config, category, category_tex
     return body
 
 
+def load_suppressions(path, today=None):
+    """读取风险接受登记表，返回 {(CVE 编号, 包名): 到期日}（仅收录未过期条目）。
+
+    为什么分诊要看登记表（2026-12-05）：本脚本的去重集合只来自
+    `gh issue list --state open`，而 `config/trivy-baseline.json` 是
+    「已按纪律接受、带到期日」的唯一权威登记。两者一旦脱钩，就会出现
+    **关单 → 下一轮扫描把同一漏洞当新的重开** 的死循环。实测（2026-12-03 一天内）：
+      CVE-2026-115506: #547(11-06 开) → 关 03:11 → #811 开 06:54 → 关 20:48 → #815 开 21:55
+      CVE-2026-137992: #809(12-02 开) → 关 03:11 → #812 开 06:54 → 关 20:48 → #816 开 21:55
+    两次关单理由都写着「与已关闭 #xxx 为同一 CVE … 风险接受已登记在
+    config/trivy-baseline.json … 此 issue 为扫描重复自动创建」，即生成器本身没修。
+
+    失败方向刻意选「继续建单」：登记表读不到 / 条目残缺 / 到期日不可解析时
+    一律不抑制。宁可多开一条重复 issue（可关），也不因为登记表坏了而把
+    真实风险静默藏起来。
+    """
+    today = today or date.today()
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            baseline = json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError) as e:
+        print(f"[WARN] 风险接受登记表不可读，按无登记处理（继续建单）：{path}（{e}）",
+              file=sys.stderr)
+        return {}
+
+    entries = baseline.get("entries") if isinstance(baseline, dict) else None
+    if not isinstance(entries, list):
+        print(f"[WARN] 风险接受登记表格式非预期（entries 非数组），按无登记处理：{path}",
+              file=sys.stderr)
+        return {}
+
+    suppressions = {}
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        vuln_id = str(entry.get("id") or "").strip()
+        pkg = str(entry.get("package") or "").strip()
+        expires_raw = str(entry.get("expires") or "").strip()
+        # 三项缺一即跳过：与 trivy-baseline-gate.py 的必填口径一致，
+        # 门禁会拒收的条目在这里同样不产生抑制力。
+        if not vuln_id or not pkg or not expires_raw:
+            continue
+        try:
+            expires = date.fromisoformat(expires_raw)
+        except ValueError:
+            continue
+        if expires < today:
+            # 到期即失效：到期后再次命中应由 trivy-baseline-gate.py 判红，
+            # 而不是被分诊静默吞掉。
+            continue
+        suppressions[(vuln_id, pkg)] = expires_raw
+    return suppressions
+
+
 def main():
     parser = argparse.ArgumentParser(description="Trivy 漏洞报告 → GitHub Issue 自动分诊")
     parser.add_argument("--report", action="append", required=True,
@@ -260,6 +314,8 @@ def main():
                         help="只打印将创建的 issue，不实际创建")
     parser.add_argument("--exit-nonzero-on-findings", action="store_true",
                         help="发现阈值以上漏洞时返回退出码 1（供『上游浮动镜像观测』job 置红）")
+    parser.add_argument("--baseline", default=None,
+                        help="风险接受登记表（config/trivy-baseline.json）。给定后，命中未过期 (CVE, 包名) 二元组的 finding 不建单")
     args = parser.parse_args()
 
     # 读取一份或多份 Trivy JSON 报告；单份损坏只告警不中断（其余报告照常分诊）
@@ -275,6 +331,12 @@ def main():
     if load_failures == len(args.report):
         print("[ERROR] 所有报告均不可读", file=sys.stderr)
         return 1
+
+    # 风险接受登记表（2026-12-05）：见 load_suppressions 注释。
+    suppressions = {}
+    if args.baseline:
+        suppressions = load_suppressions(args.baseline)
+        print(f"[INFO] 风险接受登记表 {args.baseline}：未过期条目 {len(suppressions)} 条")
 
     # Trivy JSON 报告格式: [{ "Target": "...", "Class": "...", "Vulnerabilities": [...] }, ...]
     min_severity_rank = SEVERITY_ORDER.get(args.min_severity, 3)
@@ -335,7 +397,9 @@ def main():
 
     created = 0
     skipped = 0
+    suppressed = 0
     failed = 0
+    suppressed_items = []
 
     for (_cve, _pkg_name, _severity), finding in sorted(aggregated.items()):
         vuln = finding["vulnerability"]
@@ -348,6 +412,15 @@ def main():
 
         # issue 标题（唯一键：CVE+包；target 收进 body，跨模块聚合不再刷屏）
         title = f"[Security/{severity}] {cve} — {pkg['Name']}"
+
+        # 已登记风险接受 → 不建单（见 load_suppressions 注释）。
+        # 按 (CVE, 包名) 二元组匹配，避免 A 包里的豁免顺带抑制 B 包里的同一条 CVE。
+        expires_at = suppressions.get((cve, pkg["Name"]))
+        if expires_at:
+            print(f"  [SUPPRESSED] {cve} / {pkg['Name']} 已登记风险接受（至 {expires_at}），不建单")
+            suppressed_items.append(f"{cve}/{pkg['Name']}@{expires_at}")
+            suppressed += 1
+            continue
 
         # 双层去重：标题精确匹配（新格式）+ CVE 子串检索（标题或正文，兼容汇总型 issue）
         dup = next(
@@ -380,7 +453,13 @@ def main():
             print(f"  [FAILED] {title}")
             failed += 1
 
-    print(f"\n[SUMMARY] 创建 {created} 个 issue，跳过 {skipped} 个已存在 issue，失败 {failed} 个")
+    print(f"\n[SUMMARY] 创建 {created} 个 issue，跳过 {skipped} 个已存在 issue，"
+          f"抑制 {suppressed} 个已登记风险接受项，失败 {failed} 个")
+    if suppressed_items:
+        # 用 ::notice 而非 ::warning：登记表有效期内这是**预期行为**，
+        # 每轮扫描都会命中同一批条目，warning 只会变成噪音。
+        print("::notice::已抑制 {} 条已登记风险接受项（config/trivy-baseline.json）：{}".format(
+            len(suppressed_items), "、".join(suppressed_items)))
     if args.exit_nonzero_on_findings and (created > 0 or failed > 0):
         # 观测型 job 用它把「出现未被跟踪的 HIGH/CRITICAL」变成一次红灯：
         # 本次已开 issue ⇒ 判红（提醒有人看），下次定时运行同 finding 会被去重跳过 ⇒ 回绿。

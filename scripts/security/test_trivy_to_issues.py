@@ -73,5 +73,86 @@ class TriageIssueCreationTest(unittest.TestCase):
         self.assertIn("CVE-2099-0001", existing[0]["body"])
 
 
+def _baseline(*entries):
+    return {"schemaVersion": 1, "entries": list(entries)}
+
+
+def _report(cve, pkg):
+    return {
+        "Results": [{
+            "Target": "image-one",
+            "Class": "os-pkgs",
+            "Vulnerabilities": [{
+                "VulnerabilityID": cve,
+                "PkgName": pkg,
+                "InstalledVersion": "1",
+                "Severity": "HIGH",
+            }],
+        }]
+    }
+
+
+class BaselineSuppressionTest(unittest.TestCase):
+    """风险接受登记表命中时不得建单 —— 防「关单 → 下一轮扫描重开」死循环。
+
+    实测背景（2026-12-03 一天内）：#547→#811→#815、#809→#812→#816 各重开 3 轮，
+    两次关单都写明「此 issue 为扫描重复自动创建」，但生成器一直没修。
+    """
+
+    def _run(self, entries, cve="CVE-2099-0002", pkg="libtwo"):
+        with tempfile.TemporaryDirectory() as directory:
+            report_path = Path(directory) / "report.json"
+            report_path.write_text(json.dumps(_report(cve, pkg)), encoding="utf-8")
+            baseline_path = Path(directory) / "trivy-baseline.json"
+            baseline_path.write_text(json.dumps(_baseline(*entries)), encoding="utf-8")
+            argv = [
+                "trivy-to-issues.py",
+                "--report", str(report_path),
+                "--repo", "example/repository",
+                "--baseline", str(baseline_path),
+            ]
+            with (
+                mock.patch.object(sys, "argv", argv),
+                mock.patch.object(triage, "list_existing_issues", return_value=[]),
+                mock.patch.object(triage, "ensure_labels"),
+                mock.patch.object(triage, "create_issue", return_value=9002) as create_issue,
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                result = triage.main()
+        return result, create_issue
+
+    def test_unexpired_baseline_entry_suppresses_issue_creation(self):
+        result, create_issue = self._run([{
+            "id": "CVE-2099-0002",
+            "package": "libtwo",
+            "reason": "上游无修复版",
+            "expires": "2099-01-01",
+        }])
+        self.assertEqual(result, 0)
+        create_issue.assert_not_called()
+
+    def test_expired_baseline_entry_still_files_issue(self):
+        # 到期即失效：不能因为登记表里有历史条目就永久静默。
+        result, create_issue = self._run([{
+            "id": "CVE-2099-0002",
+            "package": "libtwo",
+            "reason": "上游无修复版",
+            "expires": "2000-01-01",
+        }])
+        self.assertEqual(result, 0)
+        self.assertEqual(create_issue.call_count, 1)
+
+    def test_same_cve_on_other_package_is_not_suppressed(self):
+        # 二元组匹配：A 包的豁免不得抑制 B 包里的同一条 CVE。
+        result, create_issue = self._run([{
+            "id": "CVE-2099-0002",
+            "package": "libother",
+            "reason": "上游无修复版",
+            "expires": "2099-01-01",
+        }])
+        self.assertEqual(result, 0)
+        self.assertEqual(create_issue.call_count, 1)
+
+
 if __name__ == "__main__":
     unittest.main()

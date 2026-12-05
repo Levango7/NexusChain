@@ -1878,4 +1878,5 @@ jobs:
             $DOCKER_ARGS \
             --repo "$REPO" \
             --min-severity HIGH \
+            --baseline config/trivy-baseline.json \
             --label security-triage
