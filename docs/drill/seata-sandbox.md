@@ -71,6 +71,10 @@ Seata 的全局事务扫描器**不会给测试 `@Bean` 手工注册的内部类
 
 真实验证结果：`SeataLiveRollbackIT` 2/2、`SeataPayoutPatternProbeIT` 3/3，`failures=0`。
 
+> 口径边界：这两个探针写的是 `wallet_audit_events`，**不是**
+> `custody_ledger_entries` / `custody_balances`。它们只能证明 Seata 分支织入与
+> 旧 debit 形态的回滚语义，不能作为 ledger 已闭合或生产 Seata 就绪的证据。
+
 ## 清理
 
 ```bash

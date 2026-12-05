@@ -144,6 +144,13 @@ spring:
 
 # === 钱包管理配置 ===
 nexus:
+  custody:
+    # D Phase 1：账本模式默认开启。为 true 时禁止 DefaultCustodyService 的直接
+    # custody_balances 写操作（depositToCold / transferColdToHotInternal / seedBalances /
+    # rebalance），唯一写入口是 CustodyLedgerService。生产禁止关闭。
+    ledger-mode: ${NEX_CUSTODY_LEDGER_MODE:true}
+    # Phase 1 仅启用 NEX；分录层已带 asset，未来多资产需重建投影表。
+    asset: ${NEX_CUSTODY_ASSET:NEX}
   actuator:
     prometheus-token: ${NEXUS_METRICS_TOKEN:}
     # 轮换用: 旧 token 在切换期并行接受, 空=仅 current (PLAN-077)

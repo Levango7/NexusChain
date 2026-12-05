@@ -1162,8 +1162,12 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
      * 提现已进入 EXECUTED / EXECUTED_UNVERIFIED 后扣减托管 HOT（幂等）。
      *
      * <p>在阶段3状态事务<b>提交之后</b>调用；扣账服务自身以 REQUIRES_NEW 独立事务
-     * 执行。扣账异常/余额不足不会回滚已上链的执行结果：余额不足留 PENDING 由重试
+     * 执行。扣账异常/余额不足不会回滚阶段3已提交的状态：余额不足留 PENDING 由重试
      * 任务补做，其他异常记录 CRITICAL + 审计，交人工核对。</p>
+     *
+     * <p><b>Seata 例外</b>：本方法仍在 {@code @GlobalTransactional} 调用链内，Seata 全局
+     * 回滚会同时撤销阶段3状态分支与扣账分支（不会出现仅 debit 回滚的额外分叉，但可能
+     * 丢失已广播出款的本地记录）。详见 docs/money-outlet-boundary.md §3.2。</p>
      */
     private void debitExecutedWithdrawal(WithdrawalRequestEntity e, String approvalId) {
         if (withdrawalDebitService == null || e == null) {

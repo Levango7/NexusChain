@@ -95,6 +95,18 @@ public class DefaultCustodyService implements CustodyService {
     @Value("${nexus.custody.legacy-cold-paths-enabled:false}")
     private boolean legacyColdPathsEnabled = false;
 
+    /**
+     * D Phase 1：账本模式。为 true 时禁止本类所有直接 custody_balances 写操作
+     * （depositToCold / transferColdToHotInternal / seedBalances / rebalance），
+     * 避免出现绕过 CustodyLedgerService 的第二条写入口。
+     *
+     * <p>字段默认 true；只有纯 Mockito 单测/legacy 集成测试通过反射或测试 profile
+     * 显式关闭。生产若为 false 属于配置错误，启动守卫见
+     * {@code CustodyLedgerStartupGuard}。</p>
+     */
+    @Value("${nexus.custody.ledger-mode:true}")
+    private boolean ledgerMode = true;
+
     public DefaultCustodyService(
             org.springframework.beans.factory.ObjectProvider<CustodyPolicy> custodyPolicyProvider,
             org.springframework.beans.factory.ObjectProvider<WithdrawalApprovalService> withdrawalApprovalServiceProvider,
@@ -127,6 +139,7 @@ public class DefaultCustodyService implements CustodyService {
     @Deprecated
     @Transactional
     public void seedBalances(BigDecimal hot, BigDecimal cold) {
+        rejectLegacyBalanceWrite("seedBalances");
         if (hot != null) {
             CustodyBalanceEntity hotEntity = custodyBalanceRepository.findByTier(TIER_HOT)
                     .orElseGet(CustodyBalanceEntity::new);
@@ -152,6 +165,7 @@ public class DefaultCustodyService implements CustodyService {
         if (amount == null || amount.compareTo(BigDecimal.ZERO) <= 0) {
             throw new IllegalArgumentException("amount must be positive");
         }
+        rejectLegacyBalanceWrite("depositToCold");
         CustodyBalanceEntity hotEntity = custodyBalanceRepository.findByTier(TIER_HOT)
                 .orElseThrow(() -> new IllegalStateException("HOT balance row not initialized"));
         CustodyBalanceEntity coldEntity = custodyBalanceRepository.findByTier(TIER_COLD)
@@ -183,6 +197,7 @@ public class DefaultCustodyService implements CustodyService {
 
     @Deprecated(forRemoval = true)
     public String withdrawFromCold(String address, BigDecimal amount, String approvalId) {
+        rejectLegacyBalanceWrite("withdrawFromCold");
         if (!legacyColdPathsEnabled) {
             throw new UnsupportedOperationException(
                     "withdrawFromCold is disabled: it composes a payout with a cold-to-hot transfer,"
@@ -274,6 +289,7 @@ public class DefaultCustodyService implements CustodyService {
      */
     @Transactional(noRollbackFor = CustodyTransferUnverifiedException.class)
     public String transferColdToHotInternal(String address, BigDecimal amount) {
+        rejectLegacyBalanceWrite("transferColdToHotInternal");
         if (!legacyColdPathsEnabled) {
             throw new UnsupportedOperationException(
                     "cold-to-hot transfer is disabled: OnChainExecutionClient signs with the platform"
@@ -415,6 +431,16 @@ public class DefaultCustodyService implements CustodyService {
         }
     }
 
+    private void rejectLegacyBalanceWrite(String operation) {
+        if (ledgerMode) {
+            throw new UnsupportedOperationException(
+                    operation + " is disabled in custody ledger mode: direct custody_balances writes"
+                            + " would bypass CustodyLedgerService and break the"
+                            + " balance = GENESIS + POSTED entries invariant."
+                            + " Phase 1b will provide ledger-backed sweep/rebalance operations.");
+        }
+    }
+
     @Override
     public BigDecimal getHotBalance() {
         return custodyBalanceRepository.findByTier(TIER_HOT)
@@ -456,6 +482,7 @@ public class DefaultCustodyService implements CustodyService {
     @Override
     @Transactional(noRollbackFor = CustodyTransferUnverifiedException.class)
     public void rebalance(WalletTier target) {
+        rejectLegacyBalanceWrite("rebalance");
         // fail-closed 顺序保护：若 floor > autoSweepThreshold，sweep 后 hot 会立刻低于
         // floor，随后 floor pull 在遗留冷路径关闭时抛错；此时 sweep 已上链、账本却随
         // 事务回滚 ⇒ 链上与账本分叉。必须在任何链上动作前拒绝这种配置。

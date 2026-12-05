@@ -42,6 +42,14 @@ public class CustodyWithdrawalDebitEntity {
     @Column(name = "status", nullable = false, length = 16)
     private String status = STATUS_PENDING;
 
+    /**
+     * 该 debit 行是否必须对应一条 POSTED ledger 分录。
+     * V11 前遗留的 DEBITED 行默认 false（已含在 V10 期初余额里，不能按缺分录告警）；
+     * 新代码创建的意图一律 true。
+     */
+    @Column(name = "ledger_entry_required", nullable = false)
+    private boolean ledgerEntryRequired = false;
+
     @Column(name = "created_at", nullable = false)
     private LocalDateTime createdAt;
 
@@ -79,6 +87,11 @@ public class CustodyWithdrawalDebitEntity {
 
     public String getStatus() { return status; }
     public void setStatus(String status) { this.status = status; }
+
+    public boolean isLedgerEntryRequired() { return ledgerEntryRequired; }
+    public void setLedgerEntryRequired(boolean ledgerEntryRequired) {
+        this.ledgerEntryRequired = ledgerEntryRequired;
+    }
 
     public LocalDateTime getCreatedAt() { return createdAt; }
     public void setCreatedAt(LocalDateTime createdAt) { this.createdAt = createdAt; }

@@ -128,6 +128,75 @@
   历史提现没有扣账记录，需一次性人工对账（按链上热钱包流水核对 HOT 余额），不得用本功能
   自动回补。
 
+### 3.2 托管账本（D Phase 1，2026-12-06）
+
+**唯一写入口**：`CustodyLedgerService`。`custody_balances` 是投影；对每个 `(tier, asset)`：
+
+```
+余额 = 所有 POSTED 分录之和（GENESIS 是期初 POSTED 分录）
+```
+
+新增 `custody_ledger_entries`（不可变分录）：
+
+- `entry_key` 唯一幂等键（`WITHDRAWAL:<requestId>` / `GENESIS:<tier>:<asset>`）；
+- `amount` 有符号：正入账、负出账；
+- `entry_type`：`GENESIS / WITHDRAWAL_DEBIT / SWEEP / REBALANCE / ADJUSTMENT`；
+- `status`：`PENDING / POSTED / REVERSED`；只有 `POSTED` 影响余额；
+- 证据、原因、创建人、审批人、链上哈希全部留痕。
+
+**提现扣账**：`WithdrawalDebitService` 保留 `custody_withdrawal_debits` 作为 PENDING 意图，
+实际余额变化由 `CustodyLedgerService.recordWithdrawalDebit` 写 `WITHDRAWAL_DEBIT` 分录并
+原子更新投影；余额不足返回 `INSUFFICIENT_BALANCE`，不写分录、不扣负。同一 `requestId`
+最多扣一次。
+
+**Bootstrap（GENESIS）**：
+
+- 只允许该 `(tier, asset)` 余额为 0 且没有任何 `POSTED` 分录时执行；
+- HOT 若存在 `PENDING` 提现扣账意图，必须人工核对/清零后才能 bootstrap（否则期初余额与后续重试会双计）；
+- 必须提供链上快照证据、创建人、审批人，且创建人 != 审批人；
+  **注意**：这是两个操作者标识的强约束，不是密码学双签；job 的运行权限必须由
+  发布/运维流程限制为双人授权，不能把 CLI 参数当成审批凭据；
+- 无 HTTP 端点；使用一次性 job/CLI（默认关闭）：
+
+```bash
+java -jar nexus-wallet-service.jar \
+  --spring.main.web-application-type=none \
+  --nexus.custody.bootstrap.enabled=true \
+  --nexus.custody.bootstrap.tier=HOT \
+  --nexus.custody.bootstrap.asset=NEX \
+  --nexus.custody.bootstrap.amount=<核对后的金额> \
+  --nexus.custody.bootstrap.evidence=chain-snapshot:<sha256> \
+  --nexus.custody.bootstrap.created-by=<operator-a> \
+  --nexus.custody.bootstrap.approved-by=<operator-b> \
+  --nexus.custody.bootstrap.confirm=true
+```
+
+**迁移**：V10 给 `custody_balances` 加 `asset` 列（现有行归 NEX），并为旧非零余额写
+`GENESIS:<tier>:<asset>`（`source=MIGRATION_V10`）期初分录；余额为 0 的行不写 0 金额分录，留给受控 bootstrap。
+历史 `custody_withdrawal_debits` 不转 POSTED（已含在期初余额里）；历史 PENDING 仍由原表
+重试，首次成功才写 `WITHDRAWAL_DEBIT`。V11 给 debit 表加
+`ledger_entry_required`：历史 DEBITED 行 false（不能按缺分录告警，期初已含），
+新代码创建的意图一律 true；定时对账发现 `true + DEBITED + 无 POSTED 分录` 时告警。
+V11 同时约束 `GENESIS` 金额必须为正，防止负 legacy 余额写出负期初。
+`CustodyLedgerMigrationGuard` 在启动时检查：若 HOT 存在 PENDING 扣账且已有
+`GENESIS:HOT:NEX` 期初分录，直接拒绝启动，必须先人工核对/清零 PENDING。
+
+**账本模式**：`nexus.custody.ledger-mode` 在 `application.yml` 默认 `true`。为 true 时
+`DefaultCustodyService.depositToCold / transferColdToHotInternal / seedBalances / rebalance`
+全部硬失败，避免绕过账本直接写余额；Phase 1b 才提供 ledger-backed sweep/rebalance。
+`CustodyLedgerStartupGuard` 只允许在 `dev/test/local` 关闭账本模式，其他 profile
+（含 staging/自定义）关闭即拒绝启动。
+
+**第二期（未实现）**：链上余额只读观察器 → 差异只生成 `PENDING ADJUSTMENT` 提案 →
+人工审批后 POSTED；绝不自动覆盖余额。
+
+**已知边界（Phase 2 收口）**：提现 ledger 写入仍发生在既有
+`@GlobalTransactional` 调用链内（与 #818 的 debit 相同事务语义）。若链上已广播后
+Seata 全局事务回滚，状态分支与 ledger 分支会一起回滚，不会出现「仅 ledger 分录
+回滚、状态仍 EXECUTED」的额外分叉；但这仍会丢失本地 EXECUTED 记录，需按 signing
+审批/执行 marker 人工对账。Phase 2 将用 durable intent + after-commit/outbox 把
+扣账移出全局回滚范围，届时再宣称「已广播结果不会被本地事务回滚」。
+
 ## 4. 改动检查清单（动任一条链前先过一遍）
 
 - [ ] 这次改动属于 A 还是 B？是否会让同一笔钱同时被两条链处理？

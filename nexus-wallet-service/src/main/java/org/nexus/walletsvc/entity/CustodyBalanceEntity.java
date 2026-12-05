@@ -32,6 +32,13 @@ public class CustodyBalanceEntity {
     @Column(name = "tier", length = 16)
     private String tier;
 
+    /**
+     * 资产符号。当前投影每 tier 只支持一个资产（默认 NEX）；分录层已带 (tier, asset)，
+     * 未来启用第二资产时通过新的投影表/重建迁移扩展，不把单标量硬当多资产使用。
+     */
+    @Column(name = "asset", nullable = false, length = 16)
+    private String asset = "NEX";
+
     /** 余额，36 位总精度 / 18 位小数（覆盖链上最小单位）。 */
     @Column(name = "balance", nullable = false, precision = 36, scale = 18)
     private BigDecimal balance = BigDecimal.ZERO;
@@ -47,6 +54,9 @@ public class CustodyBalanceEntity {
 
     @PrePersist
     protected void onCreate() {
+        if (this.asset == null || this.asset.isBlank()) {
+            this.asset = "NEX";
+        }
         if (this.updatedAt == null) {
             this.updatedAt = LocalDateTime.now();
         }
@@ -61,6 +71,9 @@ public class CustodyBalanceEntity {
 
     public String getTier() { return tier; }
     public void setTier(String tier) { this.tier = tier; }
+
+    public String getAsset() { return asset; }
+    public void setAsset(String asset) { this.asset = asset; }
 
     public BigDecimal getBalance() { return balance; }
     public void setBalance(BigDecimal balance) { this.balance = balance; }

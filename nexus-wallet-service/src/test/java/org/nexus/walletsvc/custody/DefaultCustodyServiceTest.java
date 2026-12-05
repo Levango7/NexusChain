@@ -119,6 +119,13 @@ class DefaultCustodyServiceTest {
     /** 单测显式开启历史冷路径；生产 Spring 默认 false（@Value 覆盖）。 */
     private static DefaultCustodyService enableLegacy(DefaultCustodyService svc) {
         ReflectionTestUtils.setField(svc, "legacyColdPathsEnabled", true);
+        ReflectionTestUtils.setField(svc, "ledgerMode", false);
+        return svc;
+    }
+
+    /** 纯 Mockito 单测显式关闭账本模式（生产默认 true）。 */
+    private static DefaultCustodyService legacyMode(DefaultCustodyService svc) {
+        ReflectionTestUtils.setField(svc, "ledgerMode", false);
         return svc;
     }
 
@@ -220,10 +227,18 @@ class DefaultCustodyServiceTest {
     }
 
     @Test
+    void depositToCold_ledgerModeRejectsDirectBalanceWrite() {
+        ReflectionTestUtils.setField(service, "ledgerMode", true);
+        UnsupportedOperationException ex = assertThrows(UnsupportedOperationException.class,
+                () -> service.depositToCold(COLD_ADDR, new BigDecimal("400")));
+        assertTrue(ex.getMessage().contains("ledger mode"), ex.getMessage());
+    }
+
+    @Test
     void depositToCold_noExecutionClientFailsClosed_andBalanceUnchanged() {
         // Fail-closed：无链上执行通道时抛异常，余额不被扣减（账面不伪造成交）
-        DefaultCustodyService svc = new DefaultCustodyService(
-                provider(policy), provider(approvalService), custodyBalanceRepository, provider(null), provider(pendingRecorder));
+        DefaultCustodyService svc = legacyMode(new DefaultCustodyService(
+                provider(policy), provider(approvalService), custodyBalanceRepository, provider(null), provider(pendingRecorder)));
         svc.seedBalances(new BigDecimal("1000"), new BigDecimal("9000"));
 
         IllegalStateException ex = assertThrows(IllegalStateException.class,
@@ -295,8 +310,8 @@ class DefaultCustodyServiceTest {
     @Test
     void depositToCold_noPolicySkipsCapCheck() {
         // 无 custodyPolicy 时冷钱包上限校验跳过
-        DefaultCustodyService svc = new DefaultCustodyService(
-                provider(null), provider(approvalService), custodyBalanceRepository, provider(realChainClient()), provider(pendingRecorder));
+        DefaultCustodyService svc = legacyMode(new DefaultCustodyService(
+                provider(null), provider(approvalService), custodyBalanceRepository, provider(realChainClient()), provider(pendingRecorder)));
         svc.seedBalances(new BigDecimal("1000"), BigDecimal.ZERO);
 
         String txHash = svc.depositToCold(COLD_ADDR, new BigDecimal("1000"));
@@ -381,11 +396,11 @@ class DefaultCustodyServiceTest {
     @Test
     void depositToCold_pendingRecorderAbsentStillFailsClosed() {
         // 未注入 Recorder（独立测试环境）：资金决策不变，仍抛 Unverified
-        DefaultCustodyService svc = new DefaultCustodyService(provider(policy), provider(approvalService),
+        DefaultCustodyService svc = legacyMode(new DefaultCustodyService(provider(policy), provider(approvalService),
                 custodyBalanceRepository,
                 provider(clientReturning(new WalletTransactionResult(null,
                         WalletTransactionResult.Status.EXECUTED_UNVERIFIED, 0, "no hash", false))),
-                provider(null));
+                provider(null)));
         svc.seedBalances(new BigDecimal("1000"), BigDecimal.ZERO);
 
         assertThrows(CustodyTransferUnverifiedException.class,
@@ -668,8 +683,8 @@ class DefaultCustodyServiceTest {
 
     @Test
     void rebalance_noPolicySkips() {
-        DefaultCustodyService svc = new DefaultCustodyService(
-                provider(null), provider(approvalService), custodyBalanceRepository, provider(null), provider(pendingRecorder));
+        DefaultCustodyService svc = legacyMode(new DefaultCustodyService(
+                provider(null), provider(approvalService), custodyBalanceRepository, provider(null), provider(pendingRecorder)));
         svc.seedBalances(new BigDecimal("999999"), BigDecimal.ZERO);
 
         // 无策略 → 跳过，余额不变
