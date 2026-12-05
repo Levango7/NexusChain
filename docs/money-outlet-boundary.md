@@ -154,6 +154,8 @@
 - 只允许该 `(tier, asset)` 余额为 0 且没有任何 `POSTED` 分录时执行；
 - HOT 若存在 `PENDING` 提现扣账意图，必须人工核对/清零后才能 bootstrap（否则期初余额与后续重试会双计）；
 - 必须提供链上快照证据、创建人、审批人，且创建人 != 审批人；
+  **注意**：这是两个操作者标识的强约束，不是密码学双签；job 的运行权限必须由
+  发布/运维流程限制为双人授权，不能把 CLI 参数当成审批凭据；
 - 无 HTTP 端点；使用一次性 job/CLI（默认关闭）：
 
 ```bash
@@ -176,6 +178,8 @@ java -jar nexus-wallet-service.jar \
 `ledger_entry_required`：历史 DEBITED 行 false（不能按缺分录告警，期初已含），
 新代码创建的意图一律 true；定时对账发现 `true + DEBITED + 无 POSTED 分录` 时告警。
 V11 同时约束 `GENESIS` 金额必须为正，防止负 legacy 余额写出负期初。
+`CustodyLedgerMigrationGuard` 在启动时检查：若 HOT 存在 PENDING 扣账且已有
+`GENESIS:HOT:NEX` 期初分录，直接拒绝启动，必须先人工核对/清零 PENDING。
 
 **账本模式**：`nexus.custody.ledger-mode` 在 `application.yml` 默认 `true`。为 true 时
 `DefaultCustodyService.depositToCold / transferColdToHotInternal / seedBalances / rebalance`

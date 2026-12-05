@@ -25,6 +25,14 @@ public class CustodyLedgerStartupGuard {
     @Value("${nexus.custody.asset:NEX}")
     private String custodyAsset;
 
+    /**
+     * 仅限 test profile 的显式 legacy 直写开关；默认 false。
+     * 即使 test profile + ledger-mode=false，也必须再显式打开此开关，避免
+     * “test profile 混入 prod” 或环境变量单独关闭 ledger-mode 就静默恢复直写。
+     */
+    @Value("${nexus.custody.legacy-direct-writes-enabled:false}")
+    private boolean legacyDirectWritesEnabled = false;
+
     private final Environment environment;
 
     public CustodyLedgerStartupGuard(Environment environment) {
@@ -33,19 +41,17 @@ public class CustodyLedgerStartupGuard {
 
     @PostConstruct
     void verifyLedgerMode() {
-        boolean legacyProfileAllowed = false;
+        boolean hasProfile = false;
+        boolean onlyTestProfile = true;
         for (String profile : environment.getActiveProfiles()) {
-            String normalized = profile.trim();
-            if ("dev".equalsIgnoreCase(normalized)
-                    || "test".equalsIgnoreCase(normalized)
-                    || "local".equalsIgnoreCase(normalized)) {
-                legacyProfileAllowed = true;
-                break;
+            hasProfile = true;
+            if (!"test".equalsIgnoreCase(profile.trim())) {
+                onlyTestProfile = false;
             }
         }
-        if (!ledgerMode && !legacyProfileAllowed) {
+        if (!ledgerMode && !(hasProfile && onlyTestProfile && legacyDirectWritesEnabled)) {
             throw new IllegalStateException(
-                    "custody ledger-mode must be true outside dev/test/local:"
+                    "custody ledger-mode must be true outside an explicitly opted-in test profile:"
                             + " direct custody_balances writes are disabled;"
                             + " set nexus.custody.ledger-mode=true");
         }

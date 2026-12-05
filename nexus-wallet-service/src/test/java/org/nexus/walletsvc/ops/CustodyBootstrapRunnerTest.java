@@ -12,7 +12,6 @@ import org.springframework.mock.env.MockEnvironment;
 
 import java.math.BigDecimal;
 
-import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
@@ -56,8 +55,9 @@ class CustodyBootstrapRunnerTest {
         CustodyBootstrapRunner runner = new CustodyBootstrapRunner(
                 ledgerService, applicationContext, new MockEnvironment());
 
-        assertDoesNotThrow(() -> runner.run(new DefaultApplicationArguments(
-                "--nexus.custody.bootstrap.exit-after-run=false")));
+        assertThrows(IllegalStateException.class,
+                () -> runner.run(new DefaultApplicationArguments(
+                        "--nexus.custody.bootstrap.exit-after-run=false")));
         verifyNoInteractions(ledgerService);
     }
 
