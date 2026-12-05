@@ -50,3 +50,11 @@ key = type + "|" + lowercase(messageHash) + "|" + decimal(timestamp)
 - `TransactionCheck` `type<=15`：0x10–0x1a 当前不可上链；本契约仅覆盖链下签发信上报+校验。
 - 签发依据（mindex `sign_error.json` 7 状态计数）、sign4susps 默认口径、真实配额属外部数据，
   需人云跑值 + Zcode confirm，不得由本通道伪造。
+
+## 5. 输入校验工具（链下，非真实签发依据）
+
+- 位置：`scripts/sign-error/validate-sign-error.js`；runbook：`scripts/sign-error/README.md`。
+- 用途：对到件的 `sign_error.json` 做 draft-01 fail-closed 校验，并可生成不含 stamp 明文的验收报告。
+- 口径：`zcode_confirm=pending` 或缺件时只能 dry-run；只有结构通过且 `confirmed` 才可作真实签发依据。
+- 默认状态集合仅为 draft-candidate；实际状态名以人云导出 + Zcode confirm 为准，不一致即拒绝。
+- 自测：`node scripts/sign-error/validate-sign-error.test.js`（15/15，synthetic fixtures only）。
