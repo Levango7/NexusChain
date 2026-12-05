@@ -10,6 +10,7 @@ import org.nexus.walletsvc.repository.CustodyLedgerEntryRepository;
 import org.nexus.walletsvc.repository.CustodyWithdrawalDebitRepository;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.test.context.ActiveProfiles;
 
 import java.math.BigDecimal;
@@ -68,8 +69,34 @@ class WithdrawalDebitServiceTest {
 
         CustodyWithdrawalDebitEntity row = debitRepository.findById("WD-DEBIT-1").orElseThrow();
         assertEquals(CustodyWithdrawalDebitEntity.STATUS_DEBITED, row.getStatus());
+        assertTrue(row.isLedgerEntryRequired(), "新 debit intent 必须要求 ledger 分录");
         assertTrue(ledgerEntryRepository.findByEntryKey("WITHDRAWAL:WD-DEBIT-1").isPresent(),
                 "扣账必须同时写入不可变分录");
+    }
+
+    @Test
+    @DisplayName("一致性扫描：required=true 的 DEBITED 无分录才命中，legacy 行不命中")
+    void detectsOnlyRequiredDebitedRowsWithoutLedger() {
+        CustodyWithdrawalDebitEntity missing = new CustodyWithdrawalDebitEntity();
+        missing.setRequestId("WD-LEDGER-MISSING");
+        missing.setAmount(new BigDecimal("10"));
+        missing.setCurrency("NEX");
+        missing.setStatus(CustodyWithdrawalDebitEntity.STATUS_DEBITED);
+        missing.setLedgerEntryRequired(true);
+        debitRepository.save(missing);
+
+        CustodyWithdrawalDebitEntity legacy = new CustodyWithdrawalDebitEntity();
+        legacy.setRequestId("WD-LEDGER-LEGACY");
+        legacy.setAmount(new BigDecimal("20"));
+        legacy.setCurrency("NEX");
+        legacy.setStatus(CustodyWithdrawalDebitEntity.STATUS_DEBITED);
+        legacy.setLedgerEntryRequired(false);
+        debitRepository.save(legacy);
+
+        List<CustodyWithdrawalDebitEntity> rows = debitRepository.findDebitedWithoutLedger(
+                CustodyWithdrawalDebitEntity.STATUS_DEBITED, PageRequest.of(0, 10));
+        assertEquals(1, rows.size());
+        assertEquals("WD-LEDGER-MISSING", rows.get(0).getRequestId());
     }
 
     @Test

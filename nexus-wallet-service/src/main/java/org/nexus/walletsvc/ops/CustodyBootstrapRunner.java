@@ -56,6 +56,12 @@ public class CustodyBootstrapRunner implements ApplicationRunner {
     public void run(ApplicationArguments args) {
         int exitCode = 0;
         try {
+            String webType = environment.getProperty("spring.main.web-application-type", "");
+            if (!"none".equalsIgnoreCase(webType)) {
+                log.error("Custody bootstrap refused: must run with"
+                        + " --spring.main.web-application-type=none (current={})", webType);
+                return;
+            }
             String tier = value(args, "tier", "HOT");
             String asset = value(args, "asset", "NEX");
             String amountText = required(args, "amount");

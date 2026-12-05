@@ -12,9 +12,11 @@ import org.springframework.mock.env.MockEnvironment;
 
 import java.math.BigDecimal;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 /** GENESIS bootstrap CLI：双人确认、金额/证据必填、无 HTTP 端点。 */
 @ExtendWith(MockitoExtension.class)
@@ -30,7 +32,8 @@ class CustodyBootstrapRunnerTest {
     @DisplayName("完整参数：调用 GENESIS bootstrap")
     void runsBootstrapWithFullArguments() {
         CustodyBootstrapRunner runner = new CustodyBootstrapRunner(
-                ledgerService, applicationContext, new MockEnvironment());
+                ledgerService, applicationContext,
+                new MockEnvironment().withProperty("spring.main.web-application-type", "none"));
 
         runner.run(new DefaultApplicationArguments(
                 "--nexus.custody.bootstrap.tier=HOT",
@@ -48,10 +51,22 @@ class CustodyBootstrapRunnerTest {
     }
 
     @Test
+    @DisplayName("非 web-application-type=none：拒绝执行，避免误杀 Web 实例")
+    void rejectsWebDeployment() {
+        CustodyBootstrapRunner runner = new CustodyBootstrapRunner(
+                ledgerService, applicationContext, new MockEnvironment());
+
+        assertDoesNotThrow(() -> runner.run(new DefaultApplicationArguments(
+                "--nexus.custody.bootstrap.exit-after-run=false")));
+        verifyNoInteractions(ledgerService);
+    }
+
+    @Test
     @DisplayName("缺少 confirm=true：拒绝执行")
     void rejectsWithoutConfirm() {
         CustodyBootstrapRunner runner = new CustodyBootstrapRunner(
-                ledgerService, applicationContext, new MockEnvironment());
+                ledgerService, applicationContext,
+                new MockEnvironment().withProperty("spring.main.web-application-type", "none"));
 
         assertThrows(IllegalStateException.class, () -> runner.run(new DefaultApplicationArguments(
                 "--nexus.custody.bootstrap.tier=HOT",

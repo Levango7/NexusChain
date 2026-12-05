@@ -33,7 +33,13 @@ import java.util.List;
  * fail-closed 抛错，绝不复用幂等键扣另一笔钱。</p>
  *
  * <p>余额不足：保持 {@code PENDING} 意图并告警，由 {@link #retryPendingDebits()}
- * 在补足后重试；绝不把 HOT 扣成负数，也不因扣账失败回滚已上链的执行结果。</p>
+ * 在补足后重试；绝不把 HOT 扣成负数。</p>
+ *
+ * <p><b>Seata 边界</b>：本类的 REQUIRES_NEW 只隔离本地事务；当调用方处于
+ * {@code @GlobalTransactional} 内时，它仍是 Seata 全局分支。全局回滚会与阶段3
+ * 状态分支一起回滚，本地不会出现“仅 debit 回滚、状态仍 EXECUTED”的额外分叉，
+ * 但可能丢失已广播出款的本地执行记录，需按 signing 审批/执行 marker 人工对账；
+ * Phase 2 的 durable intent + after-commit/outbox 才会把扣账移出全局回滚范围。</p>
  */
 @Service
 public class WithdrawalDebitService {
@@ -142,9 +148,9 @@ public class WithdrawalDebitService {
                                 + ", requested=" + amount + " " + currency);
             }
             if (CustodyWithdrawalDebitEntity.STATUS_DEBITED.equals(debit.getStatus())) {
-                if (!custodyLedgerService.hasPostedEntry("WITHDRAWAL:" + requestId)) {
-                    log.error("CRITICAL: debit row is DEBITED but ledger entry is missing;"
-                                    + " legacy pre-V10 row or manual inconsistency,"
+                if (debit.isLedgerEntryRequired()
+                        && !custodyLedgerService.hasPostedEntry("WITHDRAWAL:" + requestId)) {
+                    log.error("CRITICAL: debit row is DEBITED but required ledger entry is missing;"
                                     + " manual reconciliation required: requestId={}", requestId);
                 }
                 return CustodyWithdrawalDebitEntity.STATUS_DEBITED;
@@ -154,12 +160,15 @@ public class WithdrawalDebitService {
                         "unknown withdrawal debit status: " + debit.getStatus()
                                 + " for " + requestId);
             }
+            // 旧 PENDING 行在 V11 前创建时 required=false；本次补扣会产生真实分录，置 true。
+            debit.setLedgerEntryRequired(true);
         } else {
             debit = new CustodyWithdrawalDebitEntity();
             debit.setRequestId(requestId);
             debit.setAmount(amount);
             debit.setCurrency(currency.trim().toUpperCase(java.util.Locale.ROOT));
             debit.setStatus(CustodyWithdrawalDebitEntity.STATUS_PENDING);
+            debit.setLedgerEntryRequired(true);
             debitRepository.save(debit);
         }
 
@@ -259,6 +268,23 @@ public class WithdrawalDebitService {
                 log.error("Withdrawal debit reconciliation failed: requestId={}, error={}",
                         request.getRequestId(), e.getMessage(), e);
             }
+        }
+    }
+
+    /**
+     * 对账扫描：新代码创建的 DEBITED intent 必须有对应 POSTED ledger 分录。
+     * V11 前遗留 DEBITED 行 required=false（已含在 GENESIS 期初），不在此告警。
+     */
+    @Scheduled(
+            fixedDelayString = "${nexus.custody.ledger-consistency-interval-ms:300000}",
+            initialDelayString = "${nexus.custody.ledger-consistency-initial-delay-ms:90000}")
+    public void detectDebitedWithoutLedger() {
+        List<CustodyWithdrawalDebitEntity> missing = debitRepository.findDebitedWithoutLedger(
+                CustodyWithdrawalDebitEntity.STATUS_DEBITED, PageRequest.of(0, 100));
+        if (!missing.isEmpty()) {
+            log.error("CRITICAL: {} DEBITED withdrawal intent(s) have no POSTED ledger entry;"
+                            + " manual reconciliation required. firstRequestId={}",
+                    missing.size(), missing.get(0).getRequestId());
         }
     }
 

@@ -172,12 +172,16 @@ java -jar nexus-wallet-service.jar \
 **迁移**：V10 给 `custody_balances` 加 `asset` 列（现有行归 NEX），并为旧非零余额写
 `GENESIS:<tier>:<asset>`（`source=MIGRATION_V10`）期初分录；余额为 0 的行不写 0 金额分录，留给受控 bootstrap。
 历史 `custody_withdrawal_debits` 不转 POSTED（已含在期初余额里）；历史 PENDING 仍由原表
-重试，首次成功才写 `WITHDRAWAL_DEBIT`。
+重试，首次成功才写 `WITHDRAWAL_DEBIT`。V11 给 debit 表加
+`ledger_entry_required`：历史 DEBITED 行 false（不能按缺分录告警，期初已含），
+新代码创建的意图一律 true；定时对账发现 `true + DEBITED + 无 POSTED 分录` 时告警。
+V11 同时约束 `GENESIS` 金额必须为正，防止负 legacy 余额写出负期初。
 
 **账本模式**：`nexus.custody.ledger-mode` 在 `application.yml` 默认 `true`。为 true 时
 `DefaultCustodyService.depositToCold / transferColdToHotInternal / seedBalances / rebalance`
 全部硬失败，避免绕过账本直接写余额；Phase 1b 才提供 ledger-backed sweep/rebalance。
-`CustodyLedgerStartupGuard` 拒绝 prod 下关闭账本模式。
+`CustodyLedgerStartupGuard` 只允许在 `dev/test/local` 关闭账本模式，其他 profile
+（含 staging/自定义）关闭即拒绝启动。
 
 **第二期（未实现）**：链上余额只读观察器 → 差异只生成 `PENDING ADJUSTMENT` 提案 →
 人工审批后 POSTED；绝不自动覆盖余额。
