@@ -6,11 +6,13 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.nexus.walletsvc.custody.CustodyLedgerService;
 import org.nexus.walletsvc.entity.CustodyBalanceEntity;
+import org.nexus.walletsvc.entity.CustodyWithdrawalDebitEntity;
 import org.nexus.walletsvc.repository.CustodyBalanceRepository;
 import org.nexus.walletsvc.repository.CustodyLedgerEntryRepository;
 import org.nexus.walletsvc.repository.CustodyWithdrawalDebitRepository;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -77,5 +79,21 @@ class CustodyLedgerMySqlIT {
                 ledgerService.recordWithdrawalDebit("WD-MYSQL-LEDGER-1", new BigDecimal("100"), "NEX"));
         assertEquals(0, new BigDecimal("900").compareTo(ledgerService.getBalance("HOT", "NEX")));
         assertEquals(0, new BigDecimal("900").compareTo(ledgerService.sumPosted("HOT", "NEX")));
+    }
+
+    @Test
+    @Transactional
+    @DisplayName("MySQL：required DEBITED 无分录可被 JPQL 对账查询命中")
+    void detectsMissingLedgerEntryOnMySql() {
+        CustodyWithdrawalDebitEntity debit = new CustodyWithdrawalDebitEntity();
+        debit.setRequestId("WD-MYSQL-MISSING");
+        debit.setAmount(new BigDecimal("50"));
+        debit.setCurrency("NEX");
+        debit.setStatus(CustodyWithdrawalDebitEntity.STATUS_DEBITED);
+        debit.setLedgerEntryRequired(true);
+        debitRepository.save(debit);
+
+        assertEquals(1, debitRepository.findDebitedWithoutLedger(
+                CustodyWithdrawalDebitEntity.STATUS_DEBITED, PageRequest.of(0, 10)).size());
     }
 }
