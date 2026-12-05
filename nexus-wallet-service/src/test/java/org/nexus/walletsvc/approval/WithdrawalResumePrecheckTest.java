@@ -195,6 +195,42 @@ class WithdrawalResumePrecheckTest {
         verify(withdrawalDebitService).recordAndDebit(anyString(), any(), anyString());
     }
 
+    @Test
+    @DisplayName("resume 时 signing client 不可用：保持 AWAITING，不得把可能已执行的审批判 FAILED")
+    void resumeWithNoSigningClient_staysAwaiting() {
+        DefaultWithdrawalApprovalService service = new DefaultWithdrawalApprovalService(
+                approvalPolicy, null, PLATFORM_WALLET,
+                withdrawalRequestRepository, withdrawalApproverRepository);
+        service.setWithdrawalDebitService(withdrawalDebitService);
+
+        service.executeApprovedWithdrawal(REQ_ID);
+
+        assertEquals(WithdrawalRequest.WithdrawalStatus.AWAITING_APPROVAL, entity.getStatus(),
+                "无法查询 signing 审批时只能保守等待；实际=" + entity.getStatus());
+        verify(withdrawalDebitService, never()).recordAndDebit(anyString(), any(), anyString());
+    }
+
+    @Test
+    @DisplayName("首腿已有执行尝试标记且 platform-address 缺失：先判 UNVERIFIED，不得判配置错误 FAILED")
+    void firstLegPriorAttemptMissingPlatformAddress_isUnverified() {
+        entity.setStatus(WithdrawalRequest.WithdrawalStatus.APPROVED);
+        entity.setSigningApprovalId(null);
+        entity.setSigningExecutionAttemptedAt(LocalDateTime.now().minusMinutes(1));
+        entity.setToAddress(WalletUtils.pubkeyHashToAddress(
+                "aaaa2222deadbeefdeadbeefdeadbeefdeadbeef"));
+        DefaultWithdrawalApprovalService service = new DefaultWithdrawalApprovalService(
+                approvalPolicy, signingServiceClient, "",
+                withdrawalRequestRepository, withdrawalApproverRepository);
+        service.setWithdrawalDebitService(withdrawalDebitService);
+
+        service.executeApprovedWithdrawal(REQ_ID);
+
+        assertEquals(WithdrawalRequest.WithdrawalStatus.EXECUTED_UNVERIFIED, entity.getStatus(),
+                "上次可能已广播，平台地址缺失不能把它压成 FAILED；实际=" + entity.getStatus());
+        verify(signingServiceClient, never()).signTransfer(anyString(), anyString(), any());
+        verify(withdrawalDebitService).recordAndDebit(anyString(), any(), anyString());
+    }
+
     private static Map<String, Object> approvalStatusEnvelope(String status) {
         Map<String, Object> data = new HashMap<>();
         data.put("requestId", SIGNING_APPROVAL_ID);

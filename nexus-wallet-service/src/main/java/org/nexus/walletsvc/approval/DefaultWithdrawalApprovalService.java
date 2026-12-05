@@ -465,16 +465,8 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
      */
     private WithdrawalRequest executeInline(String approvalId, WithdrawalRequestEntity entity) {
         try {
-            if (signingServiceClient == null) {
-                OnChainResult failClosed = OnChainResult.failure(
-                        "signing service client not configured; withdrawal aborted (fail-closed)", false);
-                applyExecutionOutcome(entity, failClosed, approvalId);
-                persistExecutionOutcome(entity, approvalId);
-                auditExecutionOutcome(entity);
-                log.error("Withdrawal aborted (fail-closed): no signing service client, requestId={}", approvalId);
-                return WithdrawalRequestMapper.toDto(entity,
-                        withdrawalApproverRepository.findByRequestId(approvalId));
-            }
+            // signing client 缺失由 executeOnChain 统一处理：首腿可安全判 FAILED，
+            // 已有 signingApprovalId 的 resume 必须保持 AWAITING（审批可能已执行）。
             OnChainResult result = executeOnChain(entity);
             boolean alreadyPersistedAwaiting = alreadyPersistedAwaiting(entity, result);
             applyExecutionOutcome(entity, result, approvalId);
@@ -524,25 +516,17 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
      * @return 四态结果：SUCCESS / AWAITING_APPROVAL / EXECUTED_UNVERIFIED / FAILED
      */
     private OnChainResult executeOnChain(WithdrawalRequestEntity e) {
-        // 2026-10-27（板 20261027-0306 §五 独立缺陷）：平台地址未配置 ⇒ fail-closed 拒绝。
-        // 原实现回退占位符字面量并把假地址发给 signing，失败原因不可辨认（与 #269 同型）。
-        if (platformWalletAddress == null || platformWalletAddress.isBlank()) {
-            return OnChainResult.failure(
-                    "platform wallet address not configured "
-                            + "(nexus.wallet.platform-address / NEX_WALLET_PLATFORM_ADDRESS): "
-                            + "withdrawal aborted (fail-closed)", false);
-        }
-        if (PLACEHOLDER_PLATFORM_WALLET_ADDRESS.equals(platformWalletAddress)) {
-            log.warn("platform wallet address equals the placeholder literal '{}' — it is NOT a real "
-                            + "address; set NEX_WALLET_PLATFORM_ADDRESS for this deployment",
-                    PLACEHOLDER_PLATFORM_WALLET_ADDRESS);
-        }
-        if (signingServiceClient == null) {
-            return OnChainResult.failure(
-                    "signing service client not configured; withdrawal aborted (fail-closed)", false);
-        }
         String existingApprovalId = e.getSigningApprovalId();
         if (existingApprovalId != null && !existingApprovalId.isBlank()) {
+            if (signingServiceClient == null) {
+                // 已有 signing 审批时不能因本地配置缺失判 FAILED：审批可能已执行。
+                log.error("signing service client unavailable; cannot query existing approval:"
+                        + " requestId={}, approvalId={}", e.getRequestId(), existingApprovalId);
+                return new OnChainResult(null, OnChainResult.Status.AWAITING_APPROVAL,
+                        "signing service client unavailable; cannot query existing approval "
+                                + existingApprovalId + "; manual reconciliation required",
+                        false, existingApprovalId);
+            }
             return resumeSigningApproval(e, existingApprovalId);
         }
         // 首腿（无 signingApprovalId）同样必须在网络调用前原子 claim：
@@ -566,6 +550,26 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
             log.error("Withdrawal aborted before signing (fail-closed): requestId={}, reason={}",
                     e.getRequestId(), debitability);
             return OnChainResult.failure(debitability, false);
+        }
+
+        if (signingServiceClient == null) {
+            clearSigningAttemptMarker(e);
+            return OnChainResult.failure(
+                    "signing service client not configured; withdrawal aborted (fail-closed)", false);
+        }
+        // 2026-10-27（板 20261027-0306 §五 独立缺陷）：平台地址未配置 ⇒ fail-closed 拒绝。
+        // 原实现回退占位符字面量并把假地址发给 signing，失败原因不可辨认（与 #269 同型）。
+        if (platformWalletAddress == null || platformWalletAddress.isBlank()) {
+            clearSigningAttemptMarker(e);
+            return OnChainResult.failure(
+                    "platform wallet address not configured "
+                            + "(nexus.wallet.platform-address / NEX_WALLET_PLATFORM_ADDRESS): "
+                            + "withdrawal aborted (fail-closed)", false);
+        }
+        if (PLACEHOLDER_PLATFORM_WALLET_ADDRESS.equals(platformWalletAddress)) {
+            log.warn("platform wallet address equals the placeholder literal '{}' — it is NOT a real "
+                            + "address; set NEX_WALLET_PLATFORM_ADDRESS for this deployment",
+                    PLACEHOLDER_PLATFORM_WALLET_ADDRESS);
         }
 
         // 2026-10-29（A2 §7.5 ③ 词表对齐）：signing 侧签名接口的参数空间是
