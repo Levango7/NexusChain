@@ -19,7 +19,18 @@ class CustodyLedgerStartupGuardTest {
         CustodyLedgerStartupGuard guard = new CustodyLedgerStartupGuard(environment);
         ReflectionTestUtils.setField(guard, "ledgerMode", false);
 
-        assertThrows(IllegalStateException.class, guard::verifyProductionLedgerMode);
+        assertThrows(IllegalStateException.class, guard::verifyLedgerMode);
+    }
+
+    @Test
+    @DisplayName("staging + ledger-mode=false：拒绝启动（非 dev/test 一律 fail-closed）")
+    void rejectsDisabledLedgerModeInStaging() {
+        MockEnvironment environment = new MockEnvironment();
+        environment.setActiveProfiles("staging");
+        CustodyLedgerStartupGuard guard = new CustodyLedgerStartupGuard(environment);
+        ReflectionTestUtils.setField(guard, "ledgerMode", false);
+
+        assertThrows(IllegalStateException.class, guard::verifyLedgerMode);
     }
 
     @Test
@@ -31,7 +42,7 @@ class CustodyLedgerStartupGuardTest {
         ReflectionTestUtils.setField(guard, "ledgerMode", true);
         ReflectionTestUtils.setField(guard, "custodyAsset", "USDT");
 
-        assertThrows(IllegalStateException.class, guard::verifyProductionLedgerMode);
+        assertThrows(IllegalStateException.class, guard::verifyLedgerMode);
     }
 
     @Test
@@ -42,12 +53,12 @@ class CustodyLedgerStartupGuardTest {
         CustodyLedgerStartupGuard prodGuard = new CustodyLedgerStartupGuard(prod);
         ReflectionTestUtils.setField(prodGuard, "ledgerMode", true);
         ReflectionTestUtils.setField(prodGuard, "custodyAsset", "NEX");
-        assertDoesNotThrow(prodGuard::verifyProductionLedgerMode);
+        assertDoesNotThrow(prodGuard::verifyLedgerMode);
 
         MockEnvironment test = new MockEnvironment();
         test.setActiveProfiles("test");
         CustodyLedgerStartupGuard testGuard = new CustodyLedgerStartupGuard(test);
         ReflectionTestUtils.setField(testGuard, "ledgerMode", false);
-        assertDoesNotThrow(testGuard::verifyProductionLedgerMode);
+        assertDoesNotThrow(testGuard::verifyLedgerMode);
     }
 }

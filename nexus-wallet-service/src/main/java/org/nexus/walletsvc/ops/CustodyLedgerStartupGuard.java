@@ -32,18 +32,22 @@ public class CustodyLedgerStartupGuard {
     }
 
     @PostConstruct
-    void verifyProductionLedgerMode() {
-        boolean production = false;
+    void verifyLedgerMode() {
+        boolean legacyProfileAllowed = false;
         for (String profile : environment.getActiveProfiles()) {
-            if ("prod".equalsIgnoreCase(profile.trim())) {
-                production = true;
+            String normalized = profile.trim();
+            if ("dev".equalsIgnoreCase(normalized)
+                    || "test".equalsIgnoreCase(normalized)
+                    || "local".equalsIgnoreCase(normalized)) {
+                legacyProfileAllowed = true;
                 break;
             }
         }
-        if (production && !ledgerMode) {
+        if (!ledgerMode && !legacyProfileAllowed) {
             throw new IllegalStateException(
-                    "custody ledger-mode must be true in prod: direct custody_balances writes"
-                            + " are disabled; set nexus.custody.ledger-mode=true");
+                    "custody ledger-mode must be true outside dev/test/local:"
+                            + " direct custody_balances writes are disabled;"
+                            + " set nexus.custody.ledger-mode=true");
         }
         if (ledgerMode && (custodyAsset == null || !"NEX".equalsIgnoreCase(custodyAsset.trim()))) {
             throw new IllegalStateException(

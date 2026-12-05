@@ -5,8 +5,10 @@ import org.nexus.walletsvc.entity.CustodyLedgerEntryEntity;
 import org.nexus.walletsvc.entity.CustodyLedgerEntryType;
 import org.nexus.walletsvc.entity.CustodyLedgerSource;
 import org.nexus.walletsvc.entity.CustodyLedgerStatus;
+import org.nexus.walletsvc.entity.CustodyWithdrawalDebitEntity;
 import org.nexus.walletsvc.repository.CustodyBalanceRepository;
 import org.nexus.walletsvc.repository.CustodyLedgerEntryRepository;
+import org.nexus.walletsvc.repository.CustodyWithdrawalDebitRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -53,11 +55,14 @@ public class CustodyLedgerService {
 
     private final CustodyBalanceRepository balanceRepository;
     private final CustodyLedgerEntryRepository entryRepository;
+    private final CustodyWithdrawalDebitRepository withdrawalDebitRepository;
 
     public CustodyLedgerService(CustodyBalanceRepository balanceRepository,
-                                CustodyLedgerEntryRepository entryRepository) {
+                                CustodyLedgerEntryRepository entryRepository,
+                                CustodyWithdrawalDebitRepository withdrawalDebitRepository) {
         this.balanceRepository = balanceRepository;
         this.entryRepository = entryRepository;
+        this.withdrawalDebitRepository = withdrawalDebitRepository;
     }
 
     public BigDecimal getBalance(String tier, String asset) {
@@ -107,6 +112,16 @@ public class CustodyLedgerService {
                         "balance row not initialized: " + normalizedTier
                                 + " (V2 seeds HOT/COLD; WARM must be provisioned first)"));
         assertAssetMatches(balance, normalizedAsset);
+
+        // 若已有「已执行但余额不足」的 PENDING 提现扣账，链上 HOT 快照可能已经
+        // 包含/不包含这些出款；此时写 GENESIS 后再重试会双计。要求先人工清零。
+        if (TIER_HOT.equals(normalizedTier)
+                && withdrawalDebitRepository.countByStatus(
+                        CustodyWithdrawalDebitEntity.STATUS_PENDING) > 0) {
+            throw new IllegalStateException(
+                    "bootstrap rejected: HOT has PENDING withdrawal debit intents;"
+                            + " reconcile/clear them before taking the chain snapshot");
+        }
 
         String entryKey = "GENESIS:" + normalizedTier + ":" + normalizedAsset;
         Optional<CustodyLedgerEntryEntity> existing = entryRepository.findByEntryKeyForUpdate(entryKey);
@@ -170,6 +185,15 @@ public class CustodyLedgerService {
      */
     @Transactional(propagation = Propagation.MANDATORY)
     public WithdrawalDebitResult recordWithdrawalDebit(String requestId, BigDecimal amount, String asset) {
+        return recordWithdrawalDebit(requestId, amount, asset, null);
+    }
+
+    /**
+     * 带链上交易哈希的扣账：哈希在写分录的同一事务内落库，便于对账追溯。
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public WithdrawalDebitResult recordWithdrawalDebit(String requestId, BigDecimal amount,
+                                                       String asset, String chainTxHash) {
         if (requestId == null || requestId.isBlank()) {
             throw new IllegalArgumentException("requestId is required");
         }
@@ -192,6 +216,11 @@ public class CustodyLedgerService {
                     && entry.getAmount() != null
                     && entry.getAmount().compareTo(amount.negate()) == 0;
             if (same) {
+                if (chainTxHash != null && !chainTxHash.isBlank()
+                        && (entry.getChainTxHash() == null || entry.getChainTxHash().isBlank())) {
+                    entry.setChainTxHash(chainTxHash);
+                    entryRepository.save(entry);
+                }
                 return WithdrawalDebitResult.ALREADY_POSTED;
             }
             throw new IllegalStateException("withdrawal ledger entry mismatch for " + requestId
@@ -212,6 +241,7 @@ public class CustodyLedgerService {
         entry.setEntryType(CustodyLedgerEntryType.WITHDRAWAL_DEBIT);
         entry.setSource(CustodyLedgerSource.WITHDRAWAL);
         entry.setStatus(CustodyLedgerStatus.POSTED);
+        entry.setChainTxHash(chainTxHash);
         entry.setEvidenceRef("withdrawal:" + requestId);
         entry.setReason("withdrawal payout debit");
         entry.setCreatedBy("wallet-service");
@@ -227,16 +257,11 @@ public class CustodyLedgerService {
         return WithdrawalDebitResult.POSTED;
     }
 
-    /** 可选：链上执行成功后在同一事务内回填分录的交易哈希。 */
-    @Transactional(propagation = Propagation.MANDATORY)
-    public void attachChainTxHash(String entryKey, String chainTxHash) {
-        if (entryKey == null || chainTxHash == null || chainTxHash.isBlank()) {
-            return;
-        }
-        entryRepository.findByEntryKeyForUpdate(entryKey).ifPresent(entry -> {
-            entry.setChainTxHash(chainTxHash);
-            entryRepository.save(entry);
-        });
+    /** 某幂等键是否已有 POSTED 分录（用于旧 debit 行一致性告警）。 */
+    public boolean hasPostedEntry(String entryKey) {
+        return entryKey != null && entryRepository.findByEntryKey(entryKey)
+                .map(entry -> CustodyLedgerStatus.POSTED.equals(entry.getStatus()))
+                .orElse(false);
     }
 
     private void assertAssetMatches(CustodyBalanceEntity balance, String asset) {

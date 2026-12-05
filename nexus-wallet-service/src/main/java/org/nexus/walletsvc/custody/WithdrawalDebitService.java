@@ -142,6 +142,11 @@ public class WithdrawalDebitService {
                                 + ", requested=" + amount + " " + currency);
             }
             if (CustodyWithdrawalDebitEntity.STATUS_DEBITED.equals(debit.getStatus())) {
+                if (!custodyLedgerService.hasPostedEntry("WITHDRAWAL:" + requestId)) {
+                    log.error("CRITICAL: debit row is DEBITED but ledger entry is missing;"
+                                    + " legacy pre-V10 row or manual inconsistency,"
+                                    + " manual reconciliation required: requestId={}", requestId);
+                }
                 return CustodyWithdrawalDebitEntity.STATUS_DEBITED;
             }
             if (!CustodyWithdrawalDebitEntity.STATUS_PENDING.equals(debit.getStatus())) {
@@ -158,8 +163,11 @@ public class WithdrawalDebitService {
             debitRepository.save(debit);
         }
 
+        String chainTxHash = withdrawalRequestRepository.findByRequestId(requestId)
+                .map(WithdrawalRequestEntity::getChainTxHash)
+                .orElse(null);
         CustodyLedgerService.WithdrawalDebitResult ledgerResult =
-                custodyLedgerService.recordWithdrawalDebit(requestId, amount, currency);
+                custodyLedgerService.recordWithdrawalDebit(requestId, amount, currency, chainTxHash);
         if (CustodyLedgerService.WithdrawalDebitResult.INSUFFICIENT_BALANCE.equals(ledgerResult)) {
             log.error("CRITICAL: withdrawal executed but HOT balance insufficient; debit left PENDING: "
                             + "requestId={}, need={}, have={}",

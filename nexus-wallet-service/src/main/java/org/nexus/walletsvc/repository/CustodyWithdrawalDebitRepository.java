@@ -19,6 +19,9 @@ public interface CustodyWithdrawalDebitRepository
     /** 取最早的一批待重试扣账（余额不足时由定时任务补做）。 */
     List<CustodyWithdrawalDebitEntity> findTop100ByStatusOrderByCreatedAtAsc(String status);
 
+    /** 统计某状态的扣账意图；bootstrap 前必须为 0。 */
+    long countByStatus(String status);
+
     /**
      * 加行锁读取扣账意图（SELECT ... FOR UPDATE）。
      *

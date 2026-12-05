@@ -7,8 +7,10 @@ import org.nexus.walletsvc.entity.CustodyBalanceEntity;
 import org.nexus.walletsvc.entity.CustodyLedgerEntryEntity;
 import org.nexus.walletsvc.entity.CustodyLedgerEntryType;
 import org.nexus.walletsvc.entity.CustodyLedgerStatus;
+import org.nexus.walletsvc.entity.CustodyWithdrawalDebitEntity;
 import org.nexus.walletsvc.repository.CustodyBalanceRepository;
 import org.nexus.walletsvc.repository.CustodyLedgerEntryRepository;
+import org.nexus.walletsvc.repository.CustodyWithdrawalDebitRepository;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.ActiveProfiles;
@@ -38,8 +40,12 @@ class CustodyLedgerServiceTest {
     @Autowired
     private CustodyLedgerEntryRepository entryRepository;
 
+    @Autowired
+    private CustodyWithdrawalDebitRepository debitRepository;
+
     @BeforeEach
     void reset() {
+        debitRepository.deleteAll();
         entryRepository.deleteAll();
         setBalance("HOT", BigDecimal.ZERO);
         setBalance("COLD", BigDecimal.ZERO);
@@ -91,6 +97,20 @@ class CustodyLedgerServiceTest {
     }
 
     @Test
+    @DisplayName("GENESIS：存在 PENDING 扣账意图时拒绝，防期初与重试双计")
+    void bootstrapRejectsPendingWithdrawalIntent() {
+        CustodyWithdrawalDebitEntity pending = new CustodyWithdrawalDebitEntity();
+        pending.setRequestId("WD-PENDING-BOOTSTRAP");
+        pending.setAmount(BigDecimal.TEN);
+        pending.setCurrency("NEX");
+        pending.setStatus(CustodyWithdrawalDebitEntity.STATUS_PENDING);
+        debitRepository.save(pending);
+
+        assertThrows(IllegalStateException.class, () -> ledgerService.bootstrap(
+                "HOT", "NEX", new BigDecimal("1000"), "snap", OPERATOR, APPROVER));
+    }
+
+    @Test
     @DisplayName("GENESIS：创建人/审批人必须不同且证据必填")
     void bootstrapRequiresDualControl() {
         assertThrows(IllegalArgumentException.class, () -> ledgerService.bootstrap(
@@ -105,9 +125,12 @@ class CustodyLedgerServiceTest {
         ledgerService.bootstrap("HOT", "NEX", new BigDecimal("1000"), "snap", OPERATOR, APPROVER);
 
         assertEquals(CustodyLedgerService.WithdrawalDebitResult.POSTED,
-                ledgerService.recordWithdrawalDebit("WD-LEDGER-1", new BigDecimal("100"), "NEX"));
+                ledgerService.recordWithdrawalDebit(
+                        "WD-LEDGER-1", new BigDecimal("100"), "NEX", "0xchainhash"));
         assertEquals(0, new BigDecimal("900").compareTo(ledgerService.getBalance("HOT", "NEX")));
         assertEquals(0, new BigDecimal("900").compareTo(ledgerService.sumPosted("HOT", "NEX")));
+        assertEquals("0xchainhash", entryRepository.findByEntryKey("WITHDRAWAL:WD-LEDGER-1")
+                .orElseThrow().getChainTxHash());
 
         assertEquals(CustodyLedgerService.WithdrawalDebitResult.ALREADY_POSTED,
                 ledgerService.recordWithdrawalDebit("WD-LEDGER-1", new BigDecimal("100"), "NEX"));

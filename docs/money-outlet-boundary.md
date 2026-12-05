@@ -152,6 +152,7 @@
 **Bootstrap（GENESIS）**：
 
 - 只允许该 `(tier, asset)` 余额为 0 且没有任何 `POSTED` 分录时执行；
+- HOT 若存在 `PENDING` 提现扣账意图，必须人工核对/清零后才能 bootstrap（否则期初余额与后续重试会双计）；
 - 必须提供链上快照证据、创建人、审批人，且创建人 != 审批人；
 - 无 HTTP 端点；使用一次性 job/CLI（默认关闭）：
 
@@ -169,7 +170,7 @@ java -jar nexus-wallet-service.jar \
 ```
 
 **迁移**：V10 给 `custody_balances` 加 `asset` 列（现有行归 NEX），并为旧非零余额写
-`GENESIS:MIGRATION_V10` 期初分录；余额为 0 的行不写 0 金额分录，留给受控 bootstrap。
+`GENESIS:<tier>:<asset>`（`source=MIGRATION_V10`）期初分录；余额为 0 的行不写 0 金额分录，留给受控 bootstrap。
 历史 `custody_withdrawal_debits` 不转 POSTED（已含在期初余额里）；历史 PENDING 仍由原表
 重试，首次成功才写 `WITHDRAWAL_DEBIT`。
 

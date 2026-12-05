@@ -8,6 +8,7 @@ import org.nexus.walletsvc.custody.CustodyLedgerService;
 import org.nexus.walletsvc.entity.CustodyBalanceEntity;
 import org.nexus.walletsvc.repository.CustodyBalanceRepository;
 import org.nexus.walletsvc.repository.CustodyLedgerEntryRepository;
+import org.nexus.walletsvc.repository.CustodyWithdrawalDebitRepository;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.ActiveProfiles;
@@ -51,8 +52,12 @@ class CustodyLedgerMySqlIT {
     @Autowired
     private CustodyLedgerEntryRepository entryRepository;
 
+    @Autowired
+    private CustodyWithdrawalDebitRepository debitRepository;
+
     @BeforeEach
     void reset() {
+        debitRepository.deleteAll();
         entryRepository.deleteAll();
         CustodyBalanceEntity hot = balanceRepository.findByTier("HOT").orElseThrow();
         hot.setAsset("NEX");
