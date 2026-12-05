@@ -402,13 +402,10 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
                         "withdrawal disappeared after claim: " + approvalId));
         entity.setStatus(WithdrawalRequest.WithdrawalStatus.EXECUTING);
 
-        // 出款前 fail-closed 前置检查：非 NEX 或 HOT 余额不足时不得发起签名广播。
-        // （并发提现仍可能在上链后把余额花超；那种情况由阶段3的 durable debit intent
-        //   留 PENDING 待补足，不会把余额扣成负数。）
-        if (!ensureDebitable(entity, approvalId)) {
-            return WithdrawalRequestMapper.toDto(entity,
-                    withdrawalApproverRepository.findByRequestId(approvalId));
-        }
+        // 注意：币种/HOT 余额预检不在入口处执行。提现可能已带 signingApprovalId
+        // 或 signingExecutionAttemptedAt，signing 侧可能已经广播；此处先判 FAILED
+        // 会把已出款判成未执行，重提即二次出款。预检下沉到真正发起签名调用之前
+        // （executeOnChain / resumeSigningApproval），并保留非终态语义。
 
         // P2-F3：使用三阶段执行模板
         // 如果 threePhaseTemplate 为 null（测试构造器），降级为内联三阶段逻辑
@@ -468,16 +465,8 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
      */
     private WithdrawalRequest executeInline(String approvalId, WithdrawalRequestEntity entity) {
         try {
-            if (signingServiceClient == null) {
-                OnChainResult failClosed = OnChainResult.failure(
-                        "signing service client not configured; withdrawal aborted (fail-closed)", false);
-                applyExecutionOutcome(entity, failClosed, approvalId);
-                persistExecutionOutcome(entity, approvalId);
-                auditExecutionOutcome(entity);
-                log.error("Withdrawal aborted (fail-closed): no signing service client, requestId={}", approvalId);
-                return WithdrawalRequestMapper.toDto(entity,
-                        withdrawalApproverRepository.findByRequestId(approvalId));
-            }
+            // signing client 缺失由 executeOnChain 统一处理：首腿可安全判 FAILED，
+            // 已有 signingApprovalId 的 resume 必须保持 AWAITING（审批可能已执行）。
             OnChainResult result = executeOnChain(entity);
             boolean alreadyPersistedAwaiting = alreadyPersistedAwaiting(entity, result);
             applyExecutionOutcome(entity, result, approvalId);
@@ -527,44 +516,18 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
      * @return 四态结果：SUCCESS / AWAITING_APPROVAL / EXECUTED_UNVERIFIED / FAILED
      */
     private OnChainResult executeOnChain(WithdrawalRequestEntity e) {
-        // 2026-10-27（板 20261027-0306 §五 独立缺陷）：平台地址未配置 ⇒ fail-closed 拒绝。
-        // 原实现回退占位符字面量并把假地址发给 signing，失败原因不可辨认（与 #269 同型）。
-        if (platformWalletAddress == null || platformWalletAddress.isBlank()) {
-            return OnChainResult.failure(
-                    "platform wallet address not configured "
-                            + "(nexus.wallet.platform-address / NEX_WALLET_PLATFORM_ADDRESS): "
-                            + "withdrawal aborted (fail-closed)", false);
-        }
-        if (PLACEHOLDER_PLATFORM_WALLET_ADDRESS.equals(platformWalletAddress)) {
-            log.warn("platform wallet address equals the placeholder literal '{}' — it is NOT a real "
-                            + "address; set NEX_WALLET_PLATFORM_ADDRESS for this deployment",
-                    PLACEHOLDER_PLATFORM_WALLET_ADDRESS);
-        }
-        if (signingServiceClient == null) {
-            return OnChainResult.failure(
-                    "signing service client not configured; withdrawal aborted (fail-closed)", false);
-        }
         String existingApprovalId = e.getSigningApprovalId();
         if (existingApprovalId != null && !existingApprovalId.isBlank()) {
+            if (signingServiceClient == null) {
+                // 已有 signing 审批时不能因本地配置缺失判 FAILED：审批可能已执行。
+                log.error("signing service client unavailable; cannot query existing approval:"
+                        + " requestId={}, approvalId={}", e.getRequestId(), existingApprovalId);
+                return new OnChainResult(null, OnChainResult.Status.AWAITING_APPROVAL,
+                        "signing service client unavailable; cannot query existing approval "
+                                + existingApprovalId + "; manual reconciliation required",
+                        false, existingApprovalId);
+            }
             return resumeSigningApproval(e, existingApprovalId);
-        }
-        // 2026-10-29（A2 §7.5 ③ 词表对齐）：signing 侧签名接口的参数空间是
-        // fromPubkey（完整公钥 hex，TxController 与 platformKeystore.getPubkey()
-        // 逐字比对）与 toPubkeyHash（40-hex 公钥哈希），而实体/配置侧存的是 base58
-        // 地址。转换集中在此处完成，两腿共用同一份结果，保证 canonicalHash /
-        // register / sign 三处看到的是完全一致的值（signing 按请求体字段重算哈希）。
-        String fromPubkey = resolveFromPubkey();
-        if (fromPubkey == null) {
-            return OnChainResult.failure(
-                    "platform wallet pubkey not configured "
-                            + "(nexus.wallet.platform-pubkey / NEX_WALLET_PLATFORM_PUBKEY): "
-                            + "withdrawal aborted (fail-closed)", false);
-        }
-        String toPubkeyHash = resolveToPubkeyHash(e.getToAddress());
-        if (toPubkeyHash == null) {
-            return OnChainResult.failure(
-                    "destination address is not a valid base58 address (cannot derive toPubkeyHash): "
-                            + e.getToAddress() + "; withdrawal aborted (fail-closed)", false);
         }
         // 首腿（无 signingApprovalId）同样必须在网络调用前原子 claim：
         // 阶段3 失败或 Seata 全局回滚会把状态 CAS 退回 APPROVED，若首腿没有
@@ -578,6 +541,59 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
                             + " request not found); manual reconciliation required", false);
         }
         e.setSigningExecutionAttemptedAt(attemptedAt);
+
+        // 已抢到首腿 marker ⇒ 此前没有 signing 执行尝试，此刻还未发起签名。
+        // 在这里做币种/HOT 预检：拒绝只是「本次未发起」，清 marker 后可安全重试。
+        String debitability = debitabilityFailure(e);
+        if (debitability != null) {
+            clearSigningAttemptMarker(e);
+            log.error("Withdrawal aborted before signing (fail-closed): requestId={}, reason={}",
+                    e.getRequestId(), debitability);
+            return OnChainResult.failure(debitability, false);
+        }
+
+        if (signingServiceClient == null) {
+            clearSigningAttemptMarker(e);
+            return OnChainResult.failure(
+                    "signing service client not configured; withdrawal aborted (fail-closed)", false);
+        }
+        // 2026-10-27（板 20261027-0306 §五 独立缺陷）：平台地址未配置 ⇒ fail-closed 拒绝。
+        // 原实现回退占位符字面量并把假地址发给 signing，失败原因不可辨认（与 #269 同型）。
+        if (platformWalletAddress == null || platformWalletAddress.isBlank()) {
+            clearSigningAttemptMarker(e);
+            return OnChainResult.failure(
+                    "platform wallet address not configured "
+                            + "(nexus.wallet.platform-address / NEX_WALLET_PLATFORM_ADDRESS): "
+                            + "withdrawal aborted (fail-closed)", false);
+        }
+        if (PLACEHOLDER_PLATFORM_WALLET_ADDRESS.equals(platformWalletAddress)) {
+            log.warn("platform wallet address equals the placeholder literal '{}' — it is NOT a real "
+                            + "address; set NEX_WALLET_PLATFORM_ADDRESS for this deployment",
+                    PLACEHOLDER_PLATFORM_WALLET_ADDRESS);
+        }
+
+        // 2026-10-29（A2 §7.5 ③ 词表对齐）：signing 侧签名接口的参数空间是
+        // fromPubkey（完整公钥 hex，TxController 与 platformKeystore.getPubkey()
+        // 逐字比对）与 toPubkeyHash（40-hex 公钥哈希），而实体/配置侧存的是 base58
+        // 地址。转换集中在此处完成，两腿共用同一份结果，保证 canonicalHash /
+        // register / sign 三处看到的是完全一致的值（signing 按请求体字段重算哈希）。
+        // 配置/地址校验放在 claim 之后：若 marker 已被占用，调用方必须先拿到
+        // UNVERIFIED 而不是被配置错误提前判 FAILED（上次可能已广播）。
+        String fromPubkey = resolveFromPubkey();
+        if (fromPubkey == null) {
+            clearSigningAttemptMarker(e);
+            return OnChainResult.failure(
+                    "platform wallet pubkey not configured "
+                            + "(nexus.wallet.platform-pubkey / NEX_WALLET_PLATFORM_PUBKEY): "
+                            + "withdrawal aborted (fail-closed)", false);
+        }
+        String toPubkeyHash = resolveToPubkeyHash(e.getToAddress());
+        if (toPubkeyHash == null) {
+            clearSigningAttemptMarker(e);
+            return OnChainResult.failure(
+                    "destination address is not a valid base58 address (cannot derive toPubkeyHash): "
+                            + e.getToAddress() + "; withdrawal aborted (fail-closed)", false);
+        }
 
         OnChainResult firstLegResult = businessApprovalEnabled
                 ? executeWithBusinessApproval(e, fromPubkey, toPubkeyHash)
@@ -871,14 +887,15 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
      *       5001 是并发冲突、另一路可能正在广播，整体属结果不明，保留标记</li>
      *   <li>{@code EXECUTED} → EXECUTED_UNVERIFIED（signing 已执行但本地无哈希 = 可能已动账，
      *       不得判 FAILED / 不得自动重放）</li>
-     *   <li>{@code REJECTED/EXPIRED} 或审批已不存在（404/降级）→ FAILED（链上确认未动账，
-     *       可安全判失败；理由是"审批不存在"而非"签名失败"）</li>
+     *   <li>{@code REJECTED/EXPIRED} → FAILED（signing 显式确认未动账，可安全判失败）</li>
+     *   <li>{@code null}/畸形信封/未知状态（含 404、fallback 降级）→ AWAITING_APPROVAL：
+     *       无法证明未动账，不得判 FAILED；只有显式 REJECTED/EXPIRED 才是安全终态。</li>
      * </ul>
      *
      * <p><b>fail-safe</b>：查状态/执行抛 {@link RuntimeException}（Feign 非 2xx、编解码错误
      * 等，fallback 未覆盖）时结果不明——按「继续等待」处理，不判 FAILED，以免把一笔
      * 本可继续等待或实际已动的提现判死。代价是若 approvalId 永久不可达，这笔会长期停在
-     * APPROVED，需人工巡检发现（故此处用 ERROR 级别留痕）。</p>
+     * AWAITING_APPROVAL，需人工巡检发现（故此处用 ERROR 级别留痕）。</p>
      */
     private OnChainResult resumeSigningApproval(WithdrawalRequestEntity entity, String signingApprovalId) {
         Map<String, Object> statusResponse;
@@ -899,8 +916,15 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
         }
         String status = SigningResponses.approvalStatus(statusResponse);
         if (status == null) {
-            return OnChainResult.failure(
-                    "signing approval not found (expired or cleaned up): " + signingApprovalId, false);
+            // 只有显式 REJECTED/EXPIRED 才能证明「未动账」。null 既可能是 200 空体、
+            // 畸形信封，也可能是 fallback 的「状态未知」；不能当成 404/不存在判 FAILED，
+            // 否则一笔可能已 EXECUTED 的提现会被标成可重提。
+            log.error("signing approval status unknown (null envelope or missing data.status);"
+                            + " keeping AWAITING_APPROVAL: signingApprovalId={}", signingApprovalId);
+            return new OnChainResult(null, OnChainResult.Status.AWAITING_APPROVAL,
+                    "signing approval status unknown (null envelope or missing data.status);"
+                            + " not treated as not-found; manual reconciliation required",
+                    false, signingApprovalId);
         }
         switch (status) {
             case "PENDING":
@@ -921,6 +945,37 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
                                     + " request not found); manual reconciliation required", false);
                 }
                 entity.setSigningExecutionAttemptedAt(attemptedAt);
+
+                // marker 已抢到且审批状态明确为 APPROVED ⇒ executeApproved 尚未调用，
+                // 此刻做币种/HOT 预检是安全的；拒绝时保持 AWAITING_APPROVAL（不能落
+                // FAILED：signing 审批仍然 OPEN，之后仍可能被外部执行）。
+                String debitability = debitabilityFailure(entity);
+                if (debitability != null) {
+                    int persisted = withdrawalRequestRepository.persistAwaitingAfterResumePrecheck(
+                            entity.getRequestId(), signingApprovalId,
+                            WithdrawalRequest.WithdrawalStatus.AWAITING_APPROVAL,
+                            WithdrawalRequest.WithdrawalStatus.EXECUTING,
+                            LocalDateTime.now());
+                    if (persisted != 1) {
+                        log.error("HOT/currency precheck rejected executeApproved, but AWAITING"
+                                        + " could not be persisted: requestId={}, approvalId={}, reason={}",
+                                entity.getRequestId(), signingApprovalId, debitability);
+                        return OnChainResult.executedUnverified(
+                                "executeApproved not started (" + debitability
+                                        + ") but AWAITING state could not be persisted;"
+                                        + " manual reconciliation required", false);
+                    }
+                    entity.setSigningApprovalId(signingApprovalId);
+                    entity.setStatus(WithdrawalRequest.WithdrawalStatus.AWAITING_APPROVAL);
+                    entity.setSigningExecutionAttemptedAt(null);
+                    log.error("executeApproved aborted before signing (fail-closed):"
+                                    + " signingApprovalId={}, reason={}",
+                            signingApprovalId, debitability);
+                    return new OnChainResult(null, OnChainResult.Status.AWAITING_APPROVAL,
+                            "executeApproved not started: " + debitability
+                                    + "; signing approval remains APPROVED", false, signingApprovalId);
+                }
+
                 Map<String, Object> executionResponse;
                 SigningResponses.Outcome outcome;
                 try {
@@ -969,10 +1024,19 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
             case "EXECUTED":
                 return OnChainResult.executedUnverified(
                         "signing approval already EXECUTED but no local txHash: " + signingApprovalId, false);
-            default:
+            case "REJECTED":
+            case "EXPIRED":
                 return OnChainResult.failure(
                         "signing approval " + status.toLowerCase(java.util.Locale.ROOT)
                                 + ": " + signingApprovalId, false);
+            default:
+                // 未来/未知状态不能当「确定未执行」；只有显式 REJECTED/EXPIRED 才可判死。
+                log.error("signing approval returned unknown status '{}'; keeping AWAITING_APPROVAL:"
+                        + " signingApprovalId={}", status, signingApprovalId);
+                return new OnChainResult(null, OnChainResult.Status.AWAITING_APPROVAL,
+                        "signing approval status unknown: " + status
+                                + "; not treated as not-executed; manual reconciliation required",
+                        false, signingApprovalId);
         }
     }
 
@@ -1069,33 +1133,29 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
     }
 
     /**
-     * 出款前 fail-closed 前置检查：币种必须是托管账本支持的资产，且 HOT 余额足够。
+     * 真正发起签名调用之前的 fail-closed 预检：币种必须是托管账本支持的资产，
+     * 且 HOT 余额足够。
      *
-     * <p>检查失败按确定性 FAILED 落库（未发起签名广播），返回 false 让调用方跳过
-     * 阶段2/3。并发提现仍可能在上链后花超余额；那种情况由阶段3的 durable debit
-     * intent 留 PENDING 待补足，不会把余额扣成负数。</p>
+     * <p><b>只返回原因，不落库</b>。调用点必须在确认「本请求没有任何可能已广播的
+     * 签名尝试」之后使用：首腿要等 {@code claimSigningExecutionAttempt} 成功；
+     * resume 路径要等审批状态明确为 APPROVED 且执行 marker 抢占成功。否则会把
+     * 已由 signing 侧执行的提现误判成 FAILED，人工重提即二次出款。</p>
+     *
+     * @return null 表示可以发起签名；非 null 为拒绝原因
      */
-    private boolean ensureDebitable(WithdrawalRequestEntity entity, String approvalId) {
+    private String debitabilityFailure(WithdrawalRequestEntity entity) {
         if (withdrawalDebitService == null) {
-            return true; // 手工构造的纯单测未注入扣账服务
+            return null; // 手工构造的纯单测未注入扣账服务
         }
-        String reason = null;
         if (!withdrawalDebitService.isSupportedCurrency(entity.getCurrency())) {
-            reason = "unsupported custody asset: " + entity.getCurrency()
+            return "unsupported custody asset: " + entity.getCurrency()
                     + " (custody ledger supports only the configured asset)";
-        } else if (!withdrawalDebitService.hasSufficientHot(entity.getAmount())) {
-            reason = "insufficient custody hot balance: need=" + entity.getAmount()
+        }
+        if (!withdrawalDebitService.hasSufficientHot(entity.getAmount())) {
+            return "insufficient custody hot balance: need=" + entity.getAmount()
                     + ", have=" + withdrawalDebitService.getHotBalance();
         }
-        if (reason == null) {
-            return true;
-        }
-        applyExecutionOutcome(entity, OnChainResult.failure(reason, false), approvalId);
-        persistExecutionOutcome(entity, approvalId);
-        auditExecutionOutcome(entity);
-        log.error("Withdrawal aborted before signing (fail-closed): requestId={}, reason={}",
-                approvalId, reason);
-        return false;
+        return null;
     }
 
     /**

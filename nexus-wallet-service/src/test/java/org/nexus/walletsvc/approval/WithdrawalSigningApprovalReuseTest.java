@@ -45,7 +45,8 @@ import static org.mockito.Mockito.when;
  *   <li>首次执行遇 signing 2001 ⇒ 持久化 approvalId + 状态 AWAITING_APPROVAL（**不是 FAILED**）；</li>
  *   <li>重试（实体已带 signingApprovalId）⇒ **绝不再次调用 signTransfer**（不新建审批单），
  *       只查询既有审批状态并按状态分派；</li>
- *   <li>APPROVED ⇒ 走 sign-approved 执行；REJECTED/EXPIRED/不存在 ⇒ FAILED 且原因可辨；</li>
+ *   <li>APPROVED ⇒ 走 sign-approved 执行；REJECTED/EXPIRED ⇒ FAILED 且原因可辨；
+ *       null/404/降级/未知状态 ⇒ AWAITING_APPROVAL（无法证明未动账，不得判死）；</li>
  *   <li>signing 已 EXECUTED 而本地无哈希 ⇒ EXECUTED_UNVERIFIED（可能已动账，不得 FAILED）。</li>
  * </ol>
  */
@@ -269,17 +270,32 @@ class WithdrawalSigningApprovalReuseTest {
     }
 
     @Test
-    @DisplayName("重试（审批已不存在 404/降级）：FAILED，原因写明 not found（链上确认未动账）")
-    void retry_approvalNotFound_fails() {
+    @DisplayName("重试（审批状态响应为 null/未知）：保持 AWAITING，不得判 FAILED")
+    void retry_approvalStatusUnknown_staysAwaiting() {
         WithdrawalRequestEntity e = seed("AWAITING_APPROVAL", SIGNING_APPROVAL_ID);
         when(signingServiceClient.getApprovalStatus(SIGNING_APPROVAL_ID)).thenReturn(null);
 
         service.executeApprovedWithdrawal(REQ_ID);
 
-        assertEquals(WithdrawalRequest.WithdrawalStatus.FAILED, e.getStatus());
-        org.junit.jupiter.api.Assertions.assertTrue(
-                e.getRejectionReason().contains("not found"), "原因须写明审批不存在");
+        assertEquals(WithdrawalRequest.WithdrawalStatus.AWAITING_APPROVAL, e.getStatus(),
+                "null/未知响应不能证明未动账；判 FAILED 会让可能已执行的审批被重开");
         verify(signingServiceClient, never()).signTransfer(anyString(), anyString(), any());
+        verify(signingServiceClient, never()).executeApproved(anyString());
+    }
+
+    @Test
+    @DisplayName("重试（未知审批状态 CANCELLED）：保持 AWAITING，不得判 FAILED")
+    void retry_approvalStatusUnknownValue_staysAwaiting() {
+        WithdrawalRequestEntity e = seed("AWAITING_APPROVAL", SIGNING_APPROVAL_ID);
+        when(signingServiceClient.getApprovalStatus(SIGNING_APPROVAL_ID))
+                .thenReturn(approvalStatusEnvelope("CANCELLED"));
+
+        service.executeApprovedWithdrawal(REQ_ID);
+
+        assertEquals(WithdrawalRequest.WithdrawalStatus.AWAITING_APPROVAL, e.getStatus(),
+                "未来/未知状态不得当确定未执行；实际=" + e.getStatus());
+        verify(signingServiceClient, never()).signTransfer(anyString(), anyString(), any());
+        verify(signingServiceClient, never()).executeApproved(anyString());
     }
 
     @Test

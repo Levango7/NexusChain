@@ -136,6 +136,31 @@ public interface WithdrawalRequestRepository extends JpaRepository<WithdrawalReq
             @Param("updatedAt") LocalDateTime updatedAt);
 
     /**
+     * resume 预检拒绝时使用：请求<b>已有</b> {@code signingApprovalId}，把已 claim 的
+     * {@code EXECUTING} 退回 {@code AWAITING_APPROVAL} 并清掉执行尝试 marker。
+     *
+     * <p>不能复用首腿方法：首腿的谓词是 {@code signingApprovalId IS NULL}，
+     * 对已有审批的请求必然更新 0 行。这里按 {@code signingApprovalId} 与
+     * {@code expectedStatus} 双重匹配，既不覆盖别的审批，也不覆盖已变化的状态。</p>
+     *
+     * <p>返回 0 表示状态/审批已被并发推进；调用方不得据此继续签名，状态按结果不明
+     * 保守处理（{@code EXECUTED_UNVERIFIED}），扣账遵循 UNVERIFIED 口径。</p>
+     */
+    @org.springframework.transaction.annotation.Transactional(propagation = Propagation.REQUIRES_NEW)
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("UPDATE WithdrawalRequestEntity r SET r.status = :status, "
+            + "r.rejectionReason = NULL, r.signingExecutionAttemptedAt = NULL, "
+            + "r.updatedAt = :updatedAt, r.version = r.version + 1 "
+            + "WHERE r.requestId = :requestId AND r.signingApprovalId = :approvalId "
+            + "AND r.status = :expectedStatus")
+    int persistAwaitingAfterResumePrecheck(
+            @Param("requestId") String requestId,
+            @Param("approvalId") String approvalId,
+            @Param("status") WithdrawalRequest.WithdrawalStatus status,
+            @Param("expectedStatus") WithdrawalRequest.WithdrawalStatus expectedStatus,
+            @Param("updatedAt") LocalDateTime updatedAt);
+
+    /**
      * 阶段3 定向写回执行结果，<b>不触碰</b> {@code signing_execution_attempted_at}。
      *
      * <p>替代整实体 {@code save()}：后者先读取当前行再把整个快照写回，若阶段2 的
