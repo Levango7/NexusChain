@@ -895,7 +895,7 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
      * <p><b>fail-safe</b>：查状态/执行抛 {@link RuntimeException}（Feign 非 2xx、编解码错误
      * 等，fallback 未覆盖）时结果不明——按「继续等待」处理，不判 FAILED，以免把一笔
      * 本可继续等待或实际已动的提现判死。代价是若 approvalId 永久不可达，这笔会长期停在
-     * APPROVED，需人工巡检发现（故此处用 ERROR 级别留痕）。</p>
+     * AWAITING_APPROVAL，需人工巡检发现（故此处用 ERROR 级别留痕）。</p>
      */
     private OnChainResult resumeSigningApproval(WithdrawalRequestEntity entity, String signingApprovalId) {
         Map<String, Object> statusResponse;

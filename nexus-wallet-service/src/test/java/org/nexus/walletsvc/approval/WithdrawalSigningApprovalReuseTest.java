@@ -45,7 +45,8 @@ import static org.mockito.Mockito.when;
  *   <li>首次执行遇 signing 2001 ⇒ 持久化 approvalId + 状态 AWAITING_APPROVAL（**不是 FAILED**）；</li>
  *   <li>重试（实体已带 signingApprovalId）⇒ **绝不再次调用 signTransfer**（不新建审批单），
  *       只查询既有审批状态并按状态分派；</li>
- *   <li>APPROVED ⇒ 走 sign-approved 执行；REJECTED/EXPIRED/不存在 ⇒ FAILED 且原因可辨；</li>
+ *   <li>APPROVED ⇒ 走 sign-approved 执行；REJECTED/EXPIRED ⇒ FAILED 且原因可辨；
+ *       null/404/降级/未知状态 ⇒ AWAITING_APPROVAL（无法证明未动账，不得判死）；</li>
  *   <li>signing 已 EXECUTED 而本地无哈希 ⇒ EXECUTED_UNVERIFIED（可能已动账，不得 FAILED）。</li>
  * </ol>
  */
