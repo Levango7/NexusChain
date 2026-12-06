@@ -94,6 +94,16 @@ jobs:
         with:
           python-version: '3.14'
 
+      - name: Setup Node 26（sign-error 自测）
+        uses: actions/setup-node@v5
+        with:
+          node-version: '26'
+
+      # 签发通道输入校验器自测（#825/#827）：只钉 fail-closed / dry-run 逻辑，
+      # 使用 synthetic fixtures，不读取或生成真实 sign_error 数据。
+      - name: sign-error 输入校验器自测
+        run: node scripts/sign-error/validate-sign-error.test.js
+
       - name: 代码卫生棘轮检查（新增 printStackTrace / System.out / 空 catch）
         run: python scripts/check-code-hygiene.py
 
