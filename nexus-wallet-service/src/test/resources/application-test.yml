@@ -70,6 +70,10 @@ nexus:
   custody:
     debit-retry-initial-delay-ms: 3600000
     debit-reconcile-initial-delay-ms: 3600000
+    # 历史 DefaultCustodyService 单测/集成测试仍走直接余额写；生产 application.yml
+    # 默认 true，并由 CustodyLedgerStartupGuard 拒绝 prod 下关闭账本模式。
+    ledger-mode: false
+    legacy-direct-writes-enabled: true
   wallet:
     execution:
       sandbox: true

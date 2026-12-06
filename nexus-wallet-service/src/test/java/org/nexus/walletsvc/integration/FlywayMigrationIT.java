@@ -106,4 +106,28 @@ class FlywayMigrationIT {
         assertTrue(getTableNames().contains("flyway_schema_history"),
                 "Flyway 应创建 flyway_schema_history 元数据表");
     }
+
+    @Test
+    @DisplayName("Flyway V10: custody_ledger_entries 表存在")
+    void v10_custodyLedgerEntriesTableExists() throws Exception {
+        assertTrue(getTableNames().contains("custody_ledger_entries"),
+                "V10 应创建 custody_ledger_entries 表");
+    }
+
+    @Test
+    @DisplayName("Flyway V10: custody_balances.asset 列存在")
+    void v10_custodyBalancesAssetColumnExists() throws Exception {
+        Set<String> columns = new HashSet<>();
+        try (Connection conn = dataSource.getConnection()) {
+            DatabaseMetaData metaData = conn.getMetaData();
+            try (ResultSet rs = metaData.getColumns(null, null, "%", "%")) {
+                while (rs.next()) {
+                    if ("custody_balances".equalsIgnoreCase(rs.getString("TABLE_NAME"))) {
+                        columns.add(rs.getString("COLUMN_NAME").toLowerCase());
+                    }
+                }
+            }
+        }
+        assertTrue(columns.contains("asset"), "V10 应为 custody_balances 加 asset 列");
+    }
 }
