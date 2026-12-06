@@ -131,7 +131,7 @@ class DefaultWithdrawalApprovalServiceTest {
         // ---- 原子状态抢占（2026-10-12）：模拟「条件 UPDATE」语义 ----
         // 只在当前状态等于 from 时改为 to 并返回 1，否则返回 0（与数据库行级锁下的
         // `UPDATE ... WHERE status = :from` 一致）。execute 路径依赖它做并发互斥。
-        when(withdrawalRequestRepository.compareAndSetStatus(anyString(), any(), any()))
+        when(withdrawalRequestRepository.compareAndSetStatus(anyString(), any(), any(), any()))
                 .thenAnswer(inv -> {
                     String requestId = inv.getArgument(0);
                     WithdrawalRequest.WithdrawalStatus from = inv.getArgument(1);
@@ -145,7 +145,7 @@ class DefaultWithdrawalApprovalServiceTest {
                 });
 
         // ---- 原子标记「已发起签名执行」（V7 防双花）----
-        when(withdrawalRequestRepository.claimSigningExecutionAttempt(anyString(), any()))
+        when(withdrawalRequestRepository.claimSigningExecutionAttempt(anyString(), any(), any()))
                 .thenAnswer(inv -> {
                     String requestId = inv.getArgument(0);
                     LocalDateTime now = inv.getArgument(1);
@@ -176,7 +176,7 @@ class DefaultWithdrawalApprovalServiceTest {
                     return 1;
                 });
         when(withdrawalRequestRepository.updateExecutionOutcome(
-                anyString(), any(), any(), any(), any(), any(), any())).thenReturn(1);
+                anyString(), any(), any(), any(), any(), any(), any(), any())).thenReturn(1);
 
         // ---- Mock WithdrawalApproverRepository ----
         when(withdrawalApproverRepository.findByRequestId(anyString())).thenAnswer(inv -> {
@@ -532,7 +532,8 @@ class DefaultWithdrawalApprovalServiceTest {
 
     @Test
     void execute_feignThrowsException_rethrowsAfterMarkingUnverified() {
-        // P1-F3：catch 块先落库留痕再重抛（触发 @GlobalTransactional 全局回滚）。
+        // P1-F3：catch 块先落库留痕再重抛。提现执行已无全局/外层事务（2026-12-06），
+        // 阶段3 的本地提交不会被这次重抛撤销；调用方看到错误但本地留痕仍在。
         // 2026-11-01 fail-closed 收敛：落的状态是 EXECUTED_UNVERIFIED 而不是 FAILED——
         // 阶段2 的异常可能在广播之后才抛出，FAILED 可被重提 ⇒ 双重支付风险。
         WithdrawalRequest request = service.requestWithdrawal(

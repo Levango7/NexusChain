@@ -71,7 +71,7 @@ class WithdrawalResumePrecheckTest {
 
         when(withdrawalRequestRepository.findByRequestId(REQ_ID))
                 .thenAnswer(inv -> Optional.of(entity));
-        when(withdrawalRequestRepository.compareAndSetStatus(anyString(), any(), any()))
+        when(withdrawalRequestRepository.compareAndSetStatus(anyString(), any(), any(), any()))
                 .thenAnswer(inv -> {
                     WithdrawalRequest.WithdrawalStatus from = inv.getArgument(1);
                     WithdrawalRequest.WithdrawalStatus to = inv.getArgument(2);
@@ -82,8 +82,8 @@ class WithdrawalResumePrecheckTest {
                     return 0;
                 });
         when(withdrawalRequestRepository.updateExecutionOutcome(
-                anyString(), any(), any(), any(), any(), any(), any())).thenReturn(1);
-        when(withdrawalRequestRepository.claimSigningExecutionAttempt(anyString(), any()))
+                anyString(), any(), any(), any(), any(), any(), any(), any())).thenReturn(1);
+        when(withdrawalRequestRepository.claimSigningExecutionAttempt(anyString(), any(), any()))
                 .thenAnswer(inv -> {
                     if (entity.getSigningExecutionAttemptedAt() == null) {
                         entity.setSigningExecutionAttemptedAt(inv.getArgument(1));

@@ -105,7 +105,7 @@ class WithdrawalBusinessApprovalLegTest {
             requestStore.put(e.getRequestId(), e);
             return e;
         });
-        when(withdrawalRequestRepository.compareAndSetStatus(anyString(), any(), any())).thenAnswer(inv -> {
+        when(withdrawalRequestRepository.compareAndSetStatus(anyString(), any(), any(), any())).thenAnswer(inv -> {
             String requestId = inv.getArgument(0);
             WithdrawalRequest.WithdrawalStatus from = inv.getArgument(1);
             WithdrawalRequest.WithdrawalStatus to = inv.getArgument(2);
@@ -116,7 +116,7 @@ class WithdrawalBusinessApprovalLegTest {
             }
             return 0;
         });
-        when(withdrawalRequestRepository.claimSigningExecutionAttempt(anyString(), any()))
+        when(withdrawalRequestRepository.claimSigningExecutionAttempt(anyString(), any(), any()))
                 .thenAnswer(inv -> {
                     WithdrawalRequestEntity e = requestStore.get(inv.getArgument(0));
                     if (e != null && e.getSigningExecutionAttemptedAt() == null) {
@@ -145,7 +145,7 @@ class WithdrawalBusinessApprovalLegTest {
                     return 1;
                 });
         when(withdrawalRequestRepository.updateExecutionOutcome(
-                anyString(), any(), any(), any(), any(), any(), any())).thenReturn(1);
+                anyString(), any(), any(), any(), any(), any(), any(), any())).thenReturn(1);
         when(withdrawalApproverRepository.findByRequestId(anyString()))
                 .thenReturn(new ArrayList<>(Collections.emptyList()));
 

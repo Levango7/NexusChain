@@ -35,11 +35,11 @@ import java.util.List;
  * <p>余额不足：保持 {@code PENDING} 意图并告警，由 {@link #retryPendingDebits()}
  * 在补足后重试；绝不把 HOT 扣成负数。</p>
  *
- * <p><b>Seata 边界</b>：本类的 REQUIRES_NEW 只隔离本地事务；当调用方处于
- * {@code @GlobalTransactional} 内时，它仍是 Seata 全局分支。全局回滚会与阶段3
- * 状态分支一起回滚，本地不会出现“仅 debit 回滚、状态仍 EXECUTED”的额外分叉，
- * 但可能丢失已广播出款的本地执行记录，需按 signing 审批/执行 marker 人工对账；
- * Phase 2 的 durable intent + after-commit/outbox 才会把扣账移出全局回滚范围。</p>
+ * <p><b>提交边界（2026-12-06）</b>：提现执行链不再使用分布式事务，本类的
+ * REQUIRES_NEW 就是独立本地提交——扣账一旦提交，后续任何异常都不会撤销它；
+ * 阶段3 的 EXECUTED/UNVERIFIED 同理。崩溃窗口由
+ * {@link org.nexus.walletsvc.approval.WithdrawalExecutionRecoveryService} 的
+ * stale EXECUTING 恢复按执行 marker 分流（无 marker 可重试，有 marker 转 UNVERIFIED）。</p>
  */
 @Service
 public class WithdrawalDebitService {

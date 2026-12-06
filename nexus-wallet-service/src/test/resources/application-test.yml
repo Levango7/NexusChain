@@ -74,6 +74,9 @@ nexus:
     # 默认 true，并由 CustodyLedgerStartupGuard 拒绝 prod 下关闭账本模式。
     ledger-mode: false
     legacy-direct-writes-enabled: true
+  # stale EXECUTING 恢复任务同样不在测试中自动触发；用例直接调用恢复方法
+  withdrawal:
+    stale-recovery-initial-delay-ms: 3600000
   wallet:
     execution:
       sandbox: true
