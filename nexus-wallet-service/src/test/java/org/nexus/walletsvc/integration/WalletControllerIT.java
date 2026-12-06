@@ -12,6 +12,7 @@ import org.nexus.walletsvc.repository.WhitelistEntryRepository;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.security.test.context.support.WithAnonymousUser;
 import org.springframework.security.test.context.support.WithMockUser;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.ActiveProfiles;
@@ -232,6 +233,38 @@ class WalletControllerIT {
                 // createdAt 是 LocalDateTime：Jackson 3 (tools.jackson) 默认 ISO-8601 字符串。
                 // 这条断言同时把该契约钉住——若哪天改成时间戳数组，前端立刻会红。
                 .andExpect(jsonPath("$[0].createdAt").isString());
+    }
+
+    @Test
+    @DisplayName("GET /withdrawal/anomalies: 只读报告结构（三类列表 + 参数回显）")
+    void withdrawalAnomalies_returnsReadOnlyReportShape() throws Exception {
+        mockMvc.perform(get("/api/v1/wallet/withdrawal/anomalies")
+                        .param("staleMinutes", "10"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.staleMinutes").value(10))
+                .andExpect(jsonPath("$.limit").value(100))
+                .andExpect(jsonPath("$.executedUnverifiedTruncated").isBoolean())
+                .andExpect(jsonPath("$.staleExecutingTruncated").isBoolean())
+                .andExpect(jsonPath("$.missingDebitTruncated").isBoolean())
+                .andExpect(jsonPath("$.executedUnverified").isArray())
+                .andExpect(jsonPath("$.staleExecuting").isArray())
+                .andExpect(jsonPath("$.missingDebit").isArray());
+    }
+
+    @Test
+    @WithMockUser(username = "it-approver", roles = {"APPROVER"})
+    @DisplayName("GET /withdrawal/anomalies: APPROVER 无权限 → 403（不是 500）")
+    void withdrawalAnomalies_forbiddenForApprover() throws Exception {
+        mockMvc.perform(get("/api/v1/wallet/withdrawal/anomalies"))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    @WithAnonymousUser
+    @DisplayName("GET /withdrawal/anomalies: 匿名 → 403")
+    void withdrawalAnomalies_forbiddenForAnonymous() throws Exception {
+        mockMvc.perform(get("/api/v1/wallet/withdrawal/anomalies"))
+                .andExpect(status().isForbidden());
     }
 
     @Test

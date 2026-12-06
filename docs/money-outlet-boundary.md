@@ -220,8 +220,11 @@ V11 同时约束 `GENESIS` 金额必须为正，防止负 legacy 余额写出负
 - 恢复任务**默认关闭**（`NEX_WALLET_STALE_RECOVERY_ENABLED=false`；关闭时仍会定期
   扫描并 CRITICAL 告警，只是不改写状态）：升级前可能存在 marker 列上线前的历史
   `EXECUTING` 行，无法区分「从未签名」与「已广播但无 marker」。
-  上线 runbook：① `SELECT request_id, signing_approval_id, signing_execution_attempted_at,
-  updated_at FROM withdrawal_requests WHERE status='EXECUTING'` 逐笔核对 signing/链上；
+  上线 runbook：① 先调只读
+  `GET /api/v1/wallet/withdrawal/anomalies?staleMinutes=10` 拿 stale 名单（含 marker/
+  审批 ID），必要时再 `SELECT request_id, signing_approval_id,
+  signing_execution_attempted_at, updated_at FROM withdrawal_requests
+  WHERE status='EXECUTING'` 逐笔核对 signing/链上；
   ② 人工清零或按核对结果处理；③ 再显式开启恢复，并设
   `NEX_WALLET_STALE_RECOVERY_ENABLED=true`。开启后参数：
   `NEX_WALLET_STALE_EXECUTING_THRESHOLD_MS`（默认 600000，代码强制下限
@@ -237,6 +240,20 @@ V11 同时约束 `GENESIS` 金额必须为正，防止负 legacy 余额写出负
   双人复核后执行受控 SQL/补 ledger `ADJUSTMENT`（没有 HTTP 端点提供「清 marker」，
   这是刻意 fail-closed）。关闭恢复任务时，崩溃残留会永久停在 `EXECUTING`，必须由
   运维按上述 SQL 巡检。
+- **只读对账入口（2026-12-06）**：巡检第一步先调
+  `GET /api/v1/wallet/withdrawal/anomalies?staleMinutes=10`（`ADMIN`/`OPERATOR`），
+  返回 `executedUnverified` / `staleExecuting` / `missingDebit` 三类，各最多 100 条、
+  **最旧优先**，并有 `*Truncated` 标志。每项含 requestId/status/amount/currency/
+  toAddress/signingApprovalId/`signingExecutionAttemptedAt`（stale 能否安全重试的关键
+  marker）/`chainTxHash`（UNVERIFIED 链上核对）/时间。只读，不扣账、不改状态、不建提案。
+  三类**非互斥**（同一 UNVERIFIED 会同时在 executedUnverified 与 missingDebit），数量
+  不可相加。报告在**一个只读事务**内查询：MySQL 默认 REPEATABLE READ 下三查询共享
+  同一快照；READ COMMITTED（或 H2 默认）下不保证同一时点。`staleMinutes` 夹在
+  [1,1440]、默认 10，是报告参数而非恢复任务阈值（恢复强制 `max(60s, 3×阶段2 超时)`；
+  1 分钟可能把正常在途执行标成 stale）。时间字段为服务器本地时间（无时区偏移）。
+  报告使用只读事务（5s 超时）；V13 为 `(status, created_at)`、`(status, updated_at)`、
+  `(status, executed_at)` 增加复合索引；端点**无内置限流**，不要接入高频轮询。
+  本端点只是对账索引，marker/哈希仍需结合 §3.2 的 SQL 与链上/signing 记录 triage。
 - 因此仍不宣称「已广播结果一定不会丢失本地记录」；只宣称「不会被本地/全局事务
   回滚，且不会因重试造成二次放款」。
 
