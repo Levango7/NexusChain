@@ -144,5 +144,48 @@ check('--report 缺输出路径：exit 2', () => {
   assert.strictEqual(r.status, 2);
 });
 
+function writeCodes(name, value) {
+  const p = path.join(tmp, name);
+  fs.writeFileSync(p, typeof value === 'string' ? value : JSON.stringify(value));
+  return p;
+}
+
+check('--codes 外部状态集合：匹配时可用，且不沿用草稿候选', () => {
+  const custom = ['s1', 's2', 's3', 's4', 's5', 's6', 's7'];
+  const d = fixture('pending');
+  d.states = custom.map((code, i) => ({ ...d.states[i], code }));
+  const cp = writeCodes('custom-codes.json', { codes: custom });
+  const r = run(d, ['--codes', cp]);
+  assert.strictEqual(r.code, 0, r.out);
+  const j = JSON.parse(r.out);
+  assert.strictEqual(j.valid, true);
+  assert.ok(j.codeset_source.startsWith('external:'));
+});
+
+check('--codes 外部状态集合：不匹配即 fail-closed', () => {
+  const cp = writeCodes('other-codes.json', ['x1', 'x2', 'x3', 'x4', 'x5', 'x6', 'x7']);
+  assert.strictEqual(run(fixture('pending'), ['--codes', cp]).code, 1);
+});
+
+check('--codes 非 7 个状态：exit 2', () => {
+  const cp = writeCodes('short-codes.json', ['a', 'b']);
+  assert.strictEqual(run(fixture('pending'), ['--codes', cp]).code, 2);
+});
+
+check('--codes 重复状态：exit 2', () => {
+  const cp = writeCodes('dup-codes.json', ['a', 'a', 'b', 'c', 'd', 'e', 'f']);
+  assert.strictEqual(run(fixture('pending'), ['--codes', cp]).code, 2);
+});
+
+check('--codes 非法 JSON：exit 2', () => {
+  const cp = writeCodes('bad-codes.json', '{not json');
+  assert.strictEqual(run(fixture('pending'), ['--codes', cp]).code, 2);
+});
+
+check('--codes 缺路径：exit 2', () => {
+  const r = spawnSync(process.execPath, [VALIDATOR, path.join(tmp, 'case-0-x.json'), '--codes'], { encoding: 'utf8' });
+  assert.strictEqual(r.status, 2);
+});
+
 console.log(`\n${passed} checks passed（synthetic fixtures only）`);
 if (process.exitCode) process.exit(1);
