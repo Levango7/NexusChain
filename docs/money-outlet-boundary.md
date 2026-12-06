@@ -190,12 +190,45 @@ V11 同时约束 `GENESIS` 金额必须为正，防止负 legacy 余额写出负
 **第二期（未实现）**：链上余额只读观察器 → 差异只生成 `PENDING ADJUSTMENT` 提案 →
 人工审批后 POSTED；绝不自动覆盖余额。
 
-**已知边界（Phase 2 收口）**：提现 ledger 写入仍发生在既有
-`@GlobalTransactional` 调用链内（与 #818 的 debit 相同事务语义）。若链上已广播后
-Seata 全局事务回滚，状态分支与 ledger 分支会一起回滚，不会出现「仅 ledger 分录
-回滚、状态仍 EXECUTED」的额外分叉；但这仍会丢失本地 EXECUTED 记录，需按 signing
-审批/执行 marker 人工对账。Phase 2 将用 durable intent + after-commit/outbox 把
-扣账移出全局回滚范围，届时再宣称「已广播结果不会被本地事务回滚」。
+**已知边界与 2026-12-06 收口（提现执行改为本地状态机）**：`executeApprovedWithdrawal`
+不再使用 `@GlobalTransactional`。原全局事务对这条链没有提供跨服务原子性——阶段2 的
+签名调用在专用线程池执行，Seata XID 不会传播，signing-service 从未加入该事务；全局
+事务实际只包住钱包本地分支，却可能在方法异常 / TC 提交失败 / 超时后回滚阶段3，把
+一笔已广播出款的 `EXECUTED` 记录与 ledger 扣账一起撤销。现在的语义：
+
+- 抢占 CAS、阶段2 的 `signing_execution_attempted_at` marker、阶段3 状态、HOT 扣账
+  全部是独立本地提交，提交后不会被后续异常撤销；阶段3 与扣账顺序不变（先状态、
+  后扣账，扣账幂等）。
+- 进程在「广播已发出」与「结果落库」之间崩溃留下的 `EXECUTING` 行，由
+  `WithdrawalExecutionRecoveryService` 定期扫描：无 marker 退回 `APPROVED`（无审批）
+  或 `AWAITING_APPROVAL`（已有审批，走 resume 复用）；有 marker 落
+  `EXECUTED_UNVERIFIED` 并<b>补建幂等 HOT 扣账意图</b>（可能已出账，禁止只广播不扣账），
+  绝不自动重放，交人工按链上记录核对。
+- 恢复任务**默认关闭**（`NEX_WALLET_STALE_RECOVERY_ENABLED=false`；关闭时仍会定期
+  扫描并 CRITICAL 告警，只是不改写状态）：升级前可能存在 marker 列上线前的历史
+  `EXECUTING` 行，无法区分「从未签名」与「已广播但无 marker」。
+  上线 runbook：① `SELECT request_id, signing_approval_id, signing_execution_attempted_at,
+  updated_at FROM withdrawal_requests WHERE status='EXECUTING'` 逐笔核对 signing/链上；
+  ② 人工清零或按核对结果处理；③ 再显式开启恢复，并设
+  `NEX_WALLET_STALE_RECOVERY_ENABLED=true`。开启后参数：
+  `NEX_WALLET_STALE_EXECUTING_THRESHOLD_MS`（默认 600000，代码强制下限
+  `max(60s, 3×阶段2 硬超时)`）、`NEX_WALLET_STALE_RECOVERY_INTERVAL_MS`（默认 60000）、
+  `NEX_WALLET_STALE_RECOVERY_INITIAL_DELAY_MS`（默认 180000）。
+  注意：开关只治理定时自动执行；显式调用 `recoverStaleExecutions()`（测试/运维）
+  等于确认立即跑一次，会忽略开关。当前没有把该动作暴露成 HTTP/actuator 端点。
+- **残余风险不可消除**：链上广播成功但本地结果全部丢失时，marker 只能保证「不二次
+  放款」，不能证明资金是否已出账。真正闭环需要 signing 侧按业务幂等键提供执行结果
+  查询（A2 的 `businessApprovalId` 已具备一部分），以及链上余额观察器 → 差异
+  `PENDING ADJUSTMENT` 提案（第二期）。
+- 恢复产生的 `EXECUTED_UNVERIFIED` 在缺少链上/signing 证据时**不会**被自动放行；需要
+  双人复核后执行受控 SQL/补 ledger `ADJUSTMENT`（没有 HTTP 端点提供「清 marker」，
+  这是刻意 fail-closed）。关闭恢复任务时，崩溃残留会永久停在 `EXECUTING`，必须由
+  运维按上述 SQL 巡检。
+- 因此仍不宣称「已广播结果一定不会丢失本地记录」；只宣称「不会被本地/全局事务
+  回滚，且不会因重试造成二次放款」。
+
+**Phase 2 剩余**：链上余额只读观察器与 `ADJUSTMENT` 提案、多资产投影重建、signing
+侧执行结果查询；cold→hot 冷腿仍待产品/审批/限额拍板。
 
 ## 4. 改动检查清单（动任一条链前先过一遍）
 

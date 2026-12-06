@@ -14,11 +14,17 @@
 
 不覆盖：跨服务多 RM 回滚、TC 高可用、Seata 生产参数/容量、网络分区。
 
+> 2026-12-06 起，生产提现执行（`DefaultWithdrawalApprovalService`）已移除
+> `@GlobalTransactional`，改为本地三阶段状态机 + 执行 marker 恢复。本文件里的
+> payout 探针只验证 Seata 分支织入与**旧** debit 回滚形态，不再镜像当前生产路径；
+> 探针只写 `wallet_audit_events`，不能作为 `custody_ledger_entries` 闭合或新状态机
+> 正确性的证据。
+
 ## 沙箱组件
 
 | 组件 | 地址 | 说明 |
 |---|---|---|
-| MySQL 8.0 | `127.0.0.1:3307` | 库 `nexus_wallet`，账号 `nexus_wallet` / `sandbox-pass` |
+| MySQL 8.0 | `127.0.0.1:3307` | 库 `nexus_wallet`，账号 `nexus_wallet`，密码由 `MYSQL_SANDBOX_PASSWORD` 提供（沙箱一次性凭证，不写入仓库） |
 | Seata Server 2.5.0 | `127.0.0.1:8091` | file store 模式，仅沙箱 |
 | 测试 | `SeataLiveRollbackIT` + `SeataPayoutPatternProbeIT` | 默认按环境变量跳过 |
 
@@ -27,7 +33,8 @@
 ```bash
 # MySQL（初始化脚本建库/账号/undo_log；密码仅沙箱使用）
 docker run -d --name nc-sandbox-mysql \
-  -e MYSQL_ROOT_PASSWORD=sandbox-root -e MYSQL_PASSWORD=sandbox-pass \
+  -e MYSQL_ROOT_PASSWORD="$MYSQL_SANDBOX_ROOT_PASSWORD" \
+  -e MYSQL_PASSWORD="$MYSQL_SANDBOX_PASSWORD" \
   -p 3307:3306 \
   -v "F:/Nexus/NexusChain/deploy/config/init-mysql-dbs.sh:/docker-entrypoint-initdb.d/init-mysql-dbs.sh:ro" \
   mysql:8.0

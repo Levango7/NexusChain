@@ -33,20 +33,21 @@ import static org.mockito.Mockito.when;
  * <p>验证 {@code DefaultWithdrawalApprovalService.executeApprovedWithdrawal} 在
  * signing-service 调用失败时的状态处理与事务行为。</p>
  *
- * <p><strong>事务边界分析</strong>（设计文档 §4.5.2）：
+ * <p><strong>事务边界分析</strong>（2026-12-06 更新）：
  * <ul>
- *   <li>{@code executeApprovedWithdrawal} 标注 {@code @GlobalTransactional} + {@code @Transactional}</li>
- *   <li>模板捕获阶段2 异常后返回（不重新抛出），此路径下事务正常提交
+ *   <li>{@code executeApprovedWithdrawal} <b>不再标注</b> {@code @GlobalTransactional}
+ *       （也不开本地事务）：提现执行是本地三阶段状态机，链上广播不可回滚，
+ *       全局/外层事务回滚只会制造「已广播但本地记录被撤销」的风险</li>
+ *   <li>模板捕获阶段2 异常后返回（不重新抛出），此路径下阶段3 正常提交
  *      （非终态 EXECUTED_UNVERIFIED 持久化）——2026-11-01 起不再记 FAILED，
  *      因为阶段2 的异常可能发生在广播之后，FAILED 会被当成"确定未动账"而重提</li>
- *   <li>仅当方法抛出未捕获异常时才触发回滚</li>
+ *   <li>阶段3 与扣账是独立本地提交，方法后续抛异常不会撤销它们；崩溃残留由
+ *       stale EXECUTING 恢复任务按执行 marker 分流</li>
  * </ul>
  * </p>
  *
- * <p><strong>测试环境说明</strong>：测试 profile 中 {@code seata.enabled=false}，
- * 本测试验证的是 {@code @Transactional} 的本地事务行为（Seata AT 在 seata.enabled=false
- * 时退化为本地事务）。生产环境中 Seata Server 可用时，{@code @GlobalTransactional}
- * 会额外通过 undo_log 表实现全局回滚。</p>
+ * <p><strong>测试环境说明</strong>：测试 profile 中 {@code seata.enabled=false}；
+ * 本测试验证状态落库语义，与 Seata 无关。</p>
  *
  * <p>验证场景：
  * <ul>

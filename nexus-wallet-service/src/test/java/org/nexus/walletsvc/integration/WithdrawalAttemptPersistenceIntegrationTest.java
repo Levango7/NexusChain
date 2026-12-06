@@ -60,11 +60,17 @@ class WithdrawalAttemptPersistenceIntegrationTest {
     @DisplayName("claim 原子：第一次 1、第二次 0；定向更新保留 marker 并递增 version")
     void claimAndTargetedUpdatePreserveMarker() {
         seed();
+        assertEquals(1, withdrawalRequestRepository.compareAndSetStatus(
+                REQ_ID, WithdrawalRequest.WithdrawalStatus.APPROVED,
+                WithdrawalRequest.WithdrawalStatus.EXECUTING, LocalDateTime.now()),
+                "阶段3 定向更新只允许在本次抢占的 EXECUTING 行上写入");
         LocalDateTime attemptedAt = LocalDateTime.now().minusSeconds(1);
 
-        assertEquals(1, withdrawalRequestRepository.claimSigningExecutionAttempt(REQ_ID, attemptedAt),
+        assertEquals(1, withdrawalRequestRepository.claimSigningExecutionAttempt(
+                        REQ_ID, attemptedAt, WithdrawalRequest.WithdrawalStatus.EXECUTING),
                 "首次 claim 必须抢到");
-        assertEquals(0, withdrawalRequestRepository.claimSigningExecutionAttempt(REQ_ID, LocalDateTime.now()),
+        assertEquals(0, withdrawalRequestRepository.claimSigningExecutionAttempt(
+                        REQ_ID, LocalDateTime.now(), WithdrawalRequest.WithdrawalStatus.EXECUTING),
                 "marker 已存在时第二次 claim 必须失败");
 
         WithdrawalRequestEntity before = withdrawalRequestRepository.findByRequestId(REQ_ID).orElseThrow();
@@ -78,7 +84,8 @@ class WithdrawalAttemptPersistenceIntegrationTest {
                 null,
                 null,
                 LocalDateTime.now(),
-                LocalDateTime.now());
+                LocalDateTime.now(),
+                WithdrawalRequest.WithdrawalStatus.EXECUTING);
         assertEquals(1, updated);
 
         WithdrawalRequestEntity after = withdrawalRequestRepository.findByRequestId(REQ_ID).orElseThrow();
@@ -99,9 +106,9 @@ class WithdrawalAttemptPersistenceIntegrationTest {
         seed();
         assertEquals(1, withdrawalRequestRepository.compareAndSetStatus(
                 REQ_ID, WithdrawalRequest.WithdrawalStatus.APPROVED,
-                WithdrawalRequest.WithdrawalStatus.EXECUTING));
+                WithdrawalRequest.WithdrawalStatus.EXECUTING, LocalDateTime.now()));
         assertEquals(1, withdrawalRequestRepository.claimSigningExecutionAttempt(
-                REQ_ID, LocalDateTime.now()));
+                REQ_ID, LocalDateTime.now(), WithdrawalRequest.WithdrawalStatus.EXECUTING));
         Long versionBefore = withdrawalRequestRepository.findByRequestId(REQ_ID)
                 .orElseThrow().getVersion();
 
@@ -135,9 +142,9 @@ class WithdrawalAttemptPersistenceIntegrationTest {
         seed();
         assertEquals(1, withdrawalRequestRepository.compareAndSetStatus(
                 REQ_ID, WithdrawalRequest.WithdrawalStatus.APPROVED,
-                WithdrawalRequest.WithdrawalStatus.EXECUTING));
+                WithdrawalRequest.WithdrawalStatus.EXECUTING, LocalDateTime.now()));
         assertEquals(1, withdrawalRequestRepository.claimSigningExecutionAttempt(
-                REQ_ID, LocalDateTime.now()));
+                REQ_ID, LocalDateTime.now(), WithdrawalRequest.WithdrawalStatus.EXECUTING));
 
         TransactionTemplate outer = new TransactionTemplate(transactionManager);
         outer.executeWithoutResult(status -> {
@@ -157,14 +164,33 @@ class WithdrawalAttemptPersistenceIntegrationTest {
     }
 
     @Test
+    @DisplayName("claim 状态守卫：APPROVED/AWAITING 行不得取得签名广播权")
+    void claimRequiresExecutingStatus() {
+        seed(); // APPROVED
+        assertEquals(0, withdrawalRequestRepository.claimSigningExecutionAttempt(
+                        REQ_ID, LocalDateTime.now(), WithdrawalRequest.WithdrawalStatus.EXECUTING),
+                "未 CAS 到 EXECUTING 的行不得取得广播权（旧执行线程可能已被恢复任务退回）");
+
+        assertEquals(1, withdrawalRequestRepository.compareAndSetStatus(
+                REQ_ID, WithdrawalRequest.WithdrawalStatus.APPROVED,
+                WithdrawalRequest.WithdrawalStatus.EXECUTING, LocalDateTime.now()));
+        assertEquals(1, withdrawalRequestRepository.claimSigningExecutionAttempt(
+                        REQ_ID, LocalDateTime.now(), WithdrawalRequest.WithdrawalStatus.EXECUTING),
+                "同一次执行 CAS 到 EXECUTING 后必须可以 claim");
+    }
+
+    @Test
     @DisplayName("REQUIRES_NEW：外层事务回滚后 marker 仍然存在")
     void claimSurvivesOuterTransactionRollback() {
         seed();
+        assertEquals(1, withdrawalRequestRepository.compareAndSetStatus(
+                REQ_ID, WithdrawalRequest.WithdrawalStatus.APPROVED,
+                WithdrawalRequest.WithdrawalStatus.EXECUTING, LocalDateTime.now()));
         TransactionTemplate outer = new TransactionTemplate(transactionManager);
 
         outer.executeWithoutResult(status -> {
             assertEquals(1, withdrawalRequestRepository.claimSigningExecutionAttempt(
-                    REQ_ID, LocalDateTime.now()));
+                    REQ_ID, LocalDateTime.now(), WithdrawalRequest.WithdrawalStatus.EXECUTING));
             status.setRollbackOnly();
         });
 

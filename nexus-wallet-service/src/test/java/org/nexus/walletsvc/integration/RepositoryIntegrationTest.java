@@ -44,12 +44,22 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * {@code @MockBean} 注入（见子类），不依赖外部服务。</p>
  *
  * <p>类级 {@link Transactional} 使每个测试方法在独立事务中执行并默认回滚，
- * 保证测试间数据库状态隔离：例如 {@code custodyBalance_saveAndUpdate} 修改 HOT 余额后
+ * 保证测试内隔离：例如 {@code custodyBalance_saveAndUpdate} 修改 HOT 余额后
  * 不会影响 {@code flywayV2_hotBalanceSeeded} 的 balance=0 断言；同时使同一测试内
  * 多次 {@code save} 调用共享同一持久化上下文，避免 detached entity 触发
  * {@code StaleObjectStateException}（乐观锁冲突）。</p>
+ *
+ * <p><b>独立 H2 库</b>：{@code flywayV2_*BalanceSeeded} 断言的是 Flyway V2 的
+ * 「初始种子余额为 0」，只有空库成立。测试 profile 的 {@code nexus_wallet_test}
+ * 是 JVM 内共享库，其他测试类（非事务用例）提交的扣账/划转会把 HOT/COLD 改成
+ * 非零值；测试类执行顺序由文件扫描决定，新增测试类就可能让本类排到这些用例之后
+ * （2026-12-06 实发：HOT 被前序用例改成 1 ⇒ 种子断言误红）。因此本类显式使用
+ * 独立的 {@code nexus_wallet_repo_it} 内存库，让「迁移种子」断言与类顺序无关。</p>
  */
-@SpringBootTest
+@SpringBootTest(properties = {
+        "spring.datasource.url=jdbc:h2:mem:nexus_wallet_repo_it;DB_CLOSE_DELAY=-1;"
+                + "DB_CLOSE_ON_EXIT=FALSE;MODE=MySQL"
+})
 @ActiveProfiles("test")
 @Transactional
 class RepositoryIntegrationTest {

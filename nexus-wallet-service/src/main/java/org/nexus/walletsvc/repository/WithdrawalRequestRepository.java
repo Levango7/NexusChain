@@ -69,19 +69,110 @@ public interface WithdrawalRequestRepository extends JpaRepository<WithdrawalReq
      * 清空后让后续 {@code save()} 走 merge，避免读到陈旧状态。</p>
      *
      * <p><b>为什么这里必须有 {@code @Transactional}</b>：{@code @Modifying} 批量操作要求活动事务，
-     * 而调用它的 {@code executeApprovedWithdrawal} 只有 Seata 的 {@code @GlobalTransactional}
-     * （CI 集成测试不启 Seata ⇒ 无事务 ⇒ {@code TransactionRequiredException}）。
-     * 放在仓储方法上而不是服务方法上是有意的：服务方法里紧接着要调 signing-service 广播，
-     * 若把整个方法包进本地事务会让「数据库事务跨越网络调用」、长时间持锁；
-     * 仓储级事务保证抢占**立即提交**（并发调用方马上能看到 EXECUTING）。</p>
+     * 而调用它的 {@code executeApprovedWithdrawal} 本身不开本地事务（2026-12-06 起也不开
+     * 全局事务）：服务方法里紧接着要调 signing-service 广播，若把整个方法包进本地事务会让
+     * 「数据库事务跨越网络调用」、长时间持锁。仓储级事务保证抢占**立即提交**
+     * （并发调用方马上能看到 EXECUTING）。</p>
+     *
+     * <p><b>同时刷新 {@code updated_at} / {@code version}</b>：EXECUTING 的抢占时刻是
+     * stale 执行恢复扫描的唯一判据；JPQL 批量更新绕过 {@code @PreUpdate} 与
+     * {@code @Version}，必须显式维护。若不刷新，一条刚被抢占的行会带着旧的审批时间，
+     * 恢复任务可能把正在执行的提现误判为崩溃残留。</p>
+     *
+     * <p><b>时间戳必须来自与扫描同一时钟源</b>：本方法用调用方的 JVM 时间
+     * （{@code :now}），而不是数据库 {@code CURRENT_TIMESTAMP}。恢复扫描用
+     * {@code LocalDateTime.now()} 计算 cutoff；若这里用 DB 时钟，JVM 与 MySQL
+     * 会话时区不一致时，刚抢占的行可能立刻被判定为「早于 now-10min」，
+     * 触发大规模误恢复。其余更新路径（阶段3 / 恢复 / resume）本来就用 JVM 时间。</p>
      */
-    @org.springframework.transaction.annotation.Transactional
+    @org.springframework.transaction.annotation.Transactional(propagation = Propagation.REQUIRES_NEW)
     @Modifying(clearAutomatically = true, flushAutomatically = true)
-    @Query("UPDATE WithdrawalRequestEntity r SET r.status = :to "
+    @Query("UPDATE WithdrawalRequestEntity r SET r.status = :to, "
+            + "r.updatedAt = :now, r.version = r.version + 1 "
             + "WHERE r.requestId = :requestId AND r.status = :from")
     int compareAndSetStatus(@Param("requestId") String requestId,
                             @Param("from") WithdrawalRequest.WithdrawalStatus from,
-                            @Param("to") WithdrawalRequest.WithdrawalStatus to);
+                            @Param("to") WithdrawalRequest.WithdrawalStatus to,
+                            @Param("now") LocalDateTime now);
+
+    /**
+     * 找出「状态仍是 EXECUTING、但已超过阈值没有更新」的提现（崩溃残留扫描）。
+     *
+     * <p>{@code compareAndSetStatus} 在抢占时刷新 {@code updated_at}，因此阈值内的
+     * 行视为仍在推进中的执行（阶段2 硬超时 30s 远小于默认 10 分钟阈值）。超过阈值
+     * 仍为 EXECUTING 视为崩溃/长停顿残留；即使旧执行线程迟到，阶段3 的定向写回
+     * 也带 {@code status=EXECUTING} 守卫，恢复后的状态不会被覆盖。</p>
+     */
+    @Query("SELECT r FROM WithdrawalRequestEntity r WHERE r.status = :status "
+            + "AND r.updatedAt < :cutoff ORDER BY r.updatedAt ASC")
+    List<WithdrawalRequestEntity> findStaleByStatus(
+            @Param("status") WithdrawalRequest.WithdrawalStatus status,
+            @Param("cutoff") LocalDateTime cutoff,
+            Pageable pageable);
+
+    /**
+     * stale 恢复（安全分支 A）：没有签名执行 marker、也没有 signing 审批 ⇒
+     * 本次抢占后尚未真正发起签名，退回 {@code APPROVED} 允许重新执行。
+     *
+     * <p>谓词同时锁定 {@code status=EXECUTING}、marker 为空、approvalId 为空
+     * <b>且 {@code updated_at} 仍早于扫描 cutoff</b>：快照读取后若另一副本已改回
+     * APPROVED、随后用户又重新抢占（updated_at 已刷新），本副本的 UPDATE 必须落空，
+     * 不能把一条正在执行的新抢占再次改写。</p>
+     */
+    @org.springframework.transaction.annotation.Transactional
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("UPDATE WithdrawalRequestEntity r SET r.status = :to, r.rejectionReason = NULL, "
+            + "r.updatedAt = :now, r.version = r.version + 1 "
+            + "WHERE r.requestId = :requestId AND r.status = :expectedStatus "
+            + "AND r.updatedAt < :cutoff "
+            + "AND r.signingExecutionAttemptedAt IS NULL "
+            + "AND (r.signingApprovalId IS NULL OR TRIM(r.signingApprovalId) = '')")
+    int recoverStaleExecutingWithoutAttempt(
+            @Param("requestId") String requestId,
+            @Param("to") WithdrawalRequest.WithdrawalStatus to,
+            @Param("expectedStatus") WithdrawalRequest.WithdrawalStatus expectedStatus,
+            @Param("now") LocalDateTime now,
+            @Param("cutoff") LocalDateTime cutoff);
+
+    /**
+     * stale 恢复（安全分支 B）：没有执行 marker、但已有 signing 审批 ⇒ 审批可能仍
+     * OPEN，退回 {@code AWAITING_APPROVAL}；下次执行走 resume 腿，只查询/推进既有审批，
+     * 不会新建第二个审批单。
+     */
+    @org.springframework.transaction.annotation.Transactional
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("UPDATE WithdrawalRequestEntity r SET r.status = :to, r.rejectionReason = NULL, "
+            + "r.updatedAt = :now, r.version = r.version + 1 "
+            + "WHERE r.requestId = :requestId AND r.status = :expectedStatus "
+            + "AND r.updatedAt < :cutoff "
+            + "AND r.signingExecutionAttemptedAt IS NULL "
+            + "AND r.signingApprovalId IS NOT NULL AND TRIM(r.signingApprovalId) <> ''")
+    int recoverStaleExecutingToAwaiting(
+            @Param("requestId") String requestId,
+            @Param("to") WithdrawalRequest.WithdrawalStatus to,
+            @Param("expectedStatus") WithdrawalRequest.WithdrawalStatus expectedStatus,
+            @Param("now") LocalDateTime now,
+            @Param("cutoff") LocalDateTime cutoff);
+
+    /**
+     * stale 恢复（保守分支）：已有签名执行 marker ⇒ 上次可能已广播、只是结果/状态
+     * 未落库。落非终态 {@code EXECUTED_UNVERIFIED}，<b>绝不</b>退回可重试状态，
+     * 交人工按链上记录核对。
+     */
+    @org.springframework.transaction.annotation.Transactional
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("UPDATE WithdrawalRequestEntity r SET r.status = :to, r.rejectionReason = :reason, "
+            + "r.updatedAt = :now, r.version = r.version + 1 "
+            + "WHERE r.requestId = :requestId AND r.status = :expectedStatus "
+            + "AND r.updatedAt < :cutoff "
+            + "AND r.signingExecutionAttemptedAt IS NOT NULL")
+    int markStaleExecutingUnverified(
+            @Param("requestId") String requestId,
+            @Param("to") WithdrawalRequest.WithdrawalStatus to,
+            @Param("expectedStatus") WithdrawalRequest.WithdrawalStatus expectedStatus,
+            @Param("reason") String reason,
+            @Param("now") LocalDateTime now,
+            @Param("cutoff") LocalDateTime cutoff);
 
     /**
      * 原子登记「已发起签名执行尝试」标记（防双花关键不变量）。
@@ -92,13 +183,21 @@ public interface WithdrawalRequestRepository extends JpaRepository<WithdrawalReq
      * 不会撤销标记。注意：若当前线程已绑定 Seata 全局事务 XID，Seata AT 仍会把
      * 该本地事务登记为全局分支，全局回滚仍可能通过 undo_log 撤销它；因此生产
      * 调用点必须是阶段2 的异步线程（无 XID）。调用方必须在真正调用 signing 之前执行它。</p>
+     *
+     * <p><b>status=EXECUTING 谓词（2026-12-06）</b>：一个在 CAS 之后、claim 之前
+     * 停顿超过恢复阈值的旧执行线程，可能面对已被恢复任务退回 APPROVED/AWAITING
+     * 的行；此时它必须拿不到广播权。否则旧线程仍会广播，而阶段3 的 EXECUTING
+     * 守卫会让它的结果无法落库，留下状态与链上动作不一致的残局。两个调用点都
+     * 发生在入口 CAS 之后，状态必为 EXECUTING，正常路径不会受影响。</p>
      */
     @org.springframework.transaction.annotation.Transactional(propagation = Propagation.REQUIRES_NEW)
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query("UPDATE WithdrawalRequestEntity r SET r.signingExecutionAttemptedAt = :now "
-            + "WHERE r.requestId = :requestId AND r.signingExecutionAttemptedAt IS NULL")
+            + "WHERE r.requestId = :requestId AND r.signingExecutionAttemptedAt IS NULL "
+            + "AND r.status = :expectedStatus")
     int claimSigningExecutionAttempt(@Param("requestId") String requestId,
-                                     @Param("now") LocalDateTime now);
+                                     @Param("now") LocalDateTime now,
+                                     @Param("expectedStatus") WithdrawalRequest.WithdrawalStatus expectedStatus);
 
     /**
      * 清除「已发起签名执行尝试」标记：仅当 signing 明确返回 5000（审批未通过，
@@ -169,6 +268,12 @@ public interface WithdrawalRequestRepository extends JpaRepository<WithdrawalReq
      *
      * <p>{@code version = version + 1} 与 {@code updated_at} 显式维护，避免批量更新
      * 绕过 JPA 的 {@link jakarta.persistence.Version} 与 {@code @PreUpdate}。</p>
+     *
+     * <p><b>状态守卫（2026-12-06）</b>：{@code AND r.status = :expectedStatus} 是必需
+     * 的。stale 恢复任务是第二个能改写 EXECUTING 行的写入者；若恢复已把该行判为
+     * APPROVED/AWAITING，重试执行可能已经成功并落 EXECUTED，此时旧执行线程迟到的
+     * 阶段3 不得再按 requestId 盲写覆盖终态（否则会把已广播的 EXECUTED 降级为
+     * 可重提状态并丢 txHash）。命中 0 行由调用方抛错并告警，禁止覆盖。</p>
      */
     @org.springframework.transaction.annotation.Transactional
     @Modifying(clearAutomatically = true, flushAutomatically = true)
@@ -176,12 +281,13 @@ public interface WithdrawalRequestRepository extends JpaRepository<WithdrawalReq
             + "r.chainTxHash = :chainTxHash, r.signingApprovalId = :signingApprovalId, "
             + "r.rejectionReason = :rejectionReason, r.executedAt = :executedAt, "
             + "r.updatedAt = :updatedAt, r.version = r.version + 1 "
-            + "WHERE r.requestId = :requestId")
+            + "WHERE r.requestId = :requestId AND r.status = :expectedStatus")
     int updateExecutionOutcome(@Param("requestId") String requestId,
                                @Param("status") WithdrawalRequest.WithdrawalStatus status,
                                @Param("chainTxHash") String chainTxHash,
                                @Param("signingApprovalId") String signingApprovalId,
                                @Param("rejectionReason") String rejectionReason,
                                @Param("executedAt") LocalDateTime executedAt,
-                               @Param("updatedAt") LocalDateTime updatedAt);
+                               @Param("updatedAt") LocalDateTime updatedAt,
+                               @Param("expectedStatus") WithdrawalRequest.WithdrawalStatus expectedStatus);
 }

@@ -151,6 +151,19 @@ nexus:
     ledger-mode: ${NEX_CUSTODY_LEDGER_MODE:true}
     # Phase 1 仅启用 NEX；分录层已带 asset，未来多资产需重建投影表。
     asset: ${NEX_CUSTODY_ASSET:NEX}
+  withdrawal:
+    # stale EXECUTING 恢复（2026-12-06）：提现执行改为本地三阶段状态机后，
+    # 进程在签名广播与结果落库之间崩溃会留下永久 EXECUTING。恢复任务按执行
+    # marker 分流：无 marker 退回可重试（APPROVED/AWAITING_APPROVAL），有 marker
+    # 落 EXECUTED_UNVERIFIED + 补扣 HOT（可能已广播）。
+    # 默认关闭（关闭 = 只告警不自动改写）：marker 列上线前的历史 EXECUTING 行
+    # 无法区分「从未签名」与「已广播但无 marker」；上线必须先人工清理历史行，
+    # 再显式开启。关闭期间仍会定期扫描并 CRITICAL 告警，不会静默积压。
+    # 阈值代码强制下限 = max(60s, 3 × walletservice.execution.phase2-timeout-seconds)。
+    stale-executing-recovery-enabled: ${NEX_WALLET_STALE_RECOVERY_ENABLED:false}
+    stale-executing-threshold-ms: ${NEX_WALLET_STALE_EXECUTING_THRESHOLD_MS:600000}
+    stale-recovery-interval-ms: ${NEX_WALLET_STALE_RECOVERY_INTERVAL_MS:60000}
+    stale-recovery-initial-delay-ms: ${NEX_WALLET_STALE_RECOVERY_INITIAL_DELAY_MS:180000}
   actuator:
     prometheus-token: ${NEXUS_METRICS_TOKEN:}
     # 轮换用: 旧 token 在切换期并行接受, 空=仅 current (PLAN-077)
@@ -240,7 +253,9 @@ management:
 
 # === Phase 3 任务 #61：Seata 分布式事务配置（设计文档 §4.2.2） ===
 # SCA 2023.0.1.0 + seata-spring-boot-starter 2.0.0
-# wallet-service 作为 TCC 分支事务参与方（提现执行 DefaultWithdrawalApprovalService）
+# 注意（2026-12-06）：提现执行 DefaultWithdrawalApprovalService 已不再使用
+# @GlobalTransactional（链上广播不可回滚，全局回滚会撤销已广播结果）；
+# 本段配置保留给 Seata 探针/未来其他分支使用。
 seata:
   enabled: true
   tx-service-group: nexus-tx-group

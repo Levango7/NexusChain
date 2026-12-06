@@ -1,6 +1,6 @@
 package org.nexus.walletsvc.approval;
 
-import io.seata.spring.annotation.GlobalTransactional;
+import org.apache.seata.core.context.RootContext;
 import org.nexus.sdk.client.feign.SigningServiceFeignClient;
 import org.nexus.sdk.client.feign.SigningResponses;
 import org.nexus.sdk.signing.ApprovalPolicy;
@@ -20,6 +20,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -59,9 +60,9 @@ import java.util.stream.Collectors;
  *   <li>防重复审批由 {@link WithdrawalApproverRepository#existsByRequestIdAndApproverId}
  *       检查（数据库唯一约束 {@code uk_request_approver} 兜底）</li>
  *   <li>事务标注：纯本地写方法标注 {@link Transactional}；
- *       {@link #executeApprovedWithdrawal} 跨服务调用 signing-service，标注
- *       {@link GlobalTransactional} + {@link Transactional} 保证原子性
- *       （设计文档 §4.5.2 事务边界分析）</li>
+ *       {@link #executeApprovedWithdrawal} <b>不使用分布式事务</b>：链上广播是
+ *       不可回滚的外部副作用，只能靠「抢占 CAS + 执行 marker + 三阶段本地提交」
+ *       状态机推进（2026-12-06 决策，理由见方法注释与 docs/money-outlet-boundary.md）</li>
  * </ul>
  *
  * <p>跨服务调用：wallet-service 通过 Feign 调用 signing-service（设计文档 §3.2 方案 A），
@@ -73,7 +74,8 @@ import java.util.stream.Collectors;
  * （nexus-exchange-wallet），在 Phase 2 微服务化中迁移至 nexus-wallet-service
  * （新包 {@code org.nexus.walletsvc.approval}）。Phase 2 任务 #57 改造：
  * 删除对 {@code OnChainExecutionClient} 的依赖，改为注入 {@link SigningServiceFeignClient}。
- * Phase 4 任务 #72 改造：内存存储 → 数据库持久化 + Seata AT 事务接入。</p>
+ * Phase 4 任务 #72 改造：内存存储 → 数据库持久化 + Seata AT 事务接入。
+ * 2026-12-06 再改造：提现执行移除 Seata 全局事务，改为本地三阶段状态机 + stale 恢复。</p>
  */
 @Service
 public class DefaultWithdrawalApprovalService implements WithdrawalApprovalService {
@@ -340,12 +342,22 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
      *   <li>阶段3：根据链上结果更新 EXECUTED / FAILED</li>
      * </ol>
      * 阶段1/3 通过 {@link ThreePhaseExecutionTemplate} 内部 REQUIRES_NEW 事务独立提交，
-     * 阶段2 在事务外执行。{@code @GlobalTransactional} 协调跨服务分支。</p>
+     * 阶段2 在事务外执行。<b>本方法不是分布式事务，也不开本地事务</b>（2026-12-06
+     * 决策，替换原 {@code @GlobalTransactional}）：</p>
+     * <ul>
+     *   <li>阶段2 在专用线程池执行，Seata XID 不会传播过去，signing-service
+     *       从未真正加入全局事务；全局事务实际上只包住了钱包本地分支。</li>
+     *   <li>链上广播不可回滚，而全局事务在方法抛异常/TC 提交失败/超时时会回滚本地
+     *       分支——可能把已广播出款的 EXECUTED 记录（阶段3）与 ledger 扣账一起撤销。</li>
+     *   <li>因此改用纯本地三阶段状态机：抢占 CAS + 执行 marker（REQUIRES_NEW，
+     *       独立提交）+ 阶段3 本地提交。崩溃残留由
+     *       {@link WithdrawalExecutionRecoveryService} 按 marker 分流恢复：
+     *       无 marker 退回可重试，有 marker 落 EXECUTED_UNVERIFIED 交人工。</li>
+     * </ul>
      *
-     * <p><strong>事务边界</strong>（设计文档 §4.5.2）：
-     * {@code timeoutMills=120000}（2 分钟）覆盖链上签名广播耗时；
-     * {@code rollbackFor=Exception.class} 保证校验异常触发全局回滚。
-     * 阶段2 链上执行异常被模板捕获并转为<b>结果不明</b>（见下），不重抛。</p>
+     * <p>阶段2 链上执行异常被模板捕获并转为<b>结果不明</b>（见下），不重抛；
+     * 只有方法体内真正抛出的异常才会让调用方看到错误——此时已提交的阶段3/扣账
+     * 不受影响（本地提交无法被后续异常撤销）。</p>
      *
      * <p><strong>P1-F3 兼容 + fail-closed 收敛（2026-11-01）</strong>：原语义是
      * "阶段2 异常 → OnChainResult.failure → 阶段3 落 FAILED 后正常返回，由
@@ -359,10 +371,26 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
      * {@code OnChainResult.failure}，即仍记 FAILED，逐字节不变。</p>
      */
     @Override
-    @GlobalTransactional(timeoutMills = 120000, rollbackFor = Exception.class)
     public WithdrawalRequest executeApprovedWithdrawal(String approvalId) {
         if (approvalId == null) {
             throw new IllegalArgumentException("approvalId is required");
+        }
+        // fail-closed（2026-12-06）：本方法是本地三阶段状态机，必须在任何事务之外调用。
+        // · 外层本地事务：CAS/阶段3 会加入外层事务并长期持行锁，阶段2 的 REQUIRES_NEW
+        //   claim 对同一行自锁，直到 30s 超时被写成 UNVERIFIED；
+        // · 外层 Seata 全局事务：入站 XID 会让本地提交重新成为 AT 分支，全局回滚可撤销
+        //   已广播出款的 EXECUTED 记录——正是移除 @GlobalTransactional 要消灭的缺陷。
+        if (TransactionSynchronizationManager.isActualTransactionActive()) {
+            throw new IllegalStateException(
+                    "executeApprovedWithdrawal must be called outside any transaction:"
+                            + " an outer transaction would hold row locks across the signing call"
+                            + " and re-introduce rollback of committed outcomes");
+        }
+        if (RootContext.getXID() != null) {
+            throw new IllegalStateException(
+                    "executeApprovedWithdrawal must not run inside a Seata global transaction:"
+                            + " inbound XID would make local commits AT branches and allow"
+                            + " global rollback to undo a broadcast withdrawal");
         }
         WithdrawalRequestEntity entity = withdrawalRequestRepository.findByRequestId(approvalId)
                 .orElseThrow(() -> new IllegalArgumentException("withdrawal request not found: " + approvalId));
@@ -376,7 +404,8 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
         int claimed = withdrawalRequestRepository.compareAndSetStatus(
                 approvalId,
                 WithdrawalRequest.WithdrawalStatus.APPROVED,
-                WithdrawalRequest.WithdrawalStatus.EXECUTING);
+                WithdrawalRequest.WithdrawalStatus.EXECUTING,
+                LocalDateTime.now());
         if (claimed != 1) {
             // (c)-lite（2026-10-27）：允许从 AWAITING_APPROVAL 重入——复用既有 signing 审批
             // （阶段2 走查询/executeApproved，不再新建审批单）。悬空审批随重试线性增长
@@ -384,7 +413,8 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
             claimed = withdrawalRequestRepository.compareAndSetStatus(
                     approvalId,
                     WithdrawalRequest.WithdrawalStatus.AWAITING_APPROVAL,
-                    WithdrawalRequest.WithdrawalStatus.EXECUTING);
+                    WithdrawalRequest.WithdrawalStatus.EXECUTING,
+                    LocalDateTime.now());
         }
         if (claimed != 1) {
             WithdrawalRequest.WithdrawalStatus current = withdrawalRequestRepository
@@ -534,7 +564,8 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
         // marker，重试会再次 signTransfer（该调用没有业务幂等键）⇒ 二次广播。
         LocalDateTime attemptedAt = LocalDateTime.now();
         int attemptClaimed = withdrawalRequestRepository
-                .claimSigningExecutionAttempt(e.getRequestId(), attemptedAt);
+                .claimSigningExecutionAttempt(e.getRequestId(), attemptedAt,
+                        WithdrawalRequest.WithdrawalStatus.EXECUTING);
         if (attemptClaimed != 1) {
             return OnChainResult.executedUnverified(
                     "signing execution attempt could not be claimed (already attempted or"
@@ -938,7 +969,8 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
                 // 必须重新确认 XID 未绑定，否则 marker 可能成为全局分支被回滚。
                 // 未抢到标记说明另一执行者已在途或已广播。
                 int attemptClaimed = withdrawalRequestRepository
-                        .claimSigningExecutionAttempt(entity.getRequestId(), attemptedAt);
+                        .claimSigningExecutionAttempt(entity.getRequestId(), attemptedAt,
+                                WithdrawalRequest.WithdrawalStatus.EXECUTING);
                 if (attemptClaimed != 1) {
                     return OnChainResult.executedUnverified(
                             "signing execution attempt could not be claimed (already attempted or"
@@ -1106,14 +1138,22 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
      * <p>不使用整实体 {@code save()}：Hibernate merge 是全字段覆盖，会把阶段2
      * 异步线程刚提交的 {@code signingExecutionAttemptedAt} 覆盖回 NULL。JPQL 批量
      * UPDATE 只写结果列，marker 由 claim/clear 独立维护。</p>
+     *
+     * <p><b>状态守卫</b>：只允许在行仍是本次抢占的 {@code EXECUTING} 时写回。
+     * stale 恢复可能已把行退回 APPROVED/AWAITING，重试执行也可能已成功落
+     * EXECUTED；此时命中 0 行必须告警而不是覆盖（否则会把已广播结果降级）。
+     * 抛错会把「本次结果未落库」暴露给调用方；行状态保留为他人推进后的值。</p>
      */
     private void persistExecutionOutcome(WithdrawalRequestEntity e, String requestId) {
         int updated = withdrawalRequestRepository.updateExecutionOutcome(
                 requestId, e.getStatus(), e.getChainTxHash(), e.getSigningApprovalId(),
-                e.getRejectionReason(), e.getExecutedAt(), LocalDateTime.now());
+                e.getRejectionReason(), e.getExecutedAt(), LocalDateTime.now(),
+                WithdrawalRequest.WithdrawalStatus.EXECUTING);
         if (updated != 1) {
             throw new IllegalStateException(
-                    "withdrawal execution outcome not persisted (row missing): " + requestId);
+                    "withdrawal execution outcome not persisted: row is missing or no longer"
+                            + " EXECUTING (recovered/concurrently advanced); refusing to overwrite: "
+                            + requestId);
         }
     }
 
@@ -1165,9 +1205,9 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
      * 执行。扣账异常/余额不足不会回滚阶段3已提交的状态：余额不足留 PENDING 由重试
      * 任务补做，其他异常记录 CRITICAL + 审计，交人工核对。</p>
      *
-     * <p><b>Seata 例外</b>：本方法仍在 {@code @GlobalTransactional} 调用链内，Seata 全局
-     * 回滚会同时撤销阶段3状态分支与扣账分支（不会出现仅 debit 回滚的额外分叉，但可能
-     * 丢失已广播出款的本地记录）。详见 docs/money-outlet-boundary.md §3.2。</p>
+     * <p><b>提交语义（2026-12-06）</b>：提现执行链已无分布式/外层事务，阶段3状态与
+     * 本扣账都是独立本地提交；后续任何异常都不会撤销它们。额度不足由定时重试补做。
+     * 详见 docs/money-outlet-boundary.md §3.2。</p>
      */
     private void debitExecutedWithdrawal(WithdrawalRequestEntity e, String approvalId) {
         if (withdrawalDebitService == null || e == null) {

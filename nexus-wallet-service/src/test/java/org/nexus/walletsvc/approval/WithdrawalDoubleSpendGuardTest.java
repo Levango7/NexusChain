@@ -97,7 +97,7 @@ class WithdrawalDoubleSpendGuardTest {
             requestStore.put(e.getRequestId(), e);
             return e;
         });
-        when(withdrawalRequestRepository.compareAndSetStatus(anyString(), any(), any())).thenAnswer(inv -> {
+        when(withdrawalRequestRepository.compareAndSetStatus(anyString(), any(), any(), any())).thenAnswer(inv -> {
             String requestId = inv.getArgument(0);
             WithdrawalRequest.WithdrawalStatus from = inv.getArgument(1);
             WithdrawalRequest.WithdrawalStatus to = inv.getArgument(2);
@@ -108,7 +108,7 @@ class WithdrawalDoubleSpendGuardTest {
             }
             return 0;
         });
-        when(withdrawalRequestRepository.claimSigningExecutionAttempt(anyString(), any()))
+        when(withdrawalRequestRepository.claimSigningExecutionAttempt(anyString(), any(), any()))
                 .thenAnswer(inv -> {
                     lastClaimThread = Thread.currentThread().getName();
                     WithdrawalRequestEntity e = requestStore.get(inv.getArgument(0));
@@ -139,7 +139,7 @@ class WithdrawalDoubleSpendGuardTest {
                     return 1;
                 });
         when(withdrawalRequestRepository.updateExecutionOutcome(
-                anyString(), any(), any(), any(), any(), any(), any())).thenReturn(1);
+                anyString(), any(), any(), any(), any(), any(), any(), any())).thenReturn(1);
         when(withdrawalApproverRepository.findByRequestId(anyString()))
                 .thenReturn(new ArrayList<>(Collections.emptyList()));
 
@@ -340,7 +340,7 @@ class WithdrawalDoubleSpendGuardTest {
         service.executeApprovedWithdrawal(REQ_ID);
 
         org.mockito.InOrder order = inOrder(withdrawalRequestRepository, signingServiceClient);
-        order.verify(withdrawalRequestRepository).claimSigningExecutionAttempt(anyString(), any());
+        order.verify(withdrawalRequestRepository).claimSigningExecutionAttempt(anyString(), any(), any());
         order.verify(signingServiceClient).signTransfer(anyString(), anyString(), any());
         assertEquals(WithdrawalRequest.WithdrawalStatus.EXECUTED, e.getStatus());
         assertNotNull(e.getSigningExecutionAttemptedAt(),
@@ -426,7 +426,7 @@ class WithdrawalDoubleSpendGuardTest {
                 lastClaimThread.startsWith("wallet-phase2-exec"),
                 "claim 必须运行在 phase2 异步执行器（无 Seata XID），实际线程=" + lastClaimThread);
         verify(withdrawalRequestRepository).updateExecutionOutcome(
-                anyString(), any(), any(), any(), any(), any(), any());
+                anyString(), any(), any(), any(), any(), any(), any(), any());
         verify(withdrawalRequestRepository, never()).save(any(WithdrawalRequestEntity.class));
     }
 
@@ -497,7 +497,7 @@ class WithdrawalDoubleSpendGuardTest {
                 new java.util.concurrent.atomic.AtomicInteger();
         when(withdrawalRequestRepository.findByRequestId(REQ_ID)).thenAnswer(inv ->
                 Optional.of(reads.incrementAndGet() == 1 ? staleSnapshot : store));
-        when(withdrawalRequestRepository.compareAndSetStatus(anyString(), any(), any()))
+        when(withdrawalRequestRepository.compareAndSetStatus(anyString(), any(), any(), any()))
                 .thenAnswer(inv -> {
                     WithdrawalRequest.WithdrawalStatus from = inv.getArgument(1);
                     WithdrawalRequest.WithdrawalStatus to = inv.getArgument(2);
@@ -665,7 +665,7 @@ class WithdrawalDoubleSpendGuardTest {
         verify(withdrawalRequestRepository).persistAwaitingApprovalAndClearAttempt(
                 anyString(), anyString(), any(), any(), any());
         verify(withdrawalRequestRepository, never()).updateExecutionOutcome(
-                anyString(), any(), any(), any(), any(), any(), any());
+                anyString(), any(), any(), any(), any(), any(), any(), any());
         assertNotNull(lastPersistThread);
         org.junit.jupiter.api.Assertions.assertTrue(
                 lastPersistThread.startsWith("wallet-phase2-exec"),
