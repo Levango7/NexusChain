@@ -22,11 +22,18 @@ const REQUIRE_CONFIRMED = args.includes('--require-confirmed');
 const JSON_OUT = args.includes('--json');
 const positional = [];
 let reportPath = null;
+let codesPath = null;
 for (let i = 0; i < args.length; i++) {
   if (args[i] === '--report') {
     reportPath = args[++i];
     if (!reportPath) {
       console.error('--report 需要一个输出路径');
+      process.exit(2);
+    }
+  } else if (args[i] === '--codes') {
+    codesPath = args[++i];
+    if (!codesPath) {
+      console.error('--codes 需要一个状态集合 JSON 文件路径');
       process.exit(2);
     }
   } else if (!args[i].startsWith('--')) {
@@ -36,7 +43,7 @@ for (let i = 0; i < args.length; i++) {
 const file = positional[0];
 
 if (!file) {
-  console.error('用法: node validate-sign-error.js <sign_error.json> [--require-confirmed] [--json] [--report <path>]');
+  console.error('用法: node validate-sign-error.js <sign_error.json> [--require-confirmed] [--json] [--report <path>] [--codes <codes.json>]');
   process.exit(2);
 }
 
@@ -44,6 +51,23 @@ const DEFAULT_CODES = [
   'mint_metadata_ok', 'mint_abstract', 'mint_minting', 'minting',
   'minted', 'mint_provider_pay', 'mint_provider_return',
 ];
+
+let codeSet = DEFAULT_CODES;
+let codesetSource = 'default-draft-candidate';
+if (codesPath) {
+  try {
+    const cdoc = JSON.parse(fs.readFileSync(codesPath, 'utf8').replace(/^\uFEFF/, ''));
+    const arr = Array.isArray(cdoc) ? cdoc : cdoc.codes;
+    if (!Array.isArray(arr) || arr.length !== 7 || new Set(arr).size !== 7 || arr.some(x => typeof x !== 'string' || !x.trim())) {
+      throw new Error('codes 必须是 7 个唯一非空字符串（数组或 {codes:[...]}）');
+    }
+    codeSet = arr;
+    codesetSource = 'external:' + codesPath;
+  } catch (e) {
+    console.error('codes 文件无效: ' + e.message);
+    process.exit(2);
+  }
+}
 
 const errors = [];
 const fail = msg => { errors.push(msg); };
@@ -94,7 +118,7 @@ if (doc !== null) {
           if (!(k in s)) fail(`${at} 缺少 ${k}`);
         }
         if ('code' in s) {
-          if (typeof s.code !== 'string' || !DEFAULT_CODES.includes(s.code)) fail(`${at}.code 不在草稿 7 状态集合内: ${JSON.stringify(s.code)}`);
+          if (typeof s.code !== 'string' || !codeSet.includes(s.code)) fail(`${at}.code 不在当前 7 状态集合内（${codesetSource}）: ${JSON.stringify(s.code)}`);
           else if (seenCode.has(s.code)) fail(`${at}.code 重复: ${s.code}`);
           else seenCode.add(s.code);
         }
@@ -148,6 +172,7 @@ const confirm = doc && isObj(doc.provenance) ? doc.provenance.zcode_confirm : un
 const usable = valid && confirm === 'confirmed';
 const result = {
   file,
+  codeset_source: codesetSource,
   valid,
   errors,
   zcode_confirm: confirm || null,
@@ -178,6 +203,7 @@ if (reportPath) {
     },
     valid,
     errors,
+    codeset_source: codesetSource,
     zcode_confirm: confirm || null,
     usable_as_signing_basis: usable,
     mode: result.mode,
