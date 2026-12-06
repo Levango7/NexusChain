@@ -136,6 +136,19 @@
 余额 = 所有 POSTED 分录之和（GENESIS 是期初 POSTED 分录）
 ```
 
+**完整性监控（2026-12-06）**：`CustodyLedgerIntegrityMonitor` 在 `ledger-mode=true` 时
+每 5 分钟（`NEX_CUSTODY_INTEGRITY_CHECK_INTERVAL_MS`，运行时强制 ≥60s）做只读校验：
+逐 tier **独立事务**「先锁行、再读投影余额与该 `(tier, asset)` 的 POSTED 分录之和」，
+漂移记 CRITICAL 并递增 `wallet.custody.ledger.integrity.mismatch{tier,asset}`；
+检查失败递增 `...integrity.check.failure`。**绝不自动修复**——Phase 1 没有 ADJUSTMENT
+提案/HTTP 入口；人工双人复核后以受控 SQL 补 `ADJUSTMENT` 分录，提案工作流属 Phase 2。
+每 tier 独立事务保证 MySQL REPEATABLE READ 下「锁后建快照」，不会出现锁读新余额 +
+SUM 旧快照的假漂移；HOT 行锁窗口仅两条查询。开关
+`NEX_CUSTODY_INTEGRITY_CHECK_ENABLED` 默认 true，prod 档位写死开启，非 dev/test/local
+关闭会在启动期被拒绝。投影行缺失但仍有 POSTED 分录、或余额行 asset 不是配置资产，
+都会作为漂移上报，不会当成「无法验证 = 干净」；WARM 未预置且无分录视为干净。
+多副本会各自扫描（无 ShedLock）：只读所以数据安全，但告警/counter 会按副本重复。
+
 新增 `custody_ledger_entries`（不可变分录）：
 
 - `entry_key` 唯一幂等键（`WITHDRAWAL:<requestId>` / `GENESIS:<tier>:<asset>`）；

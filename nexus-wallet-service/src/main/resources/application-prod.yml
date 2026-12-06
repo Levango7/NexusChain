@@ -81,6 +81,10 @@ nexus:
     # D Phase 1：生产必须使用 CustodyLedgerService 单一写入口；关闭会在启动期被拒绝。
     ledger-mode: true
     asset: ${NEX_CUSTODY_ASSET:NEX}
+    # 账本完整性监控是「余额=POSTED 分录」的唯一自动检测器；prod 写死开启。
+    # 即使环境变量试图关闭，CustodyLedgerIntegrityMonitor 启动守卫也会拒绝
+    # （非 dev/test/local profile 下 enabled=false ⇒ fail-fast）。
+    integrity-check-enabled: true
   security:
     jwt:
       # JWT_SECRET 漏注入/短于 32 字节时拒绝启动，不再用随机密钥静默运行到首个 401
