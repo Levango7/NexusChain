@@ -12,6 +12,7 @@ import org.nexus.walletsvc.repository.WhitelistEntryRepository;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.security.test.context.support.WithAnonymousUser;
 import org.springframework.security.test.context.support.WithMockUser;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.ActiveProfiles;
@@ -248,6 +249,22 @@ class WalletControllerIT {
                 .andExpect(jsonPath("$.executedUnverified").isArray())
                 .andExpect(jsonPath("$.staleExecuting").isArray())
                 .andExpect(jsonPath("$.missingDebit").isArray());
+    }
+
+    @Test
+    @WithMockUser(username = "it-approver", roles = {"APPROVER"})
+    @DisplayName("GET /withdrawal/anomalies: APPROVER 无权限 → 403（不是 500）")
+    void withdrawalAnomalies_forbiddenForApprover() throws Exception {
+        mockMvc.perform(get("/api/v1/wallet/withdrawal/anomalies"))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    @WithAnonymousUser
+    @DisplayName("GET /withdrawal/anomalies: 匿名 → 403")
+    void withdrawalAnomalies_forbiddenForAnonymous() throws Exception {
+        mockMvc.perform(get("/api/v1/wallet/withdrawal/anomalies"))
+                .andExpect(status().isForbidden());
     }
 
     @Test

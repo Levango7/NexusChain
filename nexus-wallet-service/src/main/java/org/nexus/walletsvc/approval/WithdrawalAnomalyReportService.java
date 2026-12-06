@@ -53,7 +53,7 @@ public class WithdrawalAnomalyReportService {
     /**
      * @param staleMinutes EXECUTING 超过多少分钟视为残留；夹在 [1, 1440]
      */
-    @Transactional(readOnly = true)
+    @Transactional(readOnly = true, timeout = 5)
     public Report report(int staleMinutes) {
         int minutes = Math.min(MAX_STALE_MINUTES, Math.max(1, staleMinutes));
         LocalDateTime cutoff = LocalDateTime.now().minusMinutes(minutes);

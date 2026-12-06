@@ -4,6 +4,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -60,6 +61,17 @@ public class GlobalExceptionHandler {
     public ResponseEntity<Object> handleIllegalArg(IllegalArgumentException e) {
         log.warn("Illegal argument: {}", e.getMessage());
         return error(HttpStatus.BAD_REQUEST, e.getMessage());
+    }
+
+    /**
+     * 方法安全拒绝（403）：{@code @PreAuthorize} 抛出的 AccessDeniedException
+     * 发生在 handler 调用处，此前会落入兜底变成 500「Internal error」。
+     * 返回 403 让调用方/监控能区分「没权限」与「服务故障」。
+     */
+    @ExceptionHandler(AccessDeniedException.class)
+    public ResponseEntity<Object> handleAccessDenied(AccessDeniedException e) {
+        log.warn("Access denied: {}", e.getMessage());
+        return error(HttpStatus.FORBIDDEN, "Forbidden");
     }
 
     /** 兜底（500）：堆栈只进服务端日志。 */
