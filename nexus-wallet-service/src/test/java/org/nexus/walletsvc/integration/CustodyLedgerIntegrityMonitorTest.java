@@ -86,6 +86,7 @@ class CustodyLedgerIntegrityMonitorTest {
         assertEquals(0, new BigDecimal("1000").compareTo(mismatch.projectedBalance()));
         assertEquals(0, BigDecimal.ZERO.compareTo(mismatch.ledgerSum()));
         assertEquals(0, new BigDecimal("1000").compareTo(mismatch.delta()));
+        assertEquals(CustodyLedgerIntegrityMonitor.Mismatch.BALANCE_DRIFT, mismatch.reason());
     }
 
     @Test
@@ -140,7 +141,8 @@ class CustodyLedgerIntegrityMonitorTest {
 
         assertTrue(mismatches.stream().anyMatch(m -> "COLD".equals(m.tier())
                         && m.projectedBalance().signum() == 0
-                        && new BigDecimal("100").compareTo(m.ledgerSum()) == 0),
+                        && new BigDecimal("100").compareTo(m.ledgerSum()) == 0
+                        && CustodyLedgerIntegrityMonitor.Mismatch.MISSING_ROW.equals(m.reason())),
                 "缺行+有分录必须显式报告，实得: " + mismatches);
     }
 
@@ -152,8 +154,19 @@ class CustodyLedgerIntegrityMonitorTest {
         List<CustodyLedgerIntegrityMonitor.Mismatch> mismatches = monitor.findMismatches();
 
         assertTrue(mismatches.stream().anyMatch(m -> "COLD".equals(m.tier())
-                        && "USDT".equals(m.asset())),
+                        && "USDT".equals(m.asset())
+                        && CustodyLedgerIntegrityMonitor.Mismatch.UNEXPECTED_ASSET
+                        .equals(m.reason())),
                 "Phase 1 单资产下的异资产行必须可见，实得: " + mismatches);
+    }
+
+    @Test
+    @org.springframework.transaction.annotation.Transactional
+    @DisplayName("findMismatches 必须脱离外层事务调用（per-tier 独立事务契约）")
+    void findMismatchesRejectsOuterTransaction() {
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
+                () -> monitor.findMismatches(),
+                "外层事务会让 per-tier 模板 join，锁后快照保证失效");
     }
 
     private void setBalance(String tier, BigDecimal amount) {

@@ -157,6 +157,8 @@ nexus:
     integrity-check-enabled: ${NEX_CUSTODY_INTEGRITY_CHECK_ENABLED:true}
     integrity-check-interval-ms: ${NEX_CUSTODY_INTEGRITY_CHECK_INTERVAL_MS:300000}
     integrity-check-initial-delay-ms: ${NEX_CUSTODY_INTEGRITY_CHECK_INITIAL_DELAY_MS:120000}
+    # 单 tier 校验事务超时（秒）：慢 SUM 超时回滚释放行锁，避免拖住提现扣账。
+    integrity-check-timeout-seconds: ${NEX_CUSTODY_INTEGRITY_CHECK_TIMEOUT_SECONDS:5}
   withdrawal:
     # stale EXECUTING 恢复（2026-12-06）：提现执行改为本地三阶段状态机后，
     # 进程在签名广播与结果落库之间崩溃会留下永久 EXECUTING。恢复任务按执行
