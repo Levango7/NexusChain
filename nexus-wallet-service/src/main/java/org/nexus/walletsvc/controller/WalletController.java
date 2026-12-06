@@ -2,6 +2,7 @@ package org.nexus.walletsvc.controller;
 
 import org.nexus.sdk.wallet.WalletTier;
 import org.nexus.sdk.wallet.WithdrawalRequest;
+import org.nexus.walletsvc.approval.WithdrawalAnomalyReportService;
 import org.nexus.walletsvc.approval.WithdrawalApprovalService;
 import org.nexus.walletsvc.config.SecurityRoles;
 import org.nexus.walletsvc.custody.CustodyService;
@@ -36,6 +37,7 @@ import java.util.Map;
  *   <li>{@code POST /api/v1/wallet/withdrawal/reject}：拒绝提现</li>
  *   <li>{@code POST /api/v1/wallet/withdrawal/execute}：执行已审批提现</li>
  *   <li>{@code GET /api/v1/wallet/withdrawal/pending}：列出待审批提现</li>
+ *   <li>{@code GET /api/v1/wallet/withdrawal/anomalies}：提现异常只读报告（对账索引）</li>
  *   <li>{@code GET /api/v1/wallet/custody/balance}：托管余额查询</li>
  *   <li>{@code POST /api/v1/wallet/custody/rebalance}：触发再平衡</li>
  * </ul></p>
@@ -56,6 +58,9 @@ public class WalletController {
 
     @Autowired
     private AddressWhitelistService addressWhitelistService;
+
+    @Autowired
+    private WithdrawalAnomalyReportService withdrawalAnomalyReportService;
 
     /**
      * 钱包管理服务健康检查端点。
@@ -252,6 +257,27 @@ public class WalletController {
     @GetMapping("/withdrawal/pending")
     public List<WithdrawalRequest> listPendingWithdrawals() {
         return withdrawalApprovalService.listPending();
+    }
+
+    /**
+     * 提现异常只读报告：需要人工核对/推进的提现（不写库）。
+     *
+     * <p>返回 {@code executedUnverified}（可能已出账）、{@code staleExecuting}
+     * （崩溃残留，恢复任务默认关闭时的可见性入口）与 {@code missingDebit}
+     * （状态已执行但无 HOT 扣账意图），每类最多 100 条。只读端点，不触发扣账、
+     * 不改状态、不创建 ADJUSTMENT 提案。</p>
+     *
+     * <p>SECURITY：{@code ADMIN}/{@code OPERATOR} 只读对账；与 custody/balance 同级。</p>
+     *
+     * @param staleMinutes EXECUTING 超过多少分钟视为残留（夹在 1..1440，默认 10）
+     */
+    @PreAuthorize("hasAnyRole('" + SecurityRoles.ADMIN + "', '" + SecurityRoles.OPERATOR + "')")
+    @GetMapping("/withdrawal/anomalies")
+    public WithdrawalAnomalyReportService.Report withdrawalAnomalies(
+            @RequestParam(value = "staleMinutes",
+                    defaultValue = WithdrawalAnomalyReportService.DEFAULT_STALE_MINUTES_PARAM)
+            int staleMinutes) {
+        return withdrawalAnomalyReportService.report(staleMinutes);
     }
 
     @PreAuthorize("hasRole('" + SecurityRoles.OPERATOR + "')")

@@ -235,6 +235,22 @@ class WalletControllerIT {
     }
 
     @Test
+    @DisplayName("GET /withdrawal/anomalies: 只读报告结构（三类列表 + 参数回显）")
+    void withdrawalAnomalies_returnsReadOnlyReportShape() throws Exception {
+        mockMvc.perform(get("/api/v1/wallet/withdrawal/anomalies")
+                        .param("staleMinutes", "10"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.staleMinutes").value(10))
+                .andExpect(jsonPath("$.limit").value(100))
+                .andExpect(jsonPath("$.executedUnverifiedTruncated").isBoolean())
+                .andExpect(jsonPath("$.staleExecutingTruncated").isBoolean())
+                .andExpect(jsonPath("$.missingDebitTruncated").isBoolean())
+                .andExpect(jsonPath("$.executedUnverified").isArray())
+                .andExpect(jsonPath("$.staleExecuting").isArray())
+                .andExpect(jsonPath("$.missingDebit").isArray());
+    }
+
+    @Test
     @DisplayName("GET /whitelist: 按商户返回生效中的白名单条目")
     void listWhitelist_returnsActiveEntriesForMerchant() throws Exception {
         mockMvc.perform(get("/api/v1/wallet/whitelist")

@@ -41,7 +41,7 @@ public interface WithdrawalRequestRepository extends JpaRepository<WithdrawalReq
      */
     @Query("SELECT r FROM WithdrawalRequestEntity r WHERE r.status IN :statuses "
             + "AND NOT EXISTS (SELECT d.requestId FROM CustodyWithdrawalDebitEntity d "
-            + "WHERE d.requestId = r.requestId) ORDER BY r.executedAt ASC")
+            + "WHERE d.requestId = r.requestId) ORDER BY r.executedAt ASC, r.id ASC")
     List<WithdrawalRequestEntity> findExecutedWithoutDebit(
             @Param("statuses") Collection<WithdrawalRequest.WithdrawalStatus> statuses,
             Pageable pageable);
@@ -57,6 +57,15 @@ public interface WithdrawalRequestRepository extends JpaRepository<WithdrawalReq
      * <p>适用于管理后台待审批列表展示。</p>
      */
     List<WithdrawalRequestEntity> findByStatusOrderByCreatedAtDesc(WithdrawalRequest.WithdrawalStatus status);
+
+    /**
+     * 按状态、创建时间正序分页查询（DB 侧下推 LIMIT/OFFSET）。
+     *
+     * <p>异常只读报告专用：最旧优先，避免 UNVERIFIED 积压时最老、最可能被遗忘的
+     * 记录从报告里消失；调用方取 {@code limit+1} 条判断是否截断。</p>
+     */
+    List<WithdrawalRequestEntity> findByStatusOrderByCreatedAtAscIdAsc(
+            WithdrawalRequest.WithdrawalStatus status, Pageable pageable);
 
     /**
      * 原子状态流转（2026-10-12 新增，修「并发重复广播」缺陷）。
@@ -104,7 +113,7 @@ public interface WithdrawalRequestRepository extends JpaRepository<WithdrawalReq
      * 也带 {@code status=EXECUTING} 守卫，恢复后的状态不会被覆盖。</p>
      */
     @Query("SELECT r FROM WithdrawalRequestEntity r WHERE r.status = :status "
-            + "AND r.updatedAt < :cutoff ORDER BY r.updatedAt ASC")
+            + "AND r.updatedAt < :cutoff ORDER BY r.updatedAt ASC, r.id ASC")
     List<WithdrawalRequestEntity> findStaleByStatus(
             @Param("status") WithdrawalRequest.WithdrawalStatus status,
             @Param("cutoff") LocalDateTime cutoff,
