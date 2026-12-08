@@ -184,6 +184,35 @@ class CustodyLedgerServiceTest {
     }
 
     @Test
+    @DisplayName("自动归集护栏：HOT 已不高于阈值 / 过账会跌破阈值或 floor 时不动账")
+    void sweepRejectsWhenHotTargetOrFloorWouldBreach() {
+        ledgerService.bootstrap("HOT", "NEX", new BigDecimal("1200"), "snap", OPERATOR, APPROVER);
+
+        assertEquals(CustodyLedgerService.SweepResult.HOT_TARGET_NOT_EXCEEDED,
+                ledgerService.postHotToColdSweep("SW-6", new BigDecimal("100"), "NEX", null,
+                        new BigDecimal("1200"), null));
+        assertEquals(CustodyLedgerService.SweepResult.HOT_MARGIN_INSUFFICIENT,
+                ledgerService.postHotToColdSweep("SW-7", new BigDecimal("500"), "NEX", null,
+                        new BigDecimal("1000"), null));
+        assertEquals(CustodyLedgerService.SweepResult.HOT_MARGIN_INSUFFICIENT,
+                ledgerService.postHotToColdSweep("SW-8", new BigDecimal("500"), "NEX", null,
+                        null, new BigDecimal("800")));
+
+        assertEquals(0, new BigDecimal("1200").compareTo(ledgerService.getBalance("HOT", "NEX")));
+        assertEquals(0, BigDecimal.ZERO.compareTo(ledgerService.getBalance("COLD", "NEX")));
+        assertTrue(entryRepository.findByEntryKey("SWEEP_OUT:SW-6").isEmpty());
+        assertTrue(entryRepository.findByEntryKey("SWEEP_OUT:SW-7").isEmpty());
+        assertTrue(entryRepository.findByEntryKey("SWEEP_OUT:SW-8").isEmpty());
+
+        // 边界：过账后恰好等于阈值/floor 是允许的
+        assertEquals(CustodyLedgerService.SweepResult.POSTED,
+                ledgerService.postHotToColdSweep("SW-9", new BigDecimal("200"), "NEX", null,
+                        new BigDecimal("1000"), new BigDecimal("1000")));
+        assertEquals(0, new BigDecimal("1000").compareTo(ledgerService.getBalance("HOT", "NEX")));
+        assertEquals(0, new BigDecimal("200").compareTo(ledgerService.getBalance("COLD", "NEX")));
+    }
+
+    @Test
     @DisplayName("归集冲正：两腿 REVERSED、余额恢复；重复幂等")
     void sweepReversalRestoresBalances() {
         ledgerService.bootstrap("HOT", "NEX", new BigDecimal("1000"), "snap", OPERATOR, APPROVER);

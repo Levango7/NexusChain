@@ -112,6 +112,18 @@ public class CustodySweepService {
      */
     public SweepView sweep(String requestId, String coldAddress, BigDecimal amount,
                            String createdBy) {
+        return sweep(requestId, coldAddress, amount, createdBy, null, null);
+    }
+
+    /**
+     * 自动归集版本：额外携带目标阈值/运营 floor，由账本在 HOT 行锁下复检，
+     * 防止锁外计算 amount 与锁内余额不一致时压穿阈值或 floor。
+     *
+     * @param hotTarget 过账后 HOT 不得低于该值；null = 不校验（手工归集）
+     * @param hotFloor  过账后 HOT 不得低于该值；null = 不校验
+     */
+    public SweepView sweep(String requestId, String coldAddress, BigDecimal amount,
+                           String createdBy, BigDecimal hotTarget, BigDecimal hotFloor) {
         if (!ledgerMode) {
             throw new IllegalStateException(
                     "custody sweep requires nexus.custody.ledger-mode=true");
@@ -148,7 +160,7 @@ public class CustodySweepService {
 
         CustodyLedgerService.SweepResult posted;
         try {
-            posted = postLedger(requestId, amount, coldCap);
+            posted = postLedger(requestId, amount, coldCap, hotTarget, hotFloor);
         } catch (RuntimeException e) {
             // 抢占后、记账失败：提交结果可能歧义（COMMIT 异常时分录可能已成功），
             // 因此必须 reverse=true：无分录时 reverse 安全返回 NOT_FOUND；
@@ -168,6 +180,17 @@ public class CustodySweepService {
         }
         if (posted == CustodyLedgerService.SweepResult.COLD_CAP_EXCEEDED) {
             markFailed(requestId, "cold wallet cap exceeded", false);
+            return SweepView.from(load(requestId));
+        }
+        if (posted == CustodyLedgerService.SweepResult.HOT_TARGET_NOT_EXCEEDED) {
+            markFailed(requestId,
+                    "HOT balance is no longer above the auto-sweep threshold under lock", false);
+            return SweepView.from(load(requestId));
+        }
+        if (posted == CustodyLedgerService.SweepResult.HOT_MARGIN_INSUFFICIENT) {
+            markFailed(requestId,
+                    "sweep amount would breach the auto-sweep threshold or hot-wallet floor"
+                            + " under lock", false);
             return SweepView.from(load(requestId));
         }
         if (posted == CustodyLedgerService.SweepResult.ALREADY_POSTED) {
@@ -364,9 +387,12 @@ public class CustodySweepService {
 
     /** protected：测试子类可注入失败，验证「不过账→不广播」分支。 */
     protected CustodyLedgerService.SweepResult postLedger(String requestId, BigDecimal amount,
-                                                         BigDecimal coldCap) {
+                                                         BigDecimal coldCap,
+                                                         BigDecimal hotTarget,
+                                                         BigDecimal hotFloor) {
         return inNewTransaction(() ->
-                ledgerService.postHotToColdSweep(requestId, amount, custodyAsset, coldCap));
+                ledgerService.postHotToColdSweep(requestId, amount, custodyAsset, coldCap,
+                        hotTarget, hotFloor));
     }
 
     /**

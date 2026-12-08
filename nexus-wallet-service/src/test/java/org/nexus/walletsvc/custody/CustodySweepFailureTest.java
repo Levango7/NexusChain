@@ -143,11 +143,12 @@ class CustodySweepFailureTest {
                 custodyPolicyProvider) {
             @Override
             protected CustodyLedgerService.SweepResult postLedger(
-                    String requestId, BigDecimal amount, BigDecimal coldCap) {
+                    String requestId, BigDecimal amount, BigDecimal coldCap,
+                    BigDecimal hotTarget, BigDecimal hotFloor) {
                 if (failPostLedger) {
                     throw new RuntimeException("simulated ledger posting failure");
                 }
-                return super.postLedger(requestId, amount, coldCap);
+                return super.postLedger(requestId, amount, coldCap, hotTarget, hotFloor);
             }
 
             @Override
