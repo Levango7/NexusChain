@@ -194,11 +194,27 @@ V11 同时约束 `GENESIS` 金额必须为正，防止负 legacy 余额写出负
 `CustodyLedgerMigrationGuard` 在启动时检查：若 HOT 存在 PENDING 扣账且已有
 `GENESIS:HOT:NEX` 期初分录，直接拒绝启动，必须先人工核对/清零 PENDING。
 
+**手工 HOT→COLD 归集（D Phase 1b v1，2026-12-07）**：
+`POST /api/v1/wallet/custody/sweep?requestId=&address=&amount=`（`ADMIN`）。
+`requestId` 是调用方提供的幂等键：同一 ID 的重试按状态短路（COMPLETED/FAILED/
+UNVERIFIED/EXECUTING 直接返回，绝不二次广播）；新的一次归集必须换新 ID。
+
+- **顺序是「先记账、再广播」**：登记 PENDING → CAS EXECUTING → 两腿分录
+  `SWEEP_OUT:<id>`（HOT 负）/ `SWEEP_IN:<id>`（COLD 正）POSTED + 两侧余额 →
+  链上广播；成功 COMPLETED + 回填哈希；确定失败两腿 REVERSED + 余额恢复 → FAILED；
+  结果不明（EXECUTED_UNVERIFIED）分录**保持 POSTED**（按可能已出处理）→ UNVERIFIED。
+- **崩溃窗口**：EXECUTING + 两腿 POSTED 但无哈希 = 记账后/广播前后崩溃，无法证明
+  上次未广播 ⇒ 不自动重试；用 `GET /custody/sweeps/anomalies`（`ADMIN`/`OPERATOR`，
+  EXECUTING/UNVERIFIED 最旧优先）和 `custody_transfer_pending` 人工核对链上。
+- **旧入口**：`DefaultCustodyService.depositToCold` 在 ledger mode 直接报错并指向本端点
+  （旧签名没有幂等键，重试可能二次归集）。自动 `rebalance` 仍禁用——cold→hot 冷签名
+  缺失；因此热钱包 cap 的**自动** sweep 尚未恢复，只能人工发起。
+
 **账本模式**：`nexus.custody.ledger-mode` 在 `application.yml` 默认 `true`。为 true 时
 `DefaultCustodyService.depositToCold / transferColdToHotInternal / seedBalances / rebalance`
-全部硬失败，避免绕过账本直接写余额；Phase 1b 才提供 ledger-backed sweep/rebalance。
-`CustodyLedgerStartupGuard` 只允许在 `dev/test/local` 关闭账本模式，其他 profile
-（含 staging/自定义）关闭即拒绝启动。
+全部硬失败，避免绕过账本直接写余额（手工归集走上面的 `/custody/sweep`；自动 rebalance
+仍待 cold→hot 冷签名）。`CustodyLedgerStartupGuard` 只允许在 `dev/test/local` 关闭账本模式，
+其他 profile（含 staging/自定义）关闭即拒绝启动。
 
 **第二期（未实现）**：链上余额只读观察器 → 差异只生成 `PENDING ADJUSTMENT` 提案 →
 人工审批后 POSTED；绝不自动覆盖余额。

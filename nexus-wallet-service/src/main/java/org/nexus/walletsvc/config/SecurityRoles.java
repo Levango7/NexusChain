@@ -13,13 +13,15 @@ package org.nexus.walletsvc.config;
  *   <caption>表：端点 → 角色对照表</caption>
  *   <tr><th>角色</th><th>权限范围</th><th>典型端点</th></tr>
  *   <tr><td>{@link #OPERATOR}</td><td>运维操作（白名单查询、提现申请、提现执行、托管余额查询、
- *       提现异常只读报告）</td>
+ *       提现异常只读报告、归集状态/异常只读）</td>
  *       <td>{@code /whitelist/check}、{@code /withdrawal/request}、
  *           {@code /withdrawal/execute}、{@code /custody/balance}、
- *           {@code /withdrawal/anomalies}</td></tr>
- *   <tr><td>{@link #ADMIN}</td><td>管理操作（白名单管理、托管再平衡；提现异常只读报告）</td>
+ *           {@code /withdrawal/anomalies}、{@code /custody/sweep/*}、
+ *           {@code /custody/sweeps/anomalies}</td></tr>
+ *   <tr><td>{@link #ADMIN}</td><td>管理操作（白名单管理、托管再平衡、手工归集；只读报告）</td>
  *       <td>{@code /whitelist/add}、{@code /whitelist/remove}、
- *           {@code /custody/rebalance}、{@code /withdrawal/anomalies}</td></tr>
+ *           {@code /custody/rebalance}、{@code /custody/sweep}、
+ *           {@code /withdrawal/anomalies}、{@code /custody/sweeps/anomalies}</td></tr>
  *   <tr><td>{@link #APPROVER}</td><td>审批操作（提现审批、拒绝）</td>
  *       <td>{@code /withdrawal/approve}、{@code /withdrawal/reject}</td></tr>
  * </table>
