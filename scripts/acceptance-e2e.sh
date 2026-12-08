@@ -83,14 +83,21 @@ call() {
 }
 
 json_get() {
-  python -c 'import json,sys
-try:
-    d=json.load(sys.stdin)
-except Exception:
-    sys.exit(0)
-for k in sys.argv[1:]:
-    if isinstance(d,dict) and k in d and d[k] not in (None,""):
-        print(d[k]); break' "$@" <<<"$RESP_BODY" 2>/dev/null
+  # 只解析顶层字符串字段（本脚本用到 id / merchantId）。不依赖 python/jq：
+  # 离线交付机可能只有 curl/openssl；硬编码 python 会把 201 成功响应误判为 FAIL
+  # （2026-12-08 离线演练实测：python 不存在，PAYMENT_ID 为空，后续三步被跳过）。
+  local key val
+  for key in "$@"; do
+    val="$(printf '%s' "$RESP_BODY" \
+      | grep -o "\"$key\"[[:space:]]*:[[:space:]]*\"[^\"]*\"" \
+      | head -1 \
+      | cut -d'"' -f4)"
+    if [ -n "$val" ]; then
+      printf '%s\n' "$val"
+      return 0
+    fi
+  done
+  return 0
 }
 
 PASS=0; FAIL=0

@@ -19,6 +19,8 @@
 # 边界（诚实声明）：
 #   · 本演练**不启动 Docker**，走「预构建 jar + 裸进程」安装路径
 #     （compose 路径的 nexus-* 服务是 `build:` 从源码构建，离线机装不出 ⇒ 必须走 jar 路径）；
+#   · 只起 gateway 单进程：启动参数关闭下游服务/Redis 健康指标，否则 /actuator/health
+#     会被未启动的依赖拖到分钟级，readiness 探针超时（2026-12-08 实测）；
 #   · 仍为 sandbox profile + 文件型 H2 + mock 连接器 ⇒ 无真实链上转账 / 真实 L1；
 #   · 「真断网」未模拟（脚本本身不联网，但宿主机网络未断）——这一条由交付方在真断网环境复测。
 # ============================================================================
@@ -93,11 +95,16 @@ JWT_SECRET="${NEX_DRILL_JWT_SECRET:-offline-drill-jwt-secret-0123456789abcdef}"
 SIGNING_SECRET="${NEX_DRILL_SIGNING_SECRET:-sandbox-signing-secret-do-not-use-in-prod}"
 TOKEN="offline-drill-metrics-token"
 
+# 单 jar 离线路径只起 gateway；wallet/signing/chain-node 与本地 Redis 均未启动。
+# 不关闭这些健康指标时，/actuator/health 会被 Feign/Lettuce 超时拖到分钟级，
+# 下方 curl -m 3 的 readiness 永远超时（2026-12-08 实测）。
 JWT_SECRET="$JWT_SECRET" NEXUS_REQUEST_SIGNING_SECRET="$SIGNING_SECRET" \
 "$JAVA_BIN" -Xmx512m -jar "$GATE_JAR" \
   --spring.profiles.active=sandbox \
   --server.port="$PORT" --server.address=127.0.0.1 \
   --nexus.settlement.enabled=false \
+  --nexus.health.downstream-indicators.enabled=false \
+  --management.health.redis.enabled=false \
   --spring.jpa.hibernate.ddl-auto=update \
   --spring.datasource.url="jdbc:h2:file:$DB_DIR/nexus_gateway;MODE=MySQL" \
   >"$WORK/app.log" 2>&1 &
