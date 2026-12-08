@@ -54,6 +54,13 @@ public class CustodySweepService {
     @Value("${nexus.custody.ledger-mode:true}")
     private boolean ledgerMode = true;
 
+    /**
+     * 冷钱包上限的显式配置（CustodyPolicy 未装配/未配置 cap 时的兜底）。
+     * 两者都没有时 sweep 直接 fail-closed，不再静默跳过 cap 闸门。
+     */
+    @Value("${nexus.custody.cold-wallet-cap:}")
+    private String coldCapText = "";
+
     private final CustodySweepIntentRepository intentRepository;
     private final CustodyLedgerService ledgerService;
     private final DefaultCustodyService custodyService;
@@ -80,12 +87,14 @@ public class CustodySweepService {
                             String asset,
                             String chainTxHash,
                             String reason,
+                            String createdBy,
                             LocalDateTime updatedAt) {
         static SweepView from(CustodySweepIntentEntity entity) {
             return new SweepView(entity.getRequestId(),
                     entity.getStatus() == null ? null : entity.getStatus().name(),
                     entity.getColdAddress(), entity.getAmount(), entity.getAsset(),
-                    entity.getChainTxHash(), entity.getReason(), entity.getUpdatedAt());
+                    entity.getChainTxHash(), entity.getReason(), entity.getCreatedBy(),
+                    entity.getUpdatedAt());
         }
     }
 
@@ -95,6 +104,14 @@ public class CustodySweepService {
      * @throws CustodyTransferUnverifiedException 链上结果不明（分录保持 POSTED）
      */
     public SweepView sweep(String requestId, String coldAddress, BigDecimal amount) {
+        return sweep(requestId, coldAddress, amount, "wallet-service");
+    }
+
+    /**
+     * @param createdBy 发起人标识（审计；controller 传 JWT subject）
+     */
+    public SweepView sweep(String requestId, String coldAddress, BigDecimal amount,
+                           String createdBy) {
         if (!ledgerMode) {
             throw new IllegalStateException(
                     "custody sweep requires nexus.custody.ledger-mode=true");
@@ -105,8 +122,10 @@ public class CustodySweepService {
                             + " must not hold database locks");
         }
         validate(requestId, coldAddress, amount);
+        BigDecimal coldCap = resolveColdCap();
 
-        CustodySweepIntentEntity intent = begin(requestId, coldAddress, amount);
+        CustodySweepIntentEntity intent =
+                beginWithRetry(requestId, coldAddress, amount, createdBy);
         switch (intent.getStatus()) {
             case COMPLETED:
             case FAILED:
@@ -129,16 +148,17 @@ public class CustodySweepService {
 
         CustodyLedgerService.SweepResult posted;
         try {
-            posted = postLedger(requestId, amount);
+            posted = postLedger(requestId, amount, coldCap);
         } catch (RuntimeException e) {
-            // 抢占后、记账前失败：没有链上调用，也没有分录；把意图落 FAILED 避免永久 EXECUTING。
+            // 抢占后、记账失败：提交结果可能歧义（COMMIT 异常时分录可能已成功），
+            // 因此必须 reverse=true：无分录时 reverse 安全返回 NOT_FOUND；
+            // 有分录时正确冲正；冲正也失败则保留 EXECUTING 由 anomalies 暴露。
             try {
-                markFailed(requestId, "ledger posting failed: " + e.getMessage(), false);
+                markFailed(requestId, "ledger posting failed: " + e.getMessage(), true);
             } catch (RuntimeException markFailure) {
                 e.addSuppressed(markFailure);
-                log.error("CRITICAL: sweep ledger posting failed and FAILED marking also failed;"
-                        + " intent stays EXECUTING without ledger legs: requestId={}",
-                        requestId, markFailure);
+                log.error("CRITICAL: sweep ledger posting failed and rollback marking also failed;"
+                        + " intent stays EXECUTING: requestId={}", requestId, markFailure);
             }
             throw e;
         }
@@ -154,7 +174,7 @@ public class CustodySweepService {
             // 账本腿已存在但意图从未被 claimed：数据不一致，不广播、不冲正，交人工。
             markUnverified(requestId,
                     "ledger sweep legs already posted without a claimed intent;"
-                            + " refusing to broadcast, manual reconciliation required");
+                            + " refusing to broadcast, manual reconciliation required", null);
             throw new IllegalStateException(
                     "sweep ledger legs already posted for " + requestId
                             + " without a claimed intent; manual reconciliation required");
@@ -163,8 +183,23 @@ public class CustodySweepService {
         String txHash;
         try {
             txHash = custodyService.executeSweepOnChain(coldAddress, amount, requestId);
+        } catch (CustodyTransferAwaitingApprovalException e) {
+            // 审批仍 OPEN：不能冲正（批准后会真的转账）。两腿保持 POSTED，转 UNVERIFIED，
+            // 由 anomalies 暴露 approvalId；人工必须驳回或按审批结果处置。
+            try {
+                markUnverified(requestId,
+                        "signing approval still open: approvalId=" + e.getApprovalId()
+                                + "; do not retry, reject or reconcile the approval", null);
+            } catch (RuntimeException markFailure) {
+                e.addSuppressed(markFailure);
+            }
+            throw e;
         } catch (CustodyTransferUnverifiedException e) {
-            markUnverified(requestId, e.getMessage());
+            try {
+                markUnverified(requestId, e.getMessage(), null);
+            } catch (RuntimeException markFailure) {
+                e.addSuppressed(markFailure);
+            }
             throw e;
         } catch (RuntimeException e) {
             try {
@@ -187,8 +222,7 @@ public class CustodySweepService {
             try {
                 markUnverified(requestId,
                         "on-chain succeeded but completion write failed: "
-                                + completionFailure.getMessage()
-                                + "; txHash=" + txHash);
+                                + completionFailure.getMessage(), txHash);
             } catch (RuntimeException markFailure) {
                 completionFailure.addSuppressed(markFailure);
                 log.error("CRITICAL: sweep on-chain succeeded but both completion and"
@@ -222,6 +256,14 @@ public class CustodySweepService {
         if (requestId == null || requestId.isBlank() || requestId.length() > 64) {
             throw new IllegalArgumentException("requestId is required (max 64 chars)");
         }
+        if (!requestId.equals(requestId.trim())) {
+            throw new IllegalArgumentException(
+                    "requestId must not contain leading/trailing whitespace");
+        }
+        if (!requestId.matches("[A-Za-z0-9._:-]+")) {
+            throw new IllegalArgumentException(
+                    "requestId may only contain A-Z a-z 0-9 . _ : -");
+        }
         if (coldAddress == null || coldAddress.isBlank()) {
             throw new IllegalArgumentException("cold wallet address is required");
         }
@@ -230,12 +272,68 @@ public class CustodySweepService {
             throw new IllegalArgumentException(
                     "cold wallet address is not a valid base58 NEX address");
         }
+        // 防御性：若策略里配置了冷钱包地址，手工归集不得转去别的地址。
+        if (custodyPolicy != null && custodyPolicy.getColdWalletAddress() != null
+                && !custodyPolicy.getColdWalletAddress().isBlank()
+                && !custodyPolicy.getColdWalletAddress().equals(coldAddress)) {
+            throw new IllegalArgumentException(
+                    "cold address must match the configured custody coldWalletAddress");
+        }
         if (amount == null || amount.compareTo(BigDecimal.ZERO) <= 0) {
             throw new IllegalArgumentException("amount must be positive");
         }
+        // 与 DECIMAL(36,18) 对齐：超过 18 位小数或 18 位整数会让各列独立舍入，
+        // 破坏 余额 = sum(POSTED) 的闭合。
+        if (amount.scale() > 18 || amount.precision() - amount.scale() > 18) {
+            throw new IllegalArgumentException(
+                    "amount exceeds DECIMAL(36,18): at most 18 integer and 18 fractional digits");
+        }
     }
 
-    private CustodySweepIntentEntity begin(String requestId, String coldAddress, BigDecimal amount) {
+    /**
+     * 并发同 requestId 首次创建时，两个事务都可能看不到行并尝试 INSERT。
+     * 唯一键会拒绝后提交者；这里短重试，第二次能看到已提交的意图，从而走幂等短路。
+     */
+    private CustodySweepIntentEntity beginWithRetry(String requestId, String coldAddress,
+                                                    BigDecimal amount, String createdBy) {
+        RuntimeException last = null;
+        for (int attempt = 0; attempt < 5; attempt++) {
+            try {
+                return begin(requestId, coldAddress, amount, createdBy);
+            } catch (RuntimeException e) {
+                if (!isUniqueViolation(e)) {
+                    throw e;
+                }
+                last = e;
+                try {
+                    Thread.sleep(25L);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw e;
+                }
+            }
+        }
+        throw last;
+    }
+
+    private static boolean isUniqueViolation(Throwable failure) {
+        for (Throwable current = failure; current != null; current = current.getCause()) {
+            if (current instanceof org.springframework.dao.DataIntegrityViolationException) {
+                return true;
+            }
+            String message = current.getMessage();
+            if (message != null
+                    && (message.contains("Unique index")
+                    || message.contains("Duplicate entry")
+                    || message.contains("PRIMARY_KEY"))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private CustodySweepIntentEntity begin(String requestId, String coldAddress, BigDecimal amount,
+                                           String createdBy) {
         return inNewTransaction(() -> {
             Optional<CustodySweepIntentEntity> existing =
                     intentRepository.findForUpdate(requestId);
@@ -257,18 +355,44 @@ public class CustodySweepService {
             intent.setColdAddress(coldAddress);
             intent.setAmount(amount);
             intent.setAsset(custodyAsset);
+            intent.setCreatedBy(createdBy == null || createdBy.isBlank()
+                    ? "wallet-service" : createdBy.trim());
             intent.setStatus(CustodySweepIntentEntity.SweepStatus.PENDING);
             return intentRepository.save(intent);
         });
     }
 
-    private CustodyLedgerService.SweepResult postLedger(String requestId, BigDecimal amount) {
-        BigDecimal coldCap = custodyPolicy == null ? null : custodyPolicy.getColdWalletCap();
+    /** protected：测试子类可注入失败，验证「不过账→不广播」分支。 */
+    protected CustodyLedgerService.SweepResult postLedger(String requestId, BigDecimal amount,
+                                                         BigDecimal coldCap) {
         return inNewTransaction(() ->
                 ledgerService.postHotToColdSweep(requestId, amount, custodyAsset, coldCap));
     }
 
-    private void complete(String requestId, String txHash) {
+    /**
+     * cap 必须显式配置（策略或 nexus.custody.cold-wallet-cap），否则拒绝归集。
+     * 旧实现 cap=null 时静默跳过，等于把声明的风控闸门关掉。
+     */
+    private BigDecimal resolveColdCap() {
+        BigDecimal policyCap = custodyPolicy == null ? null : custodyPolicy.getColdWalletCap();
+        if (policyCap != null) {
+            return policyCap;
+        }
+        if (coldCapText != null && !coldCapText.isBlank()) {
+            try {
+                return new BigDecimal(coldCapText.trim());
+            } catch (NumberFormatException e) {
+                throw new IllegalStateException(
+                        "invalid nexus.custody.cold-wallet-cap: " + coldCapText);
+            }
+        }
+        throw new IllegalStateException(
+                "cold wallet cap is not configured: set nexus.custody.cold-wallet-cap"
+                        + " (or CustodyPolicy.coldWalletCap); refusing manual sweep (fail-closed)");
+    }
+
+    /** protected：测试子类可注入失败，验证「链上成功但落库失败→UNVERIFIED」分支。 */
+    protected void complete(String requestId, String txHash) {
         inNewTransaction(() -> {
             CustodySweepIntentEntity intent = intentRepository.findForUpdate(requestId)
                     .orElseThrow(() -> new IllegalStateException(
@@ -279,6 +403,11 @@ public class CustodySweepService {
             if (intent.getStatus() != CustodySweepIntentEntity.SweepStatus.EXECUTING) {
                 throw new IllegalStateException(
                         "sweep is not EXECUTING: " + intent.getStatus());
+            }
+            if (!ledgerService.hasPostedSweepPair(requestId)) {
+                throw new IllegalStateException(
+                        "sweep ledger legs are missing or not POSTED; refusing to mark COMPLETED: "
+                                + requestId);
             }
             ledgerService.attachSweepTxHash(requestId, txHash);
             intent.setStatus(CustodySweepIntentEntity.SweepStatus.COMPLETED);
@@ -291,7 +420,7 @@ public class CustodySweepService {
         });
     }
 
-    private void markUnverified(String requestId, String reason) {
+    private void markUnverified(String requestId, String reason, String knownTxHash) {
         inNewTransaction(() -> {
             CustodySweepIntentEntity intent = intentRepository.findForUpdate(requestId)
                     .orElseThrow(() -> new IllegalStateException(
@@ -305,6 +434,9 @@ public class CustodySweepService {
             }
             intent.setStatus(CustodySweepIntentEntity.SweepStatus.UNVERIFIED);
             intent.setReason(truncate(reason));
+            if (knownTxHash != null && !knownTxHash.isBlank()) {
+                intent.setChainTxHash(knownTxHash);
+            }
             intent.setUpdatedAt(LocalDateTime.now());
             intentRepository.save(intent);
             log.error("CRITICAL: custody sweep unverified; ledger legs remain POSTED:"
@@ -331,7 +463,8 @@ public class CustodySweepService {
                         "sweep is not EXECUTING: " + intent.getStatus());
             }
             if (reverseLedger) {
-                ledgerService.reverseHotToColdSweep(requestId, reason);
+                // ledger.reason 列 512；先截断，避免超长错误文本让冲正事务整体回滚。
+                ledgerService.reverseHotToColdSweep(requestId, truncate(reason, 512));
             }
             intent.setStatus(CustodySweepIntentEntity.SweepStatus.FAILED);
             intent.setReason(truncate(reason));
@@ -356,9 +489,13 @@ public class CustodySweepService {
     }
 
     private static String truncate(String value) {
+        return truncate(value, 1024);
+    }
+
+    private static String truncate(String value, int max) {
         if (value == null) {
             return null;
         }
-        return value.length() <= 1024 ? value : value.substring(0, 1024);
+        return value.length() <= max ? value : value.substring(0, max);
     }
 }

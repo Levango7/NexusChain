@@ -310,7 +310,10 @@ public class WalletController {
             @RequestParam("requestId") String requestId,
             @RequestParam("address") String address,
             @RequestParam("amount") BigDecimal amount) {
-        return custodySweepService.sweep(requestId, address, amount);
+        var authentication = SecurityContextHolder.getContext().getAuthentication();
+        String operator = authentication == null || authentication.getName() == null
+                ? "unknown" : authentication.getName();
+        return custodySweepService.sweep(requestId, address, amount, operator);
     }
 
     /** 归集状态查询（只读）。 */

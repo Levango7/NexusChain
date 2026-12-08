@@ -62,6 +62,9 @@ public class CustodySweepIntentEntity {
     @Column(name = "reason", length = 1024)
     private String reason;
 
+    @Column(name = "created_by", nullable = false, length = 64)
+    private String createdBy;
+
     @Column(name = "executed_at")
     private LocalDateTime executedAt;
 
@@ -111,6 +114,9 @@ public class CustodySweepIntentEntity {
 
     public String getReason() { return reason; }
     public void setReason(String reason) { this.reason = reason; }
+
+    public String getCreatedBy() { return createdBy; }
+    public void setCreatedBy(String createdBy) { this.createdBy = createdBy; }
 
     public LocalDateTime getExecutedAt() { return executedAt; }
     public void setExecutedAt(LocalDateTime executedAt) { this.executedAt = executedAt; }

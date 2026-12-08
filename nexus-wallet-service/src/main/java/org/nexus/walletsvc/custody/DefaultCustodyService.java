@@ -405,8 +405,10 @@ public class DefaultCustodyService implements CustodyService {
             log.error("Fail-closed: on-chain transfer awaiting manual signing approval; aborting custodial "
                             + "transfer (rollback): requestKey={}, approvalId={}, type={}, address={}, amount={}",
                     request.getRequestId(), approvalId, type, address, amount);
-            throw new IllegalStateException("on-chain transfer awaiting signing approval: approvalId="
-                    + approvalId + " (rollback, no auto-retry)");
+            throw new CustodyTransferAwaitingApprovalException(
+                    "on-chain transfer awaiting signing approval: approvalId="
+                            + approvalId + " (rollback, no auto-retry)",
+                    request.getRequestId(), approvalId);
         }
         if (status == WalletTransactionResult.Status.EXECUTED_UNVERIFIED) {
             recordPendingTransfer(request, PendingStatus.VERIFY_REQUIRED, approvalId,
@@ -422,10 +424,26 @@ public class DefaultCustodyService implements CustodyService {
         }
         String txHash = result == null ? null : result.getTxHash();
         if (txHash == null || txHash.isEmpty()) {
-            log.error("Fail-closed: on-chain transfer failed ({}); aborting custodial transfer type={}, address={}, amount={}",
+            // 只有 gateway 显式 confirmedNotExecuted=true 才能按「确定未动账」回滚；
+            // FAILED/unknown 且未确认的，钱可能在广播之后才失败，必须走 UNVERIFIED。
+            boolean confirmedNotExecuted = result != null && result.isConfirmedNotExecuted();
+            if (!confirmedNotExecuted) {
+                recordPendingTransfer(request, PendingStatus.VERIFY_REQUIRED, approvalId,
+                        "结果未确认未动账（confirmedNotExecuted=false），钱可能已出；余额保持，禁止自动重试，需人工核对。"
+                                + (error == null ? "" : " error=" + error));
+                log.error("Unverified: on-chain transfer returned no txHash without confirmedNotExecuted;"
+                                + " custody balances are NOT rolled back: requestKey={}, type={}, address={}, amount={}, status={}, error={}",
+                        request.getRequestId(), type, address, amount, status, error);
+                throw new CustodyTransferUnverifiedException(
+                        "on-chain transfer outcome not confirmed as not-executed (status=" + status
+                                + (error == null ? "" : ", error=" + error)
+                                + "); custody balances kept, manual chain check required",
+                        request.getRequestId(), approvalId);
+            }
+            log.error("Fail-closed: on-chain transfer confirmed not executed ({}); aborting custodial transfer type={}, address={}, amount={}",
                     error, type, address, amount);
             throw new IllegalStateException(
-                    "on-chain transfer failed: " + error + " (rollback)");
+                    "on-chain transfer failed (confirmed not executed): " + error + " (rollback)");
         }
         return txHash;
     }

@@ -8,6 +8,7 @@ import org.nexus.sdk.wallet.WalletTransactionRequest;
 import org.nexus.sdk.wallet.WalletTransactionResult;
 import org.nexus.walletsvc.custody.CustodyLedgerService;
 import org.nexus.walletsvc.custody.CustodySweepService;
+import org.nexus.walletsvc.custody.CustodyTransferAwaitingApprovalException;
 import org.nexus.walletsvc.custody.CustodyTransferUnverifiedException;
 import org.nexus.walletsvc.execution.OnChainExecutionClient;
 import org.nexus.walletsvc.entity.CustodyBalanceEntity;
@@ -23,6 +24,12 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
 import java.math.BigDecimal;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -43,7 +50,8 @@ import static org.mockito.Mockito.when;
 @SpringBootTest(properties = {
         "spring.datasource.url=jdbc:h2:mem:nexus_wallet_sweep_it;DB_CLOSE_DELAY=-1;"
                 + "DB_CLOSE_ON_EXIT=FALSE;MODE=MySQL",
-        "nexus.custody.ledger-mode=true"
+        "nexus.custody.ledger-mode=true",
+        "nexus.custody.cold-wallet-cap=1000000"
 })
 @ActiveProfiles("test")
 class CustodySweepServiceTest {
@@ -147,13 +155,15 @@ class CustodySweepServiceTest {
     }
 
     @Test
-    @DisplayName("链上确定失败：两腿 REVERSED、余额恢复、状态 FAILED")
+    @DisplayName("链上确定失败（confirmedNotExecuted=true）：两腿 REVERSED、余额恢复、FAILED")
     void definiteChainFailureReversesLedger() {
         bootstrapHot("1000");
+        WalletTransactionResult confirmedFailure = new WalletTransactionResult(
+                null, WalletTransactionResult.Status.FAILED,
+                0, "gateway unreachable", false);
+        confirmedFailure.setConfirmedNotExecuted(true);
         when(executionClient.execute(any(WalletTransactionRequest.class)))
-                .thenReturn(new WalletTransactionResult(
-                        null, WalletTransactionResult.Status.FAILED,
-                        0, "gateway unreachable", false));
+                .thenReturn(confirmedFailure);
 
         assertThrows(IllegalStateException.class,
                 () -> sweepService.sweep("SW-IT-3", COLD_ADDR, new BigDecimal("300")));
@@ -196,6 +206,113 @@ class CustodySweepServiceTest {
     }
 
     @Test
+    @DisplayName("AWAITING_APPROVAL：两腿保持 POSTED、状态 UNVERIFIED、审批 ID 留痕、不二次广播")
+    void awaitingApprovalKeepsLedgerPosted() {
+        bootstrapHot("1000");
+        when(executionClient.execute(any(WalletTransactionRequest.class)))
+                .thenReturn(new WalletTransactionResult(
+                        null, WalletTransactionResult.Status.AWAITING_APPROVAL,
+                        0, null, false, "APR-SW-2"));
+
+        assertThrows(CustodyTransferAwaitingApprovalException.class,
+                () -> sweepService.sweep("SW-IT-6", COLD_ADDR, new BigDecimal("300")));
+
+        CustodySweepService.SweepView view = sweepService.get("SW-IT-6").orElseThrow();
+        assertEquals("UNVERIFIED", view.status());
+        assertTrue(view.reason().contains("APR-SW-2"), view.reason());
+        assertEquals(0, new BigDecimal("700").compareTo(balance("HOT")));
+        assertEquals(0, new BigDecimal("300").compareTo(balance("COLD")));
+        assertEquals(CustodyLedgerStatus.POSTED, entryRepository
+                .findByEntryKey("SWEEP_OUT:SW-IT-6").orElseThrow().getStatus());
+    }
+
+    @Test
+    @DisplayName("FAILED 但 confirmedNotExecuted=false：不得冲正，保持 POSTED → UNVERIFIED")
+    void unconfirmedFailureKeepsLedgerPosted() {
+        bootstrapHot("1000");
+        when(executionClient.execute(any(WalletTransactionRequest.class)))
+                .thenReturn(new WalletTransactionResult(
+                        null, WalletTransactionResult.Status.FAILED,
+                        0, "no confirmation", false));
+
+        assertThrows(CustodyTransferUnverifiedException.class,
+                () -> sweepService.sweep("SW-IT-7", COLD_ADDR, new BigDecimal("300")));
+
+        assertEquals("UNVERIFIED",
+                sweepService.get("SW-IT-7").orElseThrow().status());
+        assertEquals(0, new BigDecimal("700").compareTo(balance("HOT")));
+        assertEquals(0, new BigDecimal("300").compareTo(balance("COLD")));
+        assertEquals(CustodyLedgerStatus.POSTED, entryRepository
+                .findByEntryKey("SWEEP_OUT:SW-IT-7").orElseThrow().getStatus());
+    }
+
+    @Test
+    @DisplayName("冷钱包 cap 超限：FAILED、不动余额、不调用链上")
+    void coldCapExceededFailsBeforeBroadcast() {
+        ledgerService.bootstrap("HOT", "NEX", new BigDecimal("2000000"),
+                "sweep-it", OPERATOR, APPROVER);
+
+        CustodySweepService.SweepView view =
+                sweepService.sweep("SW-IT-8", COLD_ADDR, new BigDecimal("1500000"));
+
+        assertEquals("FAILED", view.status());
+        assertTrue(view.reason().contains("cold wallet cap"), view.reason());
+        assertEquals(0, new BigDecimal("2000000").compareTo(balance("HOT")));
+        assertEquals(0, BigDecimal.ZERO.compareTo(balance("COLD")));
+        assertTrue(entryRepository.findByEntryKey("SWEEP_OUT:SW-IT-8").isEmpty());
+        verify(executionClient, never()).execute(any(WalletTransactionRequest.class));
+    }
+
+    @Test
+    @DisplayName("并发同 requestId：只广播一次，最终 COMPLETED")
+    void concurrentSameRequestIdBroadcastsOnce() throws Exception {
+        bootstrapHot("1000");
+        when(executionClient.execute(any(WalletTransactionRequest.class)))
+                .thenReturn(new WalletTransactionResult(
+                        "0xconcurrentHash", WalletTransactionResult.Status.SUCCESS,
+                        0, null, false));
+
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        CountDownLatch start = new CountDownLatch(1);
+        Callable<CustodySweepService.SweepView> task = () -> {
+            start.await(5, TimeUnit.SECONDS);
+            return sweepService.sweep("SW-IT-11", COLD_ADDR, new BigDecimal("300"));
+        };
+        Future<CustodySweepService.SweepView> first = pool.submit(task);
+        Future<CustodySweepService.SweepView> second = pool.submit(task);
+        start.countDown();
+        first.get(30, TimeUnit.SECONDS);
+        second.get(30, TimeUnit.SECONDS);
+        pool.shutdownNow();
+
+        verify(executionClient, times(1)).execute(any(WalletTransactionRequest.class));
+        assertEquals("COMPLETED", sweepService.get("SW-IT-11").orElseThrow().status());
+        assertEquals(0, new BigDecimal("700").compareTo(balance("HOT")));
+    }
+
+    @Test
+    @DisplayName("输入校验：非法地址/零金额/超精度/空白 requestId 均拒绝")
+    void invalidInputsRejected() {
+        bootstrapHot("1000");
+
+        assertThrows(IllegalArgumentException.class,
+                () -> sweepService.sweep("SW-BAD-1", "not-an-address", new BigDecimal("100")));
+        assertThrows(IllegalArgumentException.class,
+                () -> sweepService.sweep("SW-BAD-2", COLD_ADDR, BigDecimal.ZERO));
+        assertThrows(IllegalArgumentException.class,
+                () -> sweepService.sweep("SW-BAD-3", COLD_ADDR,
+                        new BigDecimal("0.1234567890123456789")));
+        assertThrows(IllegalArgumentException.class,
+                () -> sweepService.sweep(" SW-BAD-4", COLD_ADDR, new BigDecimal("100")));
+
+        assertTrue(intentRepository.findById("SW-BAD-1").isEmpty());
+        assertTrue(intentRepository.findById("SW-BAD-2").isEmpty());
+        assertTrue(intentRepository.findById("SW-BAD-3").isEmpty());
+        assertTrue(intentRepository.findById(" SW-BAD-4").isEmpty());
+        verify(executionClient, never()).execute(any(WalletTransactionRequest.class));
+    }
+
+    @Test
     @DisplayName("同一 requestId 参数不一致：fail-closed")
     void requestIdParameterMismatchFails() {
         bootstrapHot("1000");
@@ -223,6 +340,8 @@ class CustodySweepServiceTest {
         CustodySweepService.SweepView completed =
                 walletController.sweepToCold("SW-CTRL-1", COLD_ADDR, new BigDecimal("300"));
         assertEquals("COMPLETED", completed.status());
+        assertEquals("it-admin", completed.createdBy(),
+                "归集意图必须记录发起 ADMIN 的 JWT subject");
         assertEquals(200, walletController.sweepStatus("SW-CTRL-1").getStatusCode().value());
         assertEquals(404, walletController.sweepStatus("UNKNOWN").getStatusCode().value());
         assertTrue(walletController.sweepAnomalies().isEmpty());

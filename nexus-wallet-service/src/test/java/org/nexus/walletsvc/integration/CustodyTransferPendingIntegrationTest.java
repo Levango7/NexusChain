@@ -14,6 +14,7 @@ import org.nexus.walletsvc.entity.CustodyTransferPendingEntity.PendingStatus;
 import org.nexus.walletsvc.execution.OnChainExecutionClient;
 import org.nexus.walletsvc.repository.CustodyBalanceRepository;
 import org.nexus.walletsvc.repository.CustodyTransferPendingRepository;
+import org.nexus.walletsvc.testsupport.WalletResults;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -148,10 +149,9 @@ class CustodyTransferPendingIntegrationTest {
     }
 
     @Test
-    @DisplayName("确定失败（无哈希 FAILED）：余额回滚且不登记待处置")
+    @DisplayName("确定失败（FAILED + confirmedNotExecuted=true）：余额回滚且不登记待处置")
     void definiteFailure_rollsBackAndRecordsNothing() {
-        stubExecuteResult(new WalletTransactionResult(null,
-                WalletTransactionResult.Status.FAILED, 0, "gateway unreachable", false));
+        stubExecuteResult(WalletResults.confirmedFailure("gateway unreachable"));
 
         assertThrows(IllegalStateException.class,
                 () -> custodyService.depositToCold(COLD_ADDR, SWEEP_AMOUNT));
@@ -159,6 +159,21 @@ class CustodyTransferPendingIntegrationTest {
         assertEquals(0, HOT_START.compareTo(hotFromDb()));
         assertEquals(0, BigDecimal.ZERO.compareTo(coldFromDb()));
         assertEquals(0L, pendingRepository.count());
+    }
+
+    @Test
+    @DisplayName("FAILED 但未确认未动账：保持余额提交并登记 VERIFY_REQUIRED")
+    void unconfirmedFailure_keepsBalanceAndRecordsVerify() {
+        stubExecuteResult(new WalletTransactionResult(null,
+                WalletTransactionResult.Status.FAILED, 0, "gateway did not confirm not-executed", false));
+
+        assertThrows(CustodyTransferUnverifiedException.class,
+                () -> custodyService.depositToCold(COLD_ADDR, SWEEP_AMOUNT));
+
+        // 不能证明没出账：按「可能已出」保持余额调整，并登记人工核对
+        assertEquals(0, new BigDecimal("600").compareTo(hotFromDb()));
+        assertEquals(0, SWEEP_AMOUNT.compareTo(coldFromDb()));
+        assertEquals(1L, pendingRepository.countByStatus(PendingStatus.VERIFY_REQUIRED));
     }
 
     @Test

@@ -13,6 +13,7 @@ import org.nexus.walletsvc.entity.CustodyBalanceEntity;
 import org.nexus.walletsvc.execution.OnChainExecutionClient;
 import org.nexus.walletsvc.repository.CustodyBalanceRepository;
 import org.nexus.walletsvc.repository.CustodyTransferPendingRepository;
+import org.nexus.walletsvc.testsupport.WalletResults;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
@@ -113,8 +114,8 @@ class CustodyRebalanceRollbackIT {
     @Test
     @DisplayName("sweep 确定失败：事务回滚，余额复原（修复前会留下「钱没出、账已动」）")
     void sweepFailed_rollsBackBalances() {
-        when(executionClient.execute(any())).thenReturn(new WalletTransactionResult(
-                null, WalletTransactionResult.Status.FAILED, 0, "gateway unreachable", false));
+        when(executionClient.execute(any()))
+                .thenReturn(WalletResults.confirmedFailure("gateway unreachable"));
 
         assertThrows(IllegalStateException.class,
                 () -> custodyService.rebalance(WalletTier.COLD));

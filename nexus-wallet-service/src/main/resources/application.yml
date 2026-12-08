@@ -151,6 +151,9 @@ nexus:
     ledger-mode: ${NEX_CUSTODY_LEDGER_MODE:true}
     # Phase 1 仅启用 NEX；分录层已带 asset，未来多资产需重建投影表。
     asset: ${NEX_CUSTODY_ASSET:NEX}
+    # 手工 HOT→COLD 归集（POST /custody/sweep）的冷钱包上限（NEX）。
+    # 未配置且 CustodyPolicy 也没有 coldWalletCap 时，sweep 直接 fail-closed。
+    cold-wallet-cap: ${NEX_CUSTODY_COLD_WALLET_CAP:}
     # 账本完整性只读监控（2026-12-06）：校验 balance = sum(POSTED entries)。
     # 漂移只记 CRITICAL + metric，绝不自动改余额（修复走人工核对 + ADJUSTMENT）。
     # 仅 ledger-mode=true 时运行；行锁读避免并发扣账造成瞬时假漂移。

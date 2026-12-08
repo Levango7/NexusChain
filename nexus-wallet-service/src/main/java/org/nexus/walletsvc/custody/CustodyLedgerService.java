@@ -364,6 +364,19 @@ public class CustodyLedgerService {
         }
     }
 
+    /** 同一 requestId 的两腿 SWEEP 分录是否都已 POSTED（complete 前的最后校验）。 */
+    public boolean hasPostedSweepPair(String requestId) {
+        return isPostedSweepEntry(sweepOutKey(requestId))
+                && isPostedSweepEntry(sweepInKey(requestId));
+    }
+
+    private boolean isPostedSweepEntry(String entryKey) {
+        return entryRepository.findByEntryKey(entryKey)
+                .map(entry -> CustodyLedgerStatus.POSTED.equals(entry.getStatus())
+                        && CustodyLedgerEntryType.SWEEP.equals(entry.getEntryType()))
+                .orElse(false);
+    }
+
     /**
      * 归集确定失败后的冲正：两腿分录置 REVERSED + 恢复 HOT/COLD 余额（同一事务）。
      *
@@ -404,6 +417,9 @@ public class CustodyLedgerService {
                 || !CustodyLedgerStatus.POSTED.equals(in.getStatus())
                 || !CustodyLedgerEntryType.SWEEP.equals(out.getEntryType())
                 || !CustodyLedgerEntryType.SWEEP.equals(in.getEntryType())
+                || !TIER_HOT.equals(out.getTier())
+                || !TIER_COLD.equals(in.getTier())
+                || out.getAsset() == null || !out.getAsset().equals(in.getAsset())
                 || out.getAmount().signum() >= 0
                 || in.getAmount() == null || in.getAmount().signum() <= 0
                 || out.getAmount().negate().compareTo(in.getAmount()) != 0) {
@@ -416,6 +432,10 @@ public class CustodyLedgerService {
                     "cannot reverse sweep: COLD balance " + currentCold + " < " + amount);
         }
         String note = "reversed: " + (reason == null || reason.isBlank() ? "sweep failed" : reason);
+        if (note.length() > 512) {
+            // ledger.reason 列为 VARCHAR(512)；超长会让整个冲正事务回滚。
+            note = note.substring(0, 512);
+        }
         out.setStatus(CustodyLedgerStatus.REVERSED);
         out.setReason(note);
         entryRepository.save(out);

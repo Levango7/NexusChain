@@ -1,5 +1,7 @@
 package org.nexus.walletsvc.controller;
 
+import org.nexus.walletsvc.custody.CustodyTransferAwaitingApprovalException;
+import org.nexus.walletsvc.custody.CustodyTransferUnverifiedException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
@@ -72,6 +74,39 @@ public class GlobalExceptionHandler {
     public ResponseEntity<Object> handleAccessDenied(AccessDeniedException e) {
         log.warn("Access denied: {}", e.getMessage());
         return error(HttpStatus.FORBIDDEN, "Forbidden");
+    }
+
+    /**
+     * 托管归集「结果不明/可能已广播」（409）：调用方必须按同一 requestId 查询，
+     * 绝不能换新 ID 重试。此前落入兜底 500，调用方只看得到 Internal error。
+     */
+    @ExceptionHandler(CustodyTransferUnverifiedException.class)
+    public ResponseEntity<Object> handleCustodyUnverified(CustodyTransferUnverifiedException e) {
+        log.error("Custody transfer outcome unverified: requestKey={}, approvalId={}",
+                e.getRequestKey(), e.getApprovalId());
+        Map<String, Object> payload = new HashMap<>();
+        payload.put("status", "UNVERIFIED");
+        payload.put("requestId", e.getRequestKey());
+        payload.put("approvalId", e.getApprovalId());
+        payload.put("error", e.getMessage());
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(payload);
+    }
+
+    /**
+     * 托管归集「等待签名审批」（409）：钱未出但审批仍 OPEN，批准后会执行；
+     * 调用方不得换新 requestId 重试。
+     */
+    @ExceptionHandler(CustodyTransferAwaitingApprovalException.class)
+    public ResponseEntity<Object> handleCustodyAwaitingApproval(
+            CustodyTransferAwaitingApprovalException e) {
+        log.error("Custody transfer awaiting approval: requestKey={}, approvalId={}",
+                e.getRequestKey(), e.getApprovalId());
+        Map<String, Object> payload = new HashMap<>();
+        payload.put("status", "AWAITING_APPROVAL");
+        payload.put("requestId", e.getRequestKey());
+        payload.put("approvalId", e.getApprovalId());
+        payload.put("error", e.getMessage());
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(payload);
     }
 
     /** 兜底（500）：堆栈只进服务端日志。 */
