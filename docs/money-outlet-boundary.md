@@ -227,6 +227,11 @@ UNVERIFIED/EXECUTING 直接返回，绝不二次广播）；新的一次归集�
   不写分录、不广播（防止跨小时边界/多副本并发把余额压穿阈值或 floor）。
 - **每小时最多一次**：幂等键 `AUTO-SWEEP:<asset>:<UTC yyyyMMddHH>`；小时内重复 tick
   直接短路，失败也不在小时内重试（避免重试风暴）。下一小时重新计算 excess。
+  该小时桶只是限流，**硬安全边界是账本行锁复检**（见上）；跨小时边界/多副本拿到不同
+  requestId 时，第二个过账会因跌破 threshold/floor 被拒。
+- **PENDING 孤儿**：自动意图若停在 PENDING（begin 后、claim 前崩溃），本小时桶不重试，
+  每 tick 打 WARN；该行无分录、无广播，但不在 anomalies 的 EXECUTING/UNVERIFIED 列表，
+  需按日志里的 requestId 查 `GET /api/v1/wallet/custody/sweep/{requestId}`。
 - **未决意图阻断**：存在任何 `EXECUTING`/`UNVERIFIED` 归集意图时不再发起新的自动转移，
   必须先按 `GET /custody/sweeps/anomalies` 人工核对。自动归集本身仍走
   `CustodySweepService` 的「先记账、再广播」状态机与账本锁校验。

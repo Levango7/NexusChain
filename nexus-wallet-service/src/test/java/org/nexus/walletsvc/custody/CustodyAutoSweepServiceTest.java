@@ -170,6 +170,24 @@ class CustodyAutoSweepServiceTest {
     }
 
     @Test
+    @DisplayName("跨小时不同 requestId 的第二个副本：账本锁下拒绝二次归集")
+    void crossHourReplicaCannotDoubleSweep() {
+        bootstrap("HOT", "1500");
+        CustodyAutoSweepService service = autoSweep("1000", null, "1000");
+        assertEquals("COMPLETED", service.runOnce().orElseThrow().status());
+
+        // 模拟另一副本在相邻小时桶、仍按旧余额算出 500 并尝试过账
+        CustodySweepService.SweepView second = sweepService.sweep(
+                "AUTO-SWEEP:NEX:0000000000", COLD_ADDR, new BigDecimal("500"),
+                "auto-sweep", new BigDecimal("1000"), null);
+
+        assertEquals("FAILED", second.status());
+        assertTrue(second.reason().contains("threshold"), second.reason());
+        assertEquals(0, new BigDecimal("1000").compareTo(balance("HOT")));
+        assertEquals(0, new BigDecimal("500").compareTo(balance("COLD")));
+    }
+
+    @Test
     @DisplayName("同一小时桶第二次 tick：即使余额重新超阈值也直接短路")
     void sameHourSecondTickIsShortCircuited() {
         bootstrap("HOT", "1500");

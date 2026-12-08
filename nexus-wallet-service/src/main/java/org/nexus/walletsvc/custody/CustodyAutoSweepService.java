@@ -33,8 +33,12 @@ import java.util.Optional;
  *
  * <p><b>幂等键</b>：{@code AUTO-SWEEP:<asset>:<UTC yyyyMMddHH>}。同一小时内的重复 tick
  * 直接短路；下一小时重新计算 excess，因此持续超阈值的热余额会逐小时归集，而单次失败
- * 不会在小时内反复重试。金额取 {@code min(hot - threshold, coldCap - coldBalance)}，
- * 并在 {@link CustodySweepService#sweep} 内由账本锁再次校验余额与 cap。</p>
+ * 不会在小时内反复重试。金额取 {@code min(hot - threshold, coldCap - coldBalance)}。</p>
+ *
+ * <p><b>硬安全边界在账本，不在小时桶</b>：多副本/跨小时边界可能拿到两个不同 requestId，
+ * 因此 {@code sweep} 会带 {@code hotTarget/hotFloor}，在 HOT 行锁下复检「过账后仍不低于
+ * threshold/floor」；小时桶只是限流，不能依赖它防双重归集。EXECUTING/UNVERIFIED 阻断
+ * 也是 best-effort（check-then-act），同样由账本锁兜底资金安全。</p>
  */
 @Service
 public class CustodyAutoSweepService {
@@ -198,8 +202,18 @@ public class CustodyAutoSweepService {
         }
 
         String requestId = buildRequestId();
-        if (sweepService.get(requestId).isPresent()) {
-            log.info("Auto sweep skipped: {} already exists (one attempt per hour)", requestId);
+        Optional<CustodySweepService.SweepView> existing = sweepService.get(requestId);
+        if (existing.isPresent()) {
+            CustodySweepService.SweepView view = existing.get();
+            if ("PENDING".equals(view.status())) {
+                // 只有 begin 提交后、claimExecution 前进程崩溃才会留下 PENDING 的自动意图：
+                // 无分录、无广播，但本小时桶不会重试；必须让人能看到这行孤儿。
+                log.warn("Auto sweep {} is stuck in PENDING (no ledger legs, no broadcast);"
+                        + " inspect manually; this hour bucket will not retry", requestId);
+            } else {
+                log.debug("Auto sweep skipped: {} already exists with status {}",
+                        requestId, view.status());
+            }
             return Optional.empty();
         }
         if (intentRepository.existsByStatusIn(List.of(
@@ -222,7 +236,7 @@ public class CustodyAutoSweepService {
         }
         BigDecimal capRoom = coldCap.subtract(cold);
         if (capRoom.signum() <= 0) {
-            log.info("Auto sweep skipped: cold wallet cap already reached (cap={}, cold={})",
+            log.debug("Auto sweep skipped: cold wallet cap already reached (cap={}, cold={})",
                     coldCap, cold);
             return Optional.empty();
         }
