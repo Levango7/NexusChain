@@ -143,6 +143,80 @@ class CustodyLedgerServiceTest {
     }
 
     @Test
+    @DisplayName("归集：两腿 POSTED、HOT-/COLD+；重复幂等；异额 fail-closed")
+    void sweepPostsBothLegsAndIsIdempotent() {
+        ledgerService.bootstrap("HOT", "NEX", new BigDecimal("1000"), "snap", OPERATOR, APPROVER);
+
+        assertEquals(CustodyLedgerService.SweepResult.POSTED,
+                ledgerService.postHotToColdSweep("SW-1", new BigDecimal("300"), "NEX", null));
+        assertEquals(0, new BigDecimal("700").compareTo(ledgerService.getBalance("HOT", "NEX")));
+        assertEquals(0, new BigDecimal("300").compareTo(ledgerService.getBalance("COLD", "NEX")));
+
+        CustodyLedgerEntryEntity out = entryRepository.findByEntryKey("SWEEP_OUT:SW-1").orElseThrow();
+        CustodyLedgerEntryEntity in = entryRepository.findByEntryKey("SWEEP_IN:SW-1").orElseThrow();
+        assertEquals(CustodyLedgerStatus.POSTED, out.getStatus());
+        assertEquals(CustodyLedgerStatus.POSTED, in.getStatus());
+        assertEquals(CustodyLedgerEntryType.SWEEP, out.getEntryType());
+        assertEquals(0, new BigDecimal("-300").compareTo(out.getAmount()));
+        assertEquals(0, new BigDecimal("300").compareTo(in.getAmount()));
+
+        assertEquals(CustodyLedgerService.SweepResult.ALREADY_POSTED,
+                ledgerService.postHotToColdSweep("SW-1", new BigDecimal("300"), "NEX", null));
+        assertThrows(IllegalStateException.class, () -> ledgerService.postHotToColdSweep(
+                "SW-1", new BigDecimal("301"), "NEX", null));
+    }
+
+    @Test
+    @DisplayName("归集：HOT 不足 / 冷钱包 cap 超限时不动余额、不落分录")
+    void sweepRejectsInsufficientOrCapped() {
+        ledgerService.bootstrap("HOT", "NEX", new BigDecimal("100"), "snap", OPERATOR, APPROVER);
+
+        assertEquals(CustodyLedgerService.SweepResult.INSUFFICIENT_BALANCE,
+                ledgerService.postHotToColdSweep("SW-2", new BigDecimal("200"), "NEX", null));
+        assertEquals(CustodyLedgerService.SweepResult.COLD_CAP_EXCEEDED,
+                ledgerService.postHotToColdSweep("SW-3", new BigDecimal("50"), "NEX",
+                        new BigDecimal("40")));
+
+        assertEquals(0, new BigDecimal("100").compareTo(ledgerService.getBalance("HOT", "NEX")));
+        assertEquals(0, BigDecimal.ZERO.compareTo(ledgerService.getBalance("COLD", "NEX")));
+        assertTrue(entryRepository.findByEntryKey("SWEEP_OUT:SW-2").isEmpty());
+        assertTrue(entryRepository.findByEntryKey("SWEEP_OUT:SW-3").isEmpty());
+    }
+
+    @Test
+    @DisplayName("归集冲正：两腿 REVERSED、余额恢复；重复幂等")
+    void sweepReversalRestoresBalances() {
+        ledgerService.bootstrap("HOT", "NEX", new BigDecimal("1000"), "snap", OPERATOR, APPROVER);
+        ledgerService.postHotToColdSweep("SW-4", new BigDecimal("300"), "NEX", null);
+        ledgerService.attachSweepTxHash("SW-4", "0xsweep-reversed");
+
+        assertEquals(CustodyLedgerService.SweepReversalResult.REVERSED,
+                ledgerService.reverseHotToColdSweep("SW-4", "chain rejected"));
+        assertEquals(0, new BigDecimal("1000").compareTo(ledgerService.getBalance("HOT", "NEX")));
+        assertEquals(0, BigDecimal.ZERO.compareTo(ledgerService.getBalance("COLD", "NEX")));
+        assertEquals(CustodyLedgerStatus.REVERSED,
+                entryRepository.findByEntryKey("SWEEP_OUT:SW-4").orElseThrow().getStatus());
+        assertEquals(CustodyLedgerStatus.REVERSED,
+                entryRepository.findByEntryKey("SWEEP_IN:SW-4").orElseThrow().getStatus());
+        assertEquals(CustodyLedgerService.SweepReversalResult.ALREADY_REVERSED,
+                ledgerService.reverseHotToColdSweep("SW-4", "again"));
+    }
+
+    @Test
+    @DisplayName("归集成功后回填两腿哈希")
+    void sweepAttachesTxHash() {
+        ledgerService.bootstrap("HOT", "NEX", new BigDecimal("1000"), "snap", OPERATOR, APPROVER);
+        ledgerService.postHotToColdSweep("SW-5", new BigDecimal("300"), "NEX", null);
+
+        ledgerService.attachSweepTxHash("SW-5", "0xsweep-hash");
+
+        assertEquals("0xsweep-hash",
+                entryRepository.findByEntryKey("SWEEP_OUT:SW-5").orElseThrow().getChainTxHash());
+        assertEquals("0xsweep-hash",
+                entryRepository.findByEntryKey("SWEEP_IN:SW-5").orElseThrow().getChainTxHash());
+    }
+
+    @Test
     @DisplayName("非配置资产 fail-closed，不产生分录")
     void unsupportedAssetRejected() {
         assertThrows(IllegalStateException.class, () -> ledgerService.bootstrap(

@@ -11,6 +11,7 @@ import org.nexus.walletsvc.custody.DefaultCustodyService;
 import org.nexus.walletsvc.entity.CustodyBalanceEntity;
 import org.nexus.walletsvc.execution.OnChainExecutionClient;
 import org.nexus.walletsvc.repository.CustodyBalanceRepository;
+import org.nexus.walletsvc.testsupport.WalletResults;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.ActiveProfiles;
@@ -97,8 +98,8 @@ class WithdrawFromColdTransactionIT {
     @Test
     @DisplayName("链上确定失败：独立事务回滚，冷热余额不变")
     void definiteFailure_rollsBackBalanceTransfer() {
-        when(onChainExecutionClient.execute(any())).thenReturn(new WalletTransactionResult(
-                null, WalletTransactionResult.Status.FAILED, 0, "chain rejected", false));
+        when(onChainExecutionClient.execute(any()))
+                .thenReturn(WalletResults.confirmedFailure("chain rejected"));
 
         assertThrows(IllegalStateException.class, () -> custodyService.withdrawFromCold(
                 COLD_ADDR, new BigDecimal("300"), APPROVAL_ID));

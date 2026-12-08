@@ -6,12 +6,15 @@ import org.nexus.walletsvc.approval.WithdrawalAnomalyReportService;
 import org.nexus.walletsvc.approval.WithdrawalApprovalService;
 import org.nexus.walletsvc.config.SecurityRoles;
 import org.nexus.walletsvc.custody.CustodyService;
+import org.nexus.walletsvc.custody.CustodySweepService;
 import org.nexus.walletsvc.whitelist.AddressWhitelistService;
 import org.nexus.walletsvc.whitelist.WhitelistEntry;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -39,6 +42,9 @@ import java.util.Map;
  *   <li>{@code GET /api/v1/wallet/withdrawal/pending}：列出待审批提现</li>
  *   <li>{@code GET /api/v1/wallet/withdrawal/anomalies}：提现异常只读报告（对账索引）</li>
  *   <li>{@code GET /api/v1/wallet/custody/balance}：托管余额查询</li>
+ *   <li>{@code POST /api/v1/wallet/custody/sweep}：手工 HOT→COLD 归集（幂等）</li>
+ *   <li>{@code GET /api/v1/wallet/custody/sweep/{requestId}}：归集状态</li>
+ *   <li>{@code GET /api/v1/wallet/custody/sweeps/anomalies}：需人工核对的归集</li>
  *   <li>{@code POST /api/v1/wallet/custody/rebalance}：触发再平衡</li>
  * </ul></p>
  *
@@ -55,6 +61,9 @@ public class WalletController {
 
     @Autowired
     private CustodyService custodyService;
+
+    @Autowired
+    private CustodySweepService custodySweepService;
 
     @Autowired
     private AddressWhitelistService addressWhitelistService;
@@ -287,6 +296,41 @@ public class WalletController {
         result.put("hot", custodyService.getHotBalance());
         result.put("cold", custodyService.getColdBalance());
         return result;
+    }
+
+    /**
+     * D Phase 1b：手工 HOT→COLD 归集（幂等，需调用方提供 requestId）。
+     *
+     * <p>SECURITY：资金调拨，仅 {@code ADMIN}。同一 requestId 的重试不会二次广播；
+     * 新的归集必须换新 ID。冷钱包 cap 与 HOT 余额在链上广播前校验。</p>
+     */
+    @PreAuthorize("hasRole('" + SecurityRoles.ADMIN + "')")
+    @PostMapping("/custody/sweep")
+    public CustodySweepService.SweepView sweepToCold(
+            @RequestParam("requestId") String requestId,
+            @RequestParam("address") String address,
+            @RequestParam("amount") BigDecimal amount) {
+        var authentication = SecurityContextHolder.getContext().getAuthentication();
+        String operator = authentication == null || authentication.getName() == null
+                ? "unknown" : authentication.getName();
+        return custodySweepService.sweep(requestId, address, amount, operator);
+    }
+
+    /** 归集状态查询（只读）。 */
+    @PreAuthorize("hasAnyRole('" + SecurityRoles.ADMIN + "', '" + SecurityRoles.OPERATOR + "')")
+    @GetMapping("/custody/sweep/{requestId}")
+    public ResponseEntity<CustodySweepService.SweepView> sweepStatus(
+            @PathVariable("requestId") String requestId) {
+        return custodySweepService.get(requestId)
+                .map(ResponseEntity::ok)
+                .orElseGet(() -> ResponseEntity.notFound().build());
+    }
+
+    /** 需要人工核对的归集（EXECUTING/UNVERIFIED，只读）。 */
+    @PreAuthorize("hasAnyRole('" + SecurityRoles.ADMIN + "', '" + SecurityRoles.OPERATOR + "')")
+    @GetMapping("/custody/sweeps/anomalies")
+    public List<CustodySweepService.SweepView> sweepAnomalies() {
+        return custodySweepService.listAnomalies();
     }
 
     /**

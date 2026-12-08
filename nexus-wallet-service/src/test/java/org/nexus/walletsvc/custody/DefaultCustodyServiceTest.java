@@ -19,6 +19,7 @@ import org.nexus.walletsvc.entity.CustodyTransferPendingEntity.PendingStatus;
 import org.nexus.walletsvc.execution.OnChainExecutionClient;
 import org.nexus.walletsvc.repository.CustodyBalanceRepository;
 import org.nexus.walletsvc.repository.CustodyTransferPendingRepository;
+import org.nexus.walletsvc.testsupport.WalletResults;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.test.util.ReflectionTestUtils;
 
@@ -370,8 +371,8 @@ class DefaultCustodyServiceTest {
     @Test
     void depositToCold_definiteFailure_rollsBackWithoutRecord() {
         // 确定未动账（FAILED 且无哈希）：照旧回滚，且不该污染人工核对队列
-        DefaultCustodyService svc = serviceReturning(new WalletTransactionResult(
-                null, WalletTransactionResult.Status.FAILED, 0, "gateway unreachable", false));
+        DefaultCustodyService svc = serviceReturning(
+                WalletResults.confirmedFailure("gateway unreachable"));
         svc.seedBalances(new BigDecimal("1000"), BigDecimal.ZERO);
 
         IllegalStateException ex = assertThrows(IllegalStateException.class,
@@ -711,8 +712,8 @@ class DefaultCustodyServiceTest {
     void rebalance_sweepChannelFailedPropagates() {
         // 执行通道返回确定失败（FAILED 且无哈希）⇒ 必须传播，让 @Transactional 回滚。
         // 修复前被 catch 吞掉 ⇒ 事务提交 ⇒ 钱没出去、账却动了（余额虚增）。
-        DefaultCustodyService svc = serviceReturning(new WalletTransactionResult(
-                null, WalletTransactionResult.Status.FAILED, 0, "gateway unreachable", false));
+        DefaultCustodyService svc = serviceReturning(
+                WalletResults.confirmedFailure("gateway unreachable"));
         svc.seedBalances(new BigDecimal("4000"), new BigDecimal("1000"));
 
         assertThrows(IllegalStateException.class, () -> svc.rebalance(WalletTier.COLD));
@@ -755,8 +756,8 @@ class DefaultCustodyServiceTest {
     @Test
     void rebalance_floorPullChannelFailedPropagates() {
         // 回补路径同理：确定失败必须传播，不能被吞掉。
-        DefaultCustodyService svc = serviceReturning(new WalletTransactionResult(
-                null, WalletTransactionResult.Status.FAILED, 0, "gateway unreachable", false));
+        DefaultCustodyService svc = serviceReturning(
+                WalletResults.confirmedFailure("gateway unreachable"));
         svc.seedBalances(new BigDecimal("100"), new BigDecimal("5000"));
 
         assertThrows(IllegalStateException.class, () -> svc.rebalance(WalletTier.HOT));

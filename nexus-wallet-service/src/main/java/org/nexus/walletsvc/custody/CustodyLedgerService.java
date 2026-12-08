@@ -50,6 +50,25 @@ public class CustodyLedgerService {
         INSUFFICIENT_BALANCE
     }
 
+    /** 手工 HOT→COLD 归集过账结果。 */
+    public enum SweepResult {
+        /** 两腿分录已 POSTED，余额已更新。 */
+        POSTED,
+        /** 同一 requestId 的两腿分录已存在且全等。 */
+        ALREADY_POSTED,
+        /** HOT 余额不足：不写分录、不动余额。 */
+        INSUFFICIENT_BALANCE,
+        /** 冷钱包 cap 会超限：不写分录、不动余额。 */
+        COLD_CAP_EXCEEDED
+    }
+
+    /** 归集冲正结果。 */
+    public enum SweepReversalResult {
+        REVERSED,
+        ALREADY_REVERSED,
+        NOT_FOUND
+    }
+
     @Value("${nexus.custody.asset:NEX}")
     private String custodyAsset = "NEX";
 
@@ -255,6 +274,225 @@ public class CustodyLedgerService {
         log.info("Custody ledger withdrawal debit posted: requestId={}, asset={}, amount={}, hotAfter={}",
                 requestId, normalizedAsset, amount, balance.getBalance());
         return WithdrawalDebitResult.POSTED;
+    }
+
+    /**
+     * 手工 HOT→COLD 归集过账（D Phase 1b）：两腿分录 + 两侧余额，同一事务。
+     *
+     * <p><b>先记账、再广播</b>：调用方在链上转账前调用本方法，把余额先扣住；
+     * 若链上确定失败，调用 {@link #reverseHotToColdSweep} 把两腿分录置 REVERSED
+     * 并恢复余额。这样不会出现「广播后才发现 HOT 不足」的不可回滚状态。</p>
+     *
+     * <p>幂等键：{@code SWEEP_OUT:<requestId>} / {@code SWEEP_IN:<requestId>}；
+     * 重复调用全等返回 {@link SweepResult#ALREADY_POSTED}，部分存在 fail-closed。</p>
+     *
+     * @param coldCap 冷钱包上限；null 表示不校验（由调用方决定）
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public SweepResult postHotToColdSweep(String requestId, BigDecimal amount, String asset,
+                                          BigDecimal coldCap) {
+        if (requestId == null || requestId.isBlank()) {
+            throw new IllegalArgumentException("requestId is required");
+        }
+        if (amount == null || amount.compareTo(BigDecimal.ZERO) <= 0) {
+            throw new IllegalArgumentException("sweep amount must be positive");
+        }
+        String normalizedAsset = normalizeAsset(asset);
+
+        // 固定锁序 HOT → COLD：与提现扣账（只锁 HOT）/ bootstrap（单 tier）一致，无环。
+        CustodyBalanceEntity hot = balanceRepository.findByTierForUpdate(TIER_HOT)
+                .orElseThrow(() -> new IllegalStateException("HOT balance row not initialized"));
+        CustodyBalanceEntity cold = balanceRepository.findByTierForUpdate(TIER_COLD)
+                .orElseThrow(() -> new IllegalStateException("COLD balance row not initialized"));
+        assertAssetMatches(hot, normalizedAsset);
+        assertAssetMatches(cold, normalizedAsset);
+
+        String outKey = sweepOutKey(requestId);
+        String inKey = sweepInKey(requestId);
+        Optional<CustodyLedgerEntryEntity> out = entryRepository.findByEntryKeyForUpdate(outKey);
+        Optional<CustodyLedgerEntryEntity> in = entryRepository.findByEntryKeyForUpdate(inKey);
+        if (out.isPresent() || in.isPresent()) {
+            if (out.isPresent() && in.isPresent()
+                    && isCompleteSweepPair(out.get(), in.get(), amount, normalizedAsset)) {
+                return SweepResult.ALREADY_POSTED;
+            }
+            throw new IllegalStateException(
+                    "sweep ledger entries mismatch or partial for " + requestId);
+        }
+
+        BigDecimal currentHot = hot.getBalance() == null ? BigDecimal.ZERO : hot.getBalance();
+        if (currentHot.compareTo(amount) < 0) {
+            return SweepResult.INSUFFICIENT_BALANCE;
+        }
+        BigDecimal currentCold = cold.getBalance() == null ? BigDecimal.ZERO : cold.getBalance();
+        if (coldCap != null && currentCold.add(amount).compareTo(coldCap) > 0) {
+            return SweepResult.COLD_CAP_EXCEEDED;
+        }
+
+        LocalDateTime now = LocalDateTime.now();
+        entryRepository.save(sweepEntry(outKey, TIER_HOT, normalizedAsset, amount.negate(),
+                "hot->cold sweep out", now));
+        entryRepository.save(sweepEntry(inKey, TIER_COLD, normalizedAsset, amount,
+                "hot->cold sweep in", now));
+
+        hot.setAsset(normalizedAsset);
+        hot.setBalance(currentHot.subtract(amount));
+        balanceRepository.save(hot);
+        cold.setAsset(normalizedAsset);
+        cold.setBalance(currentCold.add(amount));
+        balanceRepository.save(cold);
+        log.info("Custody ledger sweep posted: requestId={}, asset={}, amount={}, hotAfter={}, coldAfter={}",
+                requestId, normalizedAsset, amount, hot.getBalance(), cold.getBalance());
+        return SweepResult.POSTED;
+    }
+
+    /** 链上成功后回填两腿分录的 tx hash（幂等；已有哈希不覆盖）。 */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void attachSweepTxHash(String requestId, String chainTxHash) {
+        if (requestId == null || requestId.isBlank()
+                || chainTxHash == null || chainTxHash.isBlank()) {
+            return;
+        }
+        for (String key : new String[]{sweepOutKey(requestId), sweepInKey(requestId)}) {
+            entryRepository.findByEntryKeyForUpdate(key).ifPresent(entry -> {
+                if (CustodyLedgerStatus.POSTED.equals(entry.getStatus())
+                        && (entry.getChainTxHash() == null || entry.getChainTxHash().isBlank())) {
+                    entry.setChainTxHash(chainTxHash);
+                    entryRepository.save(entry);
+                }
+            });
+        }
+    }
+
+    /** 同一 requestId 的两腿 SWEEP 分录是否都已 POSTED（complete 前的最后校验）。 */
+    public boolean hasPostedSweepPair(String requestId) {
+        return isPostedSweepEntry(sweepOutKey(requestId))
+                && isPostedSweepEntry(sweepInKey(requestId));
+    }
+
+    private boolean isPostedSweepEntry(String entryKey) {
+        return entryRepository.findByEntryKey(entryKey)
+                .map(entry -> CustodyLedgerStatus.POSTED.equals(entry.getStatus())
+                        && CustodyLedgerEntryType.SWEEP.equals(entry.getEntryType()))
+                .orElse(false);
+    }
+
+    /**
+     * 归集确定失败后的冲正：两腿分录置 REVERSED + 恢复 HOT/COLD 余额（同一事务）。
+     *
+     * <p>只有 POSTED 分录影响余额；置 REVERSED 后不变量仍是
+     * {@code 余额 = sum(POSTED)}。重复调用幂等返回 ALREADY_REVERSED。</p>
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public SweepReversalResult reverseHotToColdSweep(String requestId, String reason) {
+        if (requestId == null || requestId.isBlank()) {
+            throw new IllegalArgumentException("requestId is required");
+        }
+        CustodyBalanceEntity hot = balanceRepository.findByTierForUpdate(TIER_HOT)
+                .orElseThrow(() -> new IllegalStateException("HOT balance row not initialized"));
+        CustodyBalanceEntity cold = balanceRepository.findByTierForUpdate(TIER_COLD)
+                .orElseThrow(() -> new IllegalStateException("COLD balance row not initialized"));
+
+        Optional<CustodyLedgerEntryEntity> outOpt = entryRepository.findByEntryKeyForUpdate(
+                sweepOutKey(requestId));
+        Optional<CustodyLedgerEntryEntity> inOpt = entryRepository.findByEntryKeyForUpdate(
+                sweepInKey(requestId));
+        if (outOpt.isEmpty() && inOpt.isEmpty()) {
+            return SweepReversalResult.NOT_FOUND;
+        }
+        if (outOpt.isPresent() && inOpt.isPresent()
+                && CustodyLedgerStatus.REVERSED.equals(outOpt.get().getStatus())
+                && CustodyLedgerStatus.REVERSED.equals(inOpt.get().getStatus())) {
+            return SweepReversalResult.ALREADY_REVERSED;
+        }
+        if (outOpt.isEmpty() || inOpt.isEmpty()) {
+            throw new IllegalStateException(
+                    "sweep reversal requires both ledger legs for " + requestId);
+        }
+        CustodyLedgerEntryEntity out = outOpt.get();
+        CustodyLedgerEntryEntity in = inOpt.get();
+        BigDecimal amount = out.getAmount() == null ? null : out.getAmount().negate();
+        if (amount == null || amount.signum() <= 0
+                || !CustodyLedgerStatus.POSTED.equals(out.getStatus())
+                || !CustodyLedgerStatus.POSTED.equals(in.getStatus())
+                || !CustodyLedgerEntryType.SWEEP.equals(out.getEntryType())
+                || !CustodyLedgerEntryType.SWEEP.equals(in.getEntryType())
+                || !TIER_HOT.equals(out.getTier())
+                || !TIER_COLD.equals(in.getTier())
+                || out.getAsset() == null || !out.getAsset().equals(in.getAsset())
+                || out.getAmount().signum() >= 0
+                || in.getAmount() == null || in.getAmount().signum() <= 0
+                || out.getAmount().negate().compareTo(in.getAmount()) != 0) {
+            throw new IllegalStateException(
+                    "sweep ledger legs are not a reversible pair for " + requestId);
+        }
+        BigDecimal currentCold = cold.getBalance() == null ? BigDecimal.ZERO : cold.getBalance();
+        if (currentCold.compareTo(amount) < 0) {
+            throw new IllegalStateException(
+                    "cannot reverse sweep: COLD balance " + currentCold + " < " + amount);
+        }
+        String note = "reversed: " + (reason == null || reason.isBlank() ? "sweep failed" : reason);
+        if (note.length() > 512) {
+            // ledger.reason 列为 VARCHAR(512)；超长会让整个冲正事务回滚。
+            note = note.substring(0, 512);
+        }
+        out.setStatus(CustodyLedgerStatus.REVERSED);
+        out.setReason(note);
+        entryRepository.save(out);
+        in.setStatus(CustodyLedgerStatus.REVERSED);
+        in.setReason(note);
+        entryRepository.save(in);
+
+        BigDecimal currentHot = hot.getBalance() == null ? BigDecimal.ZERO : hot.getBalance();
+        hot.setBalance(currentHot.add(amount));
+        balanceRepository.save(hot);
+        cold.setBalance(currentCold.subtract(amount));
+        balanceRepository.save(cold);
+        log.warn("Custody ledger sweep reversed: requestId={}, amount={}, hotAfter={}, coldAfter={}",
+                requestId, amount, hot.getBalance(), cold.getBalance());
+        return SweepReversalResult.REVERSED;
+    }
+
+    private static String sweepOutKey(String requestId) {
+        return "SWEEP_OUT:" + requestId;
+    }
+
+    private static String sweepInKey(String requestId) {
+        return "SWEEP_IN:" + requestId;
+    }
+
+    private boolean isCompleteSweepPair(CustodyLedgerEntryEntity out, CustodyLedgerEntryEntity in,
+                                       BigDecimal amount, String asset) {
+        return CustodyLedgerStatus.POSTED.equals(out.getStatus())
+                && CustodyLedgerStatus.POSTED.equals(in.getStatus())
+                && CustodyLedgerEntryType.SWEEP.equals(out.getEntryType())
+                && CustodyLedgerEntryType.SWEEP.equals(in.getEntryType())
+                && TIER_HOT.equals(out.getTier())
+                && TIER_COLD.equals(in.getTier())
+                && asset.equals(out.getAsset())
+                && asset.equals(in.getAsset())
+                && out.getAmount() != null && in.getAmount() != null
+                && out.getAmount().compareTo(amount.negate()) == 0
+                && in.getAmount().compareTo(amount) == 0;
+    }
+
+    private CustodyLedgerEntryEntity sweepEntry(String entryKey, String tier, String asset,
+                                                BigDecimal signedAmount, String reason,
+                                                LocalDateTime now) {
+        CustodyLedgerEntryEntity entry = new CustodyLedgerEntryEntity();
+        entry.setEntryKey(entryKey);
+        entry.setTier(tier);
+        entry.setAsset(asset);
+        entry.setAmount(signedAmount);
+        entry.setEntryType(CustodyLedgerEntryType.SWEEP);
+        entry.setSource(CustodyLedgerSource.CUSTODY_SWEEP);
+        entry.setStatus(CustodyLedgerStatus.POSTED);
+        entry.setEvidenceRef("sweep:" + entryKey.substring(entryKey.indexOf(':') + 1));
+        entry.setReason(reason);
+        entry.setCreatedBy("wallet-service");
+        entry.setApprovedBy("custody-sweep");
+        entry.setPostedAt(now);
+        return entry;
     }
 
     /** 某幂等键是否已有 POSTED 分录（用于旧 debit 行一致性告警）。 */

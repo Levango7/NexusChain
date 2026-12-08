@@ -165,7 +165,13 @@ public class DefaultCustodyService implements CustodyService {
         if (amount == null || amount.compareTo(BigDecimal.ZERO) <= 0) {
             throw new IllegalArgumentException("amount must be positive");
         }
-        rejectLegacyBalanceWrite("depositToCold");
+        if (ledgerMode) {
+            throw new UnsupportedOperationException(
+                    "depositToCold is disabled in custody ledger mode: use"
+                            + " POST /api/v1/wallet/custody/sweep with a caller-supplied requestId"
+                            + " (ledger-backed, idempotent). This legacy path has no stable"
+                            + " idempotency key and would bypass CustodyLedgerService.");
+        }
         CustodyBalanceEntity hotEntity = custodyBalanceRepository.findByTier(TIER_HOT)
                 .orElseThrow(() -> new IllegalStateException("HOT balance row not initialized"));
         CustodyBalanceEntity coldEntity = custodyBalanceRepository.findByTier(TIER_COLD)
@@ -360,6 +366,19 @@ public class DefaultCustodyService implements CustodyService {
      */
     private String executeOnChainTransfer(WalletTransactionRequest.Type type,
                                           String address, BigDecimal amount, String memo) {
+        return executeOnChainTransfer(type, address, amount, memo,
+                UUID.randomUUID().toString());
+    }
+
+    /**
+     * 带调用方稳定 requestId 的链上执行（D Phase 1b 归集专用）。
+     *
+     * <p>{@code requestId} 是托管归集的幂等键：同一意图的重试必须复用同一个值，
+     * 它同时进入 gateway 审批链接的 requestKey 与 {@code custody_transfer_pending}。</p>
+     */
+    private String executeOnChainTransfer(WalletTransactionRequest.Type type,
+                                          String address, BigDecimal amount, String memo,
+                                          String requestId) {
         if (onChainExecutionClient == null) {
             log.error("Fail-closed: no OnChainExecutionClient configured; aborting custodial transfer type={}, address={}, amount={}",
                     type, address, amount);
@@ -370,8 +389,11 @@ public class DefaultCustodyService implements CustodyService {
         // EXECUTING 回退成 APPROVED，重发即双花），所以不需要跨调用的稳定键；
         // 它同时是 gateway 审批链接的 requestKey 后缀（execution:<TYPE>:<requestId>），
         // 人工可凭 custody_transfer_pending.request_key 直接定位到那条链接。
+        if (requestId == null || requestId.isBlank()) {
+            throw new IllegalArgumentException("on-chain transfer requestId is required");
+        }
         WalletTransactionRequest request = new WalletTransactionRequest(
-                type, "cold-custody", address, amount, "NEX", memo, UUID.randomUUID().toString());
+                type, "cold-custody", address, amount, "NEX", memo, requestId);
         WalletTransactionResult result = onChainExecutionClient.execute(request);
         WalletTransactionResult.Status status = result == null ? null : result.getStatus();
         String approvalId = result == null ? null : result.getApprovalId();
@@ -383,8 +405,10 @@ public class DefaultCustodyService implements CustodyService {
             log.error("Fail-closed: on-chain transfer awaiting manual signing approval; aborting custodial "
                             + "transfer (rollback): requestKey={}, approvalId={}, type={}, address={}, amount={}",
                     request.getRequestId(), approvalId, type, address, amount);
-            throw new IllegalStateException("on-chain transfer awaiting signing approval: approvalId="
-                    + approvalId + " (rollback, no auto-retry)");
+            throw new CustodyTransferAwaitingApprovalException(
+                    "on-chain transfer awaiting signing approval: approvalId="
+                            + approvalId + " (rollback, no auto-retry)",
+                    request.getRequestId(), approvalId);
         }
         if (status == WalletTransactionResult.Status.EXECUTED_UNVERIFIED) {
             recordPendingTransfer(request, PendingStatus.VERIFY_REQUIRED, approvalId,
@@ -400,12 +424,40 @@ public class DefaultCustodyService implements CustodyService {
         }
         String txHash = result == null ? null : result.getTxHash();
         if (txHash == null || txHash.isEmpty()) {
-            log.error("Fail-closed: on-chain transfer failed ({}); aborting custodial transfer type={}, address={}, amount={}",
+            // 只有 gateway 显式 confirmedNotExecuted=true 才能按「确定未动账」回滚；
+            // FAILED/unknown 且未确认的，钱可能在广播之后才失败，必须走 UNVERIFIED。
+            boolean confirmedNotExecuted = result != null && result.isConfirmedNotExecuted();
+            if (!confirmedNotExecuted) {
+                recordPendingTransfer(request, PendingStatus.VERIFY_REQUIRED, approvalId,
+                        "结果未确认未动账（confirmedNotExecuted=false），钱可能已出；余额保持，禁止自动重试，需人工核对。"
+                                + (error == null ? "" : " error=" + error));
+                log.error("Unverified: on-chain transfer returned no txHash without confirmedNotExecuted;"
+                                + " custody balances are NOT rolled back: requestKey={}, type={}, address={}, amount={}, status={}, error={}",
+                        request.getRequestId(), type, address, amount, status, error);
+                throw new CustodyTransferUnverifiedException(
+                        "on-chain transfer outcome not confirmed as not-executed (status=" + status
+                                + (error == null ? "" : ", error=" + error)
+                                + "); custody balances kept, manual chain check required",
+                        request.getRequestId(), approvalId);
+            }
+            log.error("Fail-closed: on-chain transfer confirmed not executed ({}); aborting custodial transfer type={}, address={}, amount={}",
                     error, type, address, amount);
             throw new IllegalStateException(
-                    "on-chain transfer failed: " + error + " (rollback)");
+                    "on-chain transfer failed (confirmed not executed): " + error + " (rollback)");
         }
         return txHash;
+    }
+
+    /**
+     * D Phase 1b：为手工 HOT→COLD 归集执行链上转账（包内可见）。
+     *
+     * <p>与 {@link #depositToCold} 的区别：余额由 {@code CustodySweepService} 通过
+     * {@link CustodyLedgerService} 先记两腿分录，本方法只负责链上广播；
+     * requestId 为调用方幂等键，同一意图重试复用。</p>
+     */
+    String executeSweepOnChain(String address, BigDecimal amount, String requestId) {
+        return executeOnChainTransfer(WalletTransactionRequest.Type.SWEEP, address, amount,
+                "custody hot->cold sweep", requestId);
     }
 
     /**
