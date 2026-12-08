@@ -40,6 +40,9 @@ public interface CustodySweepIntentRepository
                        @Param("to") CustodySweepIntentEntity.SweepStatus to,
                        @Param("now") LocalDateTime now);
 
+    /** 是否存在指定状态的意图（自动归集用于阻断 EXECUTING/UNVERIFIED）。 */
+    boolean existsByStatusIn(Collection<CustodySweepIntentEntity.SweepStatus> statuses);
+
     /** 需要人工核对的归集（EXECUTING/UNVERIFIED），最旧优先。 */
     @Query("SELECT s FROM CustodySweepIntentEntity s WHERE s.status IN :statuses "
             + "ORDER BY s.updatedAt ASC, s.requestId ASC")

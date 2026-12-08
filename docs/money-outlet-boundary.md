@@ -208,7 +208,39 @@ UNVERIFIED/EXECUTING 直接返回，绝不二次广播）；新的一次归集�
   EXECUTING/UNVERIFIED 最旧优先）和 `custody_transfer_pending` 人工核对链上。
 - **旧入口**：`DefaultCustodyService.depositToCold` 在 ledger mode 直接报错并指向本端点
   （旧签名没有幂等键，重试可能二次归集）。自动 `rebalance` 仍禁用——cold→hot 冷签名
-  缺失；因此热钱包 cap 的**自动** sweep 尚未恢复，只能人工发起。
+  缺失；热钱包 cap 的**自动**归集改由独立的 opt-in 任务负责（见下）。
+
+**自动 HOT→COLD 归集（D Phase 1c，2026-12-08，默认关闭）**：
+`nexus.custody.auto-sweep.enabled=true` 才实际执行；默认 false，不改变任何现有行为。
+调度器始终注册，但每次 tick 先在 `runOnce()` 检查开关，关闭时不读库、不动钱。
+开关是启动期配置（`@Value` 不热刷新），启停需重启。
+
+- **前置条件（缺一即启动失败，不静默跳过）**：`nexus.custody.enabled=true`（策略 bean）、
+  正数且精度合规的 `auto-sweep-threshold`、真实 `cold-wallet-address`、正数冷钱包 cap
+  （策略或 `nexus.custody.cold-wallet-cap`）、`ledger-mode=true`；`floor > threshold`、
+  `sweep-target != COLD`、冷地址与 `nexus.wallet.platform-address` 相同、asset 超长
+  也都拒绝启动。
+- **只做 hot→cold**：金额 = `min(hot - threshold, coldCap - coldBalance)`；cold→hot
+  floor pull 仍不执行。
+- **账本锁下复检**：锁外读到的 hot 可能已被提现扣减；过账前在 HOT 行锁下要求
+  「当前 hot 仍高于 threshold」且「过账后 hot ≥ threshold 与 floor」，否则转 FAILED、
+  不写分录、不广播（防止跨小时边界/多副本并发把余额压穿阈值或 floor）。
+- **每小时最多一次**：幂等键 `AUTO-SWEEP:<asset>:<UTC yyyyMMddHH>`；小时内重复 tick
+  直接短路，失败也不在小时内重试（避免重试风暴）。下一小时重新计算 excess。
+  该小时桶只是限流，**硬安全边界是账本行锁复检**（见上）；跨小时边界/多副本拿到不同
+  requestId 时，第二个过账会因跌破 threshold/floor 被拒。
+- **PENDING 孤儿**：自动意图若停在 PENDING（begin 后、claim 前崩溃），本小时桶不重试，
+  每 tick 打 WARN；该行无分录、无广播，但不在 anomalies 的 EXECUTING/UNVERIFIED 列表，
+  需按日志里的 requestId 查 `GET /api/v1/wallet/custody/sweep/{requestId}`。
+- **未决意图阻断**：存在任何 `EXECUTING`/`UNVERIFIED` 归集意图时不再发起新的自动转移，
+  必须先按 `GET /custody/sweeps/anomalies` 人工核对。自动归集本身仍走
+  `CustodySweepService` 的「先记账、再广播」状态机与账本锁校验。
+- **调度线程**：`spring.task.scheduling.pool.size` 默认固定 ≥2，避免链上 HTTP
+  （最长 30s）阻塞提现重试与账本巡检。
+- **签名大额审批**：单次金额达到 signing 服务的 `large-amount-threshold` 会返回
+  `AWAITING_APPROVAL` → 账本两腿保持 POSTED、意图 UNVERIFIED，并阻断后续自动归集。
+  生产应把 auto-sweep 的 threshold/cap 配在审批门槛以下，或准备好人工处置流程。
+
 
 **账本模式**：`nexus.custody.ledger-mode` 在 `application.yml` 默认 `true`。为 true 时
 `DefaultCustodyService.depositToCold / transferColdToHotInternal / seedBalances / rebalance`

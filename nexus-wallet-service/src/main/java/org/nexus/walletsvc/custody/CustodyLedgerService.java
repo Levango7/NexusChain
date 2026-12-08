@@ -59,7 +59,11 @@ public class CustodyLedgerService {
         /** HOT 余额不足：不写分录、不动余额。 */
         INSUFFICIENT_BALANCE,
         /** 冷钱包 cap 会超限：不写分录、不动余额。 */
-        COLD_CAP_EXCEEDED
+        COLD_CAP_EXCEEDED,
+        /** 自动归集专用：过账时 HOT 已不高于目标阈值（并发扣减），不再归集。 */
+        HOT_TARGET_NOT_EXCEEDED,
+        /** 自动归集专用：按当前 HOT 过账会跌破目标阈值或运营 floor，拒绝。 */
+        HOT_MARGIN_INSUFFICIENT
     }
 
     /** 归集冲正结果。 */
@@ -291,6 +295,23 @@ public class CustodyLedgerService {
     @Transactional(propagation = Propagation.MANDATORY)
     public SweepResult postHotToColdSweep(String requestId, BigDecimal amount, String asset,
                                           BigDecimal coldCap) {
+        return postHotToColdSweep(requestId, amount, asset, coldCap, null, null);
+    }
+
+    /**
+     * 自动归集版本：在 HOT 行锁下额外校验「过账后仍不跌破目标阈值 / 运营 floor」。
+     *
+     * <p>自动归集在锁外按旧余额计算 amount；若期间发生提现扣账或另一副本归集，
+     * 按旧 amount 过账可能把 HOT 压到阈值/floor 以下。这里用行锁下的当前余额复检，
+     * 不满足就返回 {@link SweepResult#HOT_TARGET_NOT_EXCEEDED} /
+     * {@link SweepResult#HOT_MARGIN_INSUFFICIENT}，不写分录、不动余额。</p>
+     *
+     * <p>手工归集传 {@code hotTarget=null, hotFloor=null}，语义与 #853 完全一致。</p>
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public SweepResult postHotToColdSweep(String requestId, BigDecimal amount, String asset,
+                                          BigDecimal coldCap, BigDecimal hotTarget,
+                                          BigDecimal hotFloor) {
         if (requestId == null || requestId.isBlank()) {
             throw new IllegalArgumentException("requestId is required");
         }
@@ -327,6 +348,17 @@ public class CustodyLedgerService {
         BigDecimal currentCold = cold.getBalance() == null ? BigDecimal.ZERO : cold.getBalance();
         if (coldCap != null && currentCold.add(amount).compareTo(coldCap) > 0) {
             return SweepResult.COLD_CAP_EXCEEDED;
+        }
+        if (hotTarget != null) {
+            if (currentHot.compareTo(hotTarget) <= 0) {
+                return SweepResult.HOT_TARGET_NOT_EXCEEDED;
+            }
+            if (currentHot.subtract(amount).compareTo(hotTarget) < 0) {
+                return SweepResult.HOT_MARGIN_INSUFFICIENT;
+            }
+        }
+        if (hotFloor != null && currentHot.subtract(amount).compareTo(hotFloor) < 0) {
+            return SweepResult.HOT_MARGIN_INSUFFICIENT;
         }
 
         LocalDateTime now = LocalDateTime.now();

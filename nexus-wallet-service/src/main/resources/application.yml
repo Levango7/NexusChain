@@ -22,6 +22,12 @@ spring:
     name: nexus-wallet-service
   profiles:
     active: ${SPRING_PROFILES_ACTIVE:dev}
+  # 调度线程池：提现重试/账本巡检/自动归集共用。默认 1 线程时，auto-sweep 的
+  # 链上 HTTP（最长 30s）会阻塞对账与提现恢复；固定至少 2。
+  task:
+    scheduling:
+      pool:
+        size: ${SPRING_TASK_SCHEDULING_POOL_SIZE:2}
   # === Nacos 服务发现 + 配置中心（2026-09-12 迁移：bootstrap.yml → application.yml） ===
   # Boot 4 + Spring Cloud 2025 下 bootstrap context 默认关闭，bootstrap.yml 的
   # spring.cloud.* 属性 main context 读不到 → discovery 不装配（kind 全栈演练
@@ -154,6 +160,19 @@ nexus:
     # 手工 HOT→COLD 归集（POST /custody/sweep）的冷钱包上限（NEX）。
     # 未配置且 CustodyPolicy 也没有 coldWalletCap 时，sweep 直接 fail-closed。
     cold-wallet-cap: ${NEX_CUSTODY_COLD_WALLET_CAP:}
+    # 自动 HOT→COLD 归集（D Phase 1c）：默认关闭，是纯 opt-in 行为。
+    # 开启前置条件：nexus.custody.enabled=true（策略 bean）、正阈值、真实冷地址、
+    # 冷钱包 cap、ledger-mode=true；缺任何一项启动失败（不静默跳过）。
+    # 只做 hot→cold；cold→hot floor pull 仍禁用。每小时最多一次（幂等桶），
+    # 存在 EXECUTING/UNVERIFIED 归集意图时自动停止转移。
+    # 注意：enabled 是启动期配置（@Value 不热刷新），启停需重启；
+    # 单次金额 ≥ signing 的 large-amount-threshold 会转人工审批，并落 UNVERIFIED
+    # 阻断后续自动归集，建议把阈值/cap 配在审批门槛以下。
+    auto-sweep:
+      enabled: ${NEX_CUSTODY_AUTO_SWEEP_ENABLED:false}
+      interval-ms: ${NEX_CUSTODY_AUTO_SWEEP_INTERVAL_MS:60000}
+      initial-delay-ms: ${NEX_CUSTODY_AUTO_SWEEP_INITIAL_DELAY_MS:30000}
+
     # 账本完整性只读监控（2026-12-06）：校验 balance = sum(POSTED entries)。
     # 漂移只记 CRITICAL + metric，绝不自动改余额（修复走人工核对 + ADJUSTMENT）。
     # 仅 ledger-mode=true 时运行；行锁读避免并发扣账造成瞬时假漂移。
