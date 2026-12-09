@@ -381,7 +381,8 @@ public class CustodyLedgerService {
         entry.setEvidenceRef(entryKey);
         entry.setReason(reason);
         entry.setCreatedBy("wallet-service");
-        entry.setApprovedBy("withdrawal-execution");
+        entry.setApprovedBy(entryKey.startsWith("SWEEP_FEE:")
+                ? "custody-sweep" : "withdrawal-execution");
         entry.setPostedAt(LocalDateTime.now());
         return entry;
     }
