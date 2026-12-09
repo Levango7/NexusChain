@@ -358,14 +358,15 @@ run —— 16 success / 2 failure / 2 cancelled；两次 failure 的失败步骤
 ### 4.9 Rust 依赖扫描（RustSec）：阻断口径与已知覆盖差（2026-12-09 补）
 
 本节补记 Rust 侧口径。此前 §4.1 的扫描器映射与 §4.3 的建单说明只覆盖 Trivy，
-而 `Cargo Audit (Rust deps)` 实际是 9 项 required checks 之一，是**事实上的阻断门禁**。
+而 `Cargo Audit` 两个 job 现**均为** required checks（2026-12-09 起共 10 项），
+是事实上的阻断门禁。
 
 **两个 job，阻断等级不同**（`security-scan.yml:1566` / `:1599`）：
 
 | job | 作用域 | 是否 required | 豁免清单 |
 |-----|--------|---------------|----------|
 | `Cargo Audit (Rust deps)` | `mpc-engine/Cargo.lock` | ✅ 是（报红即阻断所有 PR 合并） | `mpc-engine/.cargo/audit.toml` |
-| `Cargo Audit (zk-groth16-service)` | `zk-groth16-service/Cargo.lock` | ❌ 否（观察期，见 `security-scan.yml:1595-1597`） | `zk-groth16-service/.cargo/audit.toml` |
+| `Cargo Audit (zk-groth16-service)` | `zk-groth16-service/Cargo.lock` | ✅ 是（2026-12-09 起；此前为观察期，见 `security-scan.yml:1595-1597`） | `zk-groth16-service/.cargo/audit.toml` |
 
 豁免清单的纪律与 §4.4 的 Trivy 基线**不同**：`.cargo/audit.toml` 没有到期日机制，
 每条须写明「上游锁定 / 无可用修复版本」的依据与利用面分析；`cargo-audit` 按 advisory
@@ -383,10 +384,17 @@ run —— 16 success / 2 failure / 2 cancelled；两次 failure 的失败步骤
 有 239 条，其中 **27 条不在后者**；扣掉 zk 自身即 **26 个外部依赖**，含 `ark-*` 13 个
 （`ark-groth16`、`ark-bn254`、`ark-ff`、`ark-ec`、`ark-poly`、`ark-serialize`、
 `ark-relations`、`ark-snark`、`ark-std`、`ark-crypto-primitives` 等）。
-⇒ 命中这 26 个包的 advisory **只有**非 required 的 `cargo-audit-zk` 会报红，
-**不会**阻断任何合并。2026-12-07 的 `serde_json` 事件中 zk 侧被一并修掉，是因为该包
-同时存在于 mpc 的 lock、由 required job 先报红；zk 独有的 advisory 没有这层兜底。
-提拔 `cargo-audit-zk` 为 required 属门禁语义变更，需单独裁决，本节只记录现状。
+⇒ 在 **2026-12-09 之前**，命中这 26 个包的 advisory **只有**当时非 required 的
+`cargo-audit-zk` 会报红，**不会**阻断任何合并。2026-12-07 的 `serde_json` 事件中
+zk 侧被一并修掉，是因为该包同时存在于 mpc 的 lock、由 required job 先报红；
+zk 独有的 advisory 当时没有这层兜底。
+
+**2026-12-09 裁决与落地**：已把 `Cargo Audit (zk-groth16-service)` 提拔为 required，
+上述覆盖差随之关闭。分支保护实测：required contexts **9 → 10**，原有 9 条一条未少；
+`strict=false`、`enforce_admins=true`、`required_linear_history=true`、
+`required_conversation_resolution=true`、无 PR review 要求，均保持不变；
+`checks` 的 `app_id=15368` 关联完整保留。变更时两个 open PR（#864 / #746）的 head
+上该 job 均为 success，未因新增门禁被卡。
 
 ---
 
@@ -462,3 +470,4 @@ CycloneDX SBOM（`sbom-cyclonedx.json`）作为依赖审计基线，每次扫描
 | 2026-11-06 | 1.2 | PR 镜像门禁按路径过滤（§4.7），并补「基础设施失败的人工处置口径」 | 安全扫描工程 |
 | 2026-11-06 | 1.3 | 共享 Trivy DB 落地（`cache: false` + prep 一次下载 + 13 腿指纹聚合校验），新增失败率观察窗口与处置阶梯（§4.8） | 安全扫描工程 |
 | 2026-12-09 | 1.4 | 补 Rust 依赖扫描（RustSec）口径：§4.1 扫描器映射加行、新增 §4.9（阻断等级 / 无 issue 自动化 / zk 覆盖差）、§4.3 加交叉引用 | nex |
+| 2026-12-09 | 1.5 | zk cargo-audit 提拔为 required（contexts 9→10）：§4.9 表格、覆盖差结论与裁决落地同步 | nex |
