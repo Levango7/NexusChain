@@ -242,7 +242,7 @@ class WithdrawalServiceIntegrationTest {
 
         // payout 腿：HOT 在同一次提现执行中被扣减，且扣账意图为 DEBITED
         BigDecimal hotAfter = custodyBalanceRepository.findByTier("HOT").orElseThrow().getBalance();
-        assertEquals(0, hotBefore.subtract(new BigDecimal("500")).compareTo(hotAfter));
+        assertEquals(0, hotBefore.subtract(new BigDecimal("500.002")).compareTo(hotAfter));
         assertEquals(org.nexus.walletsvc.entity.CustodyWithdrawalDebitEntity.STATUS_DEBITED,
                 withdrawalDebitRepository.findById(request.getRequestId()).orElseThrow().getStatus());
     }

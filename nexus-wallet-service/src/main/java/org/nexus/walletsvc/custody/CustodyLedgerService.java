@@ -122,6 +122,7 @@ public class CustodyLedgerService {
         if (amount == null || amount.compareTo(BigDecimal.ZERO) <= 0) {
             throw new IllegalArgumentException("bootstrap amount must be positive");
         }
+        org.nexus.sdk.wallet.NexAmounts.requireAtMost8Decimals(amount, "bootstrap amount");
         requireText(evidenceRef, "evidenceRef");
         requireText(createdBy, "createdBy");
         requireText(approvedBy, "approvedBy");
@@ -213,16 +214,36 @@ public class CustodyLedgerService {
 
     /**
      * 带链上交易哈希的扣账：哈希在写分录的同一事务内落库，便于对账追溯。
+     * 兼容旧调用：不记链上手续费。
      */
     @Transactional(propagation = Propagation.MANDATORY)
     public WithdrawalDebitResult recordWithdrawalDebit(String requestId, BigDecimal amount,
                                                        String asset, String chainTxHash) {
+        return recordWithdrawalDebit(requestId, amount, BigDecimal.ZERO, asset, chainTxHash);
+    }
+
+    /**
+     * 提现本金 + 平台承担的链上手续费一起扣减（同一事务）。
+     *
+     * <p>链上实际扣款是 {@code amount + fee}；只扣 amount 会让 HOT 投影每笔都比链上多，
+     * 观察器永远对不平。fee 分录 key 为 {@code WITHDRAWAL_FEE:<requestId>}，类型 FEE。</p>
+     *
+     * <p>余额必须覆盖 {@code amount + fee}；不足返回 INSUFFICIENT_BALANCE，本金与手续费
+     * 都不写（由 PENDING 重试补齐）。fee=0 时不写 fee 分录。</p>
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public WithdrawalDebitResult recordWithdrawalDebit(String requestId, BigDecimal amount,
+                                                       BigDecimal fee, String asset,
+                                                       String chainTxHash) {
         if (requestId == null || requestId.isBlank()) {
             throw new IllegalArgumentException("requestId is required");
         }
         if (amount == null || amount.compareTo(BigDecimal.ZERO) <= 0) {
             throw new IllegalArgumentException("withdrawal debit amount must be positive");
         }
+        org.nexus.sdk.wallet.NexAmounts.requireAtMost8Decimals(amount, "withdrawal amount");
+        BigDecimal normalizedFee = normalizeFee(fee);
+        BigDecimal total = amount.add(normalizedFee);
         String normalizedAsset = normalizeAsset(asset);
 
         CustodyBalanceEntity balance = balanceRepository.findByTierForUpdate(TIER_HOT)
@@ -230,7 +251,14 @@ public class CustodyLedgerService {
         assertAssetMatches(balance, normalizedAsset);
 
         String entryKey = "WITHDRAWAL:" + requestId;
+        String feeKey = withdrawalFeeKey(requestId);
         Optional<CustodyLedgerEntryEntity> existing = entryRepository.findByEntryKeyForUpdate(entryKey);
+        Optional<CustodyLedgerEntryEntity> existingFee =
+                entryRepository.findByEntryKeyForUpdate(feeKey);
+        if (existing.isEmpty() && existingFee.isPresent()) {
+            throw new IllegalStateException(
+                    "withdrawal fee entry exists without the principal debit for " + requestId);
+        }
         if (existing.isPresent()) {
             CustodyLedgerEntryEntity entry = existing.get();
             boolean same = CustodyLedgerStatus.POSTED.equals(entry.getStatus())
@@ -238,21 +266,58 @@ public class CustodyLedgerService {
                     && normalizedAsset.equals(entry.getAsset())
                     && entry.getAmount() != null
                     && entry.getAmount().compareTo(amount.negate()) == 0;
-            if (same) {
-                if (chainTxHash != null && !chainTxHash.isBlank()
-                        && (entry.getChainTxHash() == null || entry.getChainTxHash().isBlank())) {
-                    entry.setChainTxHash(chainTxHash);
-                    entryRepository.save(entry);
-                }
-                return WithdrawalDebitResult.ALREADY_POSTED;
+            if (!same) {
+                throw new IllegalStateException("withdrawal ledger entry mismatch for " + requestId
+                        + ": existing=" + entry.getAmount() + " " + entry.getEntryType()
+                        + " " + entry.getStatus());
             }
-            throw new IllegalStateException("withdrawal ledger entry mismatch for " + requestId
-                    + ": existing=" + entry.getAmount() + " " + entry.getEntryType()
-                    + " " + entry.getStatus());
+            // 旧版本只记本金：若本次带 fee 而 fee 分录缺失，补记（链上手续费已经发生）。
+            if (normalizedFee.signum() > 0 && existingFee.isEmpty()) {
+                BigDecimal current = balance.getBalance() == null
+                        ? BigDecimal.ZERO : balance.getBalance();
+                if (current.compareTo(normalizedFee) < 0) {
+                    log.error("CRITICAL: withdrawal principal already debited but HOT cannot cover"
+                            + " missing chain fee; fee backfill left pending: requestId={}, fee={},"
+                            + " have={}", requestId, normalizedFee, current);
+                    return WithdrawalDebitResult.INSUFFICIENT_BALANCE;
+                }
+                entryRepository.save(feeEntry(feeKey, normalizedAsset, normalizedFee,
+                        chainTxHash, "withdrawal chain fee (backfilled)"));
+                balance.setBalance(current.subtract(normalizedFee));
+                balanceRepository.save(balance);
+                existingFee = entryRepository.findByEntryKeyForUpdate(feeKey);
+            }
+            if (existingFee.isPresent()) {
+                CustodyLedgerEntryEntity feeEntity = existingFee.get();
+                boolean sameFee = CustodyLedgerStatus.POSTED.equals(feeEntity.getStatus())
+                        && CustodyLedgerEntryType.FEE.equals(feeEntity.getEntryType())
+                        && normalizedAsset.equals(feeEntity.getAsset())
+                        && feeEntity.getAmount() != null
+                        && feeEntity.getAmount().compareTo(normalizedFee.negate()) == 0;
+                if (!sameFee) {
+                    throw new IllegalStateException(
+                            "withdrawal fee entry mismatch for " + requestId);
+                }
+                if (chainTxHash != null && !chainTxHash.isBlank()
+                        && (feeEntity.getChainTxHash() == null
+                        || feeEntity.getChainTxHash().isBlank())) {
+                    feeEntity.setChainTxHash(chainTxHash);
+                    entryRepository.save(feeEntity);
+                }
+            } else if (normalizedFee.signum() > 0) {
+                throw new IllegalStateException(
+                        "withdrawal fee entry missing for " + requestId);
+            }
+            if (chainTxHash != null && !chainTxHash.isBlank()
+                    && (entry.getChainTxHash() == null || entry.getChainTxHash().isBlank())) {
+                entry.setChainTxHash(chainTxHash);
+                entryRepository.save(entry);
+            }
+            return WithdrawalDebitResult.ALREADY_POSTED;
         }
 
         BigDecimal current = balance.getBalance() == null ? BigDecimal.ZERO : balance.getBalance();
-        if (current.compareTo(amount) < 0) {
+        if (current.compareTo(total) < 0) {
             return WithdrawalDebitResult.INSUFFICIENT_BALANCE;
         }
 
@@ -271,13 +336,54 @@ public class CustodyLedgerService {
         entry.setApprovedBy("withdrawal-execution");
         entry.setPostedAt(LocalDateTime.now());
         entryRepository.save(entry);
+        if (normalizedFee.signum() > 0) {
+            entryRepository.save(feeEntry(feeKey, normalizedAsset, normalizedFee,
+                    chainTxHash, "withdrawal chain fee"));
+        }
 
         balance.setAsset(normalizedAsset);
-        balance.setBalance(current.subtract(amount));
+        balance.setBalance(current.subtract(total));
         balanceRepository.save(balance);
-        log.info("Custody ledger withdrawal debit posted: requestId={}, asset={}, amount={}, hotAfter={}",
-                requestId, normalizedAsset, amount, balance.getBalance());
+        log.info("Custody ledger withdrawal debit posted: requestId={}, asset={}, amount={},"
+                        + " fee={}, hotAfter={}",
+                requestId, normalizedAsset, amount, normalizedFee, balance.getBalance());
         return WithdrawalDebitResult.POSTED;
+    }
+
+    private static String withdrawalFeeKey(String requestId) {
+        return "WITHDRAWAL_FEE:" + requestId;
+    }
+
+    /** fee=null/0 合法；负数或超过 8 位小数 fail-closed。 */
+    private static BigDecimal normalizeFee(BigDecimal fee) {
+        if (fee == null || fee.signum() == 0) {
+            return BigDecimal.ZERO;
+        }
+        if (fee.signum() < 0) {
+            throw new IllegalArgumentException("fee must not be negative");
+        }
+        org.nexus.sdk.wallet.NexAmounts.requireAtMost8Decimals(fee, "fee");
+        return fee;
+    }
+
+    private CustodyLedgerEntryEntity feeEntry(String entryKey, String asset, BigDecimal fee,
+                                              String chainTxHash, String reason) {
+        CustodyLedgerEntryEntity entry = new CustodyLedgerEntryEntity();
+        entry.setEntryKey(entryKey);
+        entry.setTier(TIER_HOT);
+        entry.setAsset(asset);
+        entry.setAmount(fee.negate());
+        entry.setEntryType(CustodyLedgerEntryType.FEE);
+        entry.setSource(entryKey.startsWith("SWEEP_FEE:")
+                ? CustodyLedgerSource.CUSTODY_SWEEP : CustodyLedgerSource.WITHDRAWAL);
+        entry.setStatus(CustodyLedgerStatus.POSTED);
+        entry.setChainTxHash(chainTxHash);
+        entry.setEvidenceRef(entryKey);
+        entry.setReason(reason);
+        entry.setCreatedBy("wallet-service");
+        entry.setApprovedBy("withdrawal-execution");
+        entry.setPostedAt(LocalDateTime.now());
+        return entry;
     }
 
     /**
@@ -295,7 +401,7 @@ public class CustodyLedgerService {
     @Transactional(propagation = Propagation.MANDATORY)
     public SweepResult postHotToColdSweep(String requestId, BigDecimal amount, String asset,
                                           BigDecimal coldCap) {
-        return postHotToColdSweep(requestId, amount, asset, coldCap, null, null);
+        return postHotToColdSweep(requestId, amount, asset, coldCap, null, null, BigDecimal.ZERO);
     }
 
     /**
@@ -312,12 +418,29 @@ public class CustodyLedgerService {
     public SweepResult postHotToColdSweep(String requestId, BigDecimal amount, String asset,
                                           BigDecimal coldCap, BigDecimal hotTarget,
                                           BigDecimal hotFloor) {
+        return postHotToColdSweep(requestId, amount, asset, coldCap, hotTarget, hotFloor,
+                BigDecimal.ZERO);
+    }
+
+    /**
+     * 带链上手续费的归集过账：HOT 额外扣 {@code fee}，COLD 只收 {@code amount}。
+     *
+     * <p>手续费在广播前预扣，与本金一样属于「先记账、再广播」；确定失败时冲正会把
+     * fee 腿一起 REVERSED。fee 分录 key 为 {@code SWEEP_FEE:<requestId>}，类型 FEE。</p>
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public SweepResult postHotToColdSweep(String requestId, BigDecimal amount, String asset,
+                                          BigDecimal coldCap, BigDecimal hotTarget,
+                                          BigDecimal hotFloor, BigDecimal fee) {
         if (requestId == null || requestId.isBlank()) {
             throw new IllegalArgumentException("requestId is required");
         }
         if (amount == null || amount.compareTo(BigDecimal.ZERO) <= 0) {
             throw new IllegalArgumentException("sweep amount must be positive");
         }
+        org.nexus.sdk.wallet.NexAmounts.requireAtMost8Decimals(amount, "sweep amount");
+        BigDecimal normalizedFee = normalizeFee(fee);
+        BigDecimal totalHotDebit = amount.add(normalizedFee);
         String normalizedAsset = normalizeAsset(asset);
 
         // 固定锁序 HOT → COLD：与提现扣账（只锁 HOT）/ bootstrap（单 tier）一致，无环。
@@ -330,11 +453,15 @@ public class CustodyLedgerService {
 
         String outKey = sweepOutKey(requestId);
         String inKey = sweepInKey(requestId);
+        String feeKey = sweepFeeKey(requestId);
         Optional<CustodyLedgerEntryEntity> out = entryRepository.findByEntryKeyForUpdate(outKey);
         Optional<CustodyLedgerEntryEntity> in = entryRepository.findByEntryKeyForUpdate(inKey);
-        if (out.isPresent() || in.isPresent()) {
+        Optional<CustodyLedgerEntryEntity> feeEntry =
+                entryRepository.findByEntryKeyForUpdate(feeKey);
+        if (out.isPresent() || in.isPresent() || feeEntry.isPresent()) {
             if (out.isPresent() && in.isPresent()
-                    && isCompleteSweepPair(out.get(), in.get(), amount, normalizedAsset)) {
+                    && isCompleteSweepPair(out.get(), in.get(), amount, normalizedAsset,
+                    normalizedFee, feeEntry.orElse(null))) {
                 return SweepResult.ALREADY_POSTED;
             }
             throw new IllegalStateException(
@@ -342,7 +469,7 @@ public class CustodyLedgerService {
         }
 
         BigDecimal currentHot = hot.getBalance() == null ? BigDecimal.ZERO : hot.getBalance();
-        if (currentHot.compareTo(amount) < 0) {
+        if (currentHot.compareTo(totalHotDebit) < 0) {
             return SweepResult.INSUFFICIENT_BALANCE;
         }
         BigDecimal currentCold = cold.getBalance() == null ? BigDecimal.ZERO : cold.getBalance();
@@ -353,11 +480,11 @@ public class CustodyLedgerService {
             if (currentHot.compareTo(hotTarget) <= 0) {
                 return SweepResult.HOT_TARGET_NOT_EXCEEDED;
             }
-            if (currentHot.subtract(amount).compareTo(hotTarget) < 0) {
+            if (currentHot.subtract(totalHotDebit).compareTo(hotTarget) < 0) {
                 return SweepResult.HOT_MARGIN_INSUFFICIENT;
             }
         }
-        if (hotFloor != null && currentHot.subtract(amount).compareTo(hotFloor) < 0) {
+        if (hotFloor != null && currentHot.subtract(totalHotDebit).compareTo(hotFloor) < 0) {
             return SweepResult.HOT_MARGIN_INSUFFICIENT;
         }
 
@@ -366,15 +493,21 @@ public class CustodyLedgerService {
                 "hot->cold sweep out", now));
         entryRepository.save(sweepEntry(inKey, TIER_COLD, normalizedAsset, amount,
                 "hot->cold sweep in", now));
+        if (normalizedFee.signum() > 0) {
+            entryRepository.save(feeEntry(feeKey, normalizedAsset, normalizedFee, null,
+                    "sweep chain fee"));
+        }
 
         hot.setAsset(normalizedAsset);
-        hot.setBalance(currentHot.subtract(amount));
+        hot.setBalance(currentHot.subtract(totalHotDebit));
         balanceRepository.save(hot);
         cold.setAsset(normalizedAsset);
         cold.setBalance(currentCold.add(amount));
         balanceRepository.save(cold);
-        log.info("Custody ledger sweep posted: requestId={}, asset={}, amount={}, hotAfter={}, coldAfter={}",
-                requestId, normalizedAsset, amount, hot.getBalance(), cold.getBalance());
+        log.info("Custody ledger sweep posted: requestId={}, asset={}, amount={}, fee={},"
+                        + " hotAfter={}, coldAfter={}",
+                requestId, normalizedAsset, amount, normalizedFee, hot.getBalance(),
+                cold.getBalance());
         return SweepResult.POSTED;
     }
 
@@ -385,7 +518,8 @@ public class CustodyLedgerService {
                 || chainTxHash == null || chainTxHash.isBlank()) {
             return;
         }
-        for (String key : new String[]{sweepOutKey(requestId), sweepInKey(requestId)}) {
+        for (String key : new String[]{sweepOutKey(requestId), sweepInKey(requestId),
+                sweepFeeKey(requestId)}) {
             entryRepository.findByEntryKeyForUpdate(key).ifPresent(entry -> {
                 if (CustodyLedgerStatus.POSTED.equals(entry.getStatus())
                         && (entry.getChainTxHash() == null || entry.getChainTxHash().isBlank())) {
@@ -400,6 +534,22 @@ public class CustodyLedgerService {
     public boolean hasPostedSweepPair(String requestId) {
         return isPostedSweepEntry(sweepOutKey(requestId))
                 && isPostedSweepEntry(sweepInKey(requestId));
+    }
+
+    /** 两腿 + 手续费分录都 POSTED（fee=0 时不要求 fee 分录）。 */
+    public boolean hasPostedSweepPair(String requestId, BigDecimal fee) {
+        if (!hasPostedSweepPair(requestId)) {
+            return false;
+        }
+        if (fee == null || fee.signum() == 0) {
+            return true;
+        }
+        return entryRepository.findByEntryKey(sweepFeeKey(requestId))
+                .map(entry -> CustodyLedgerStatus.POSTED.equals(entry.getStatus())
+                        && CustodyLedgerEntryType.FEE.equals(entry.getEntryType())
+                        && entry.getAmount() != null
+                        && entry.getAmount().compareTo(fee.negate()) == 0)
+                .orElse(false);
     }
 
     private boolean isPostedSweepEntry(String entryKey) {
@@ -429,12 +579,17 @@ public class CustodyLedgerService {
                 sweepOutKey(requestId));
         Optional<CustodyLedgerEntryEntity> inOpt = entryRepository.findByEntryKeyForUpdate(
                 sweepInKey(requestId));
-        if (outOpt.isEmpty() && inOpt.isEmpty()) {
+        Optional<CustodyLedgerEntryEntity> feeOpt = entryRepository.findByEntryKeyForUpdate(
+                sweepFeeKey(requestId));
+        if (outOpt.isEmpty() && inOpt.isEmpty() && feeOpt.isEmpty()) {
             return SweepReversalResult.NOT_FOUND;
         }
+        boolean feeReversed = feeOpt.isEmpty()
+                || CustodyLedgerStatus.REVERSED.equals(feeOpt.get().getStatus());
         if (outOpt.isPresent() && inOpt.isPresent()
                 && CustodyLedgerStatus.REVERSED.equals(outOpt.get().getStatus())
-                && CustodyLedgerStatus.REVERSED.equals(inOpt.get().getStatus())) {
+                && CustodyLedgerStatus.REVERSED.equals(inOpt.get().getStatus())
+                && feeReversed) {
             return SweepReversalResult.ALREADY_REVERSED;
         }
         if (outOpt.isEmpty() || inOpt.isEmpty()) {
@@ -463,6 +618,20 @@ public class CustodyLedgerService {
             throw new IllegalStateException(
                     "cannot reverse sweep: COLD balance " + currentCold + " < " + amount);
         }
+        BigDecimal fee = BigDecimal.ZERO;
+        if (feeOpt.isPresent()) {
+            CustodyLedgerEntryEntity feeEntry = feeOpt.get();
+            boolean sameFee = CustodyLedgerStatus.POSTED.equals(feeEntry.getStatus())
+                    && CustodyLedgerEntryType.FEE.equals(feeEntry.getEntryType())
+                    && TIER_HOT.equals(feeEntry.getTier())
+                    && out.getAsset().equals(feeEntry.getAsset())
+                    && feeEntry.getAmount() != null && feeEntry.getAmount().signum() < 0;
+            if (!sameFee) {
+                throw new IllegalStateException(
+                        "sweep fee entry is not reversible for " + requestId);
+            }
+            fee = feeEntry.getAmount().negate();
+        }
         String note = "reversed: " + (reason == null || reason.isBlank() ? "sweep failed" : reason);
         if (note.length() > 512) {
             // ledger.reason 列为 VARCHAR(512)；超长会让整个冲正事务回滚。
@@ -474,14 +643,21 @@ public class CustodyLedgerService {
         in.setStatus(CustodyLedgerStatus.REVERSED);
         in.setReason(note);
         entryRepository.save(in);
+        if (feeOpt.isPresent()) {
+            CustodyLedgerEntryEntity feeEntry = feeOpt.get();
+            feeEntry.setStatus(CustodyLedgerStatus.REVERSED);
+            feeEntry.setReason(note);
+            entryRepository.save(feeEntry);
+        }
 
         BigDecimal currentHot = hot.getBalance() == null ? BigDecimal.ZERO : hot.getBalance();
-        hot.setBalance(currentHot.add(amount));
+        hot.setBalance(currentHot.add(amount).add(fee));
         balanceRepository.save(hot);
         cold.setBalance(currentCold.subtract(amount));
         balanceRepository.save(cold);
-        log.warn("Custody ledger sweep reversed: requestId={}, amount={}, hotAfter={}, coldAfter={}",
-                requestId, amount, hot.getBalance(), cold.getBalance());
+        log.warn("Custody ledger sweep reversed: requestId={}, amount={}, fee={}, hotAfter={},"
+                        + " coldAfter={}",
+                requestId, amount, fee, hot.getBalance(), cold.getBalance());
         return SweepReversalResult.REVERSED;
     }
 
@@ -493,9 +669,14 @@ public class CustodyLedgerService {
         return "SWEEP_IN:" + requestId;
     }
 
+    private static String sweepFeeKey(String requestId) {
+        return "SWEEP_FEE:" + requestId;
+    }
+
     private boolean isCompleteSweepPair(CustodyLedgerEntryEntity out, CustodyLedgerEntryEntity in,
-                                       BigDecimal amount, String asset) {
-        return CustodyLedgerStatus.POSTED.equals(out.getStatus())
+                                       BigDecimal amount, String asset,
+                                       BigDecimal fee, CustodyLedgerEntryEntity feeEntity) {
+        boolean pair = CustodyLedgerStatus.POSTED.equals(out.getStatus())
                 && CustodyLedgerStatus.POSTED.equals(in.getStatus())
                 && CustodyLedgerEntryType.SWEEP.equals(out.getEntryType())
                 && CustodyLedgerEntryType.SWEEP.equals(in.getEntryType())
@@ -506,6 +687,19 @@ public class CustodyLedgerService {
                 && out.getAmount() != null && in.getAmount() != null
                 && out.getAmount().compareTo(amount.negate()) == 0
                 && in.getAmount().compareTo(amount) == 0;
+        if (!pair) {
+            return false;
+        }
+        if (fee == null || fee.signum() == 0) {
+            return feeEntity == null;
+        }
+        return feeEntity != null
+                && CustodyLedgerStatus.POSTED.equals(feeEntity.getStatus())
+                && CustodyLedgerEntryType.FEE.equals(feeEntity.getEntryType())
+                && TIER_HOT.equals(feeEntity.getTier())
+                && asset.equals(feeEntity.getAsset())
+                && feeEntity.getAmount() != null
+                && feeEntity.getAmount().compareTo(fee.negate()) == 0;
     }
 
     private CustodyLedgerEntryEntity sweepEntry(String entryKey, String tier, String asset,

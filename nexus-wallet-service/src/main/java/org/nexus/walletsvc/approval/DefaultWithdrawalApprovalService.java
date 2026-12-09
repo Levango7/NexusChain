@@ -5,6 +5,8 @@ import org.nexus.sdk.client.feign.SigningServiceFeignClient;
 import org.nexus.sdk.client.feign.SigningResponses;
 import org.nexus.sdk.signing.ApprovalPolicy;
 import org.nexus.sdk.signing.BusinessApprovalPayloads;
+import org.nexus.sdk.wallet.NexAmounts;
+import org.nexus.sdk.wallet.TxUtils;
 import org.nexus.sdk.wallet.WithdrawalRequest;
 import org.nexus.walletsvc.entity.WithdrawalApproverEntity;
 import org.nexus.walletsvc.entity.WithdrawalRequestEntity;
@@ -244,6 +246,7 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
         if (amount == null || amount.compareTo(BigDecimal.ZERO) <= 0) {
             throw new IllegalArgumentException("amount must be positive");
         }
+        NexAmounts.requireAtMost8Decimals(amount, "amount");
         if (currency == null || currency.isEmpty()) {
             throw new IllegalArgumentException("currency is required");
         }
@@ -1191,8 +1194,9 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
             return "unsupported custody asset: " + entity.getCurrency()
                     + " (custody ledger supports only the configured asset)";
         }
-        if (!withdrawalDebitService.hasSufficientHot(entity.getAmount())) {
-            return "insufficient custody hot balance: need=" + entity.getAmount()
+        BigDecimal requiredHot = entity.getAmount().add(TxUtils.transferFeeNex());
+        if (!withdrawalDebitService.hasSufficientHot(requiredHot)) {
+            return "insufficient custody hot balance (payout + chain fee): need=" + requiredHot
                     + ", have=" + withdrawalDebitService.getHotBalance();
         }
         return null;

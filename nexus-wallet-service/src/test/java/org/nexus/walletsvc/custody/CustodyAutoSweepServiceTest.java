@@ -96,13 +96,16 @@ class CustodyAutoSweepServiceTest {
         CustodySweepService.SweepView view = service.runOnce().orElseThrow();
 
         assertEquals("COMPLETED", view.status());
-        assertEquals(0, new BigDecimal("500").compareTo(view.amount()));
+        assertEquals(0, new BigDecimal("499.998").compareTo(view.amount()));
         assertTrue(view.requestId().matches("AUTO-SWEEP:NEX:\\d{10}"), view.requestId());
         assertEquals("auto-sweep", view.createdBy());
         assertEquals(0, new BigDecimal("1000").compareTo(balance("HOT")));
-        assertEquals(0, new BigDecimal("500").compareTo(balance("COLD")));
+        assertEquals(0, new BigDecimal("499.998").compareTo(balance("COLD")));
         assertEquals(CustodyLedgerStatus.POSTED, entryRepository
                 .findByEntryKey("SWEEP_OUT:" + view.requestId()).orElseThrow().getStatus());
+        assertTrue(entryRepository
+                .findByEntryKey("SWEEP_FEE:" + view.requestId()).isPresent(),
+                "自动归集必须把链上手续费单独入账");
     }
 
     @Test
@@ -139,7 +142,7 @@ class CustodyAutoSweepServiceTest {
 
         assertEquals("COMPLETED", view.status());
         assertEquals(0, new BigDecimal("100").compareTo(view.amount()));
-        assertEquals(0, new BigDecimal("1400").compareTo(balance("HOT")));
+        assertEquals(0, new BigDecimal("1399.998").compareTo(balance("HOT")));
         assertEquals(0, new BigDecimal("400").compareTo(balance("COLD")));
     }
 
@@ -184,7 +187,7 @@ class CustodyAutoSweepServiceTest {
         assertEquals("FAILED", second.status());
         assertTrue(second.reason().contains("threshold"), second.reason());
         assertEquals(0, new BigDecimal("1000").compareTo(balance("HOT")));
-        assertEquals(0, new BigDecimal("500").compareTo(balance("COLD")));
+        assertEquals(0, new BigDecimal("499.998").compareTo(balance("COLD")));
     }
 
     @Test

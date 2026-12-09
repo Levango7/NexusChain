@@ -278,6 +278,19 @@ class DefaultWithdrawalApprovalServiceTest {
     }
 
     @Test
+    void requestWithdrawal_rejectsSubSatoshiAndOutOfRangeAmounts() {
+        assertThrows(IllegalArgumentException.class,
+                () -> service.requestWithdrawal(
+                        WHITELISTED_ADDR, new BigDecimal("1.000000001"), "NEX"));
+        assertThrows(IllegalArgumentException.class,
+                () -> service.requestWithdrawal(
+                        WHITELISTED_ADDR, new BigDecimal("1E+19"), "NEX"));
+        assertThrows(IllegalArgumentException.class,
+                () -> service.requestWithdrawal(
+                        WHITELISTED_ADDR, new BigDecimal("1E-1000000000"), "NEX"));
+    }
+
+    @Test
     void requestWithdrawal_nullCurrencyThrows() {
         assertThrows(IllegalArgumentException.class,
                 () -> service.requestWithdrawal(WHITELISTED_ADDR, new BigDecimal("100"), null));

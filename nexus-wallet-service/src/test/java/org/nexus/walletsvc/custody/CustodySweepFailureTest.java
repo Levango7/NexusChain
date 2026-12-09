@@ -131,10 +131,12 @@ class CustodySweepFailureTest {
         CustodySweepService.SweepView view = service.get("SW-FAIL-2").orElseThrow();
         assertEquals("UNVERIFIED", view.status());
         assertNotNull(view.chainTxHash(), "链上已成功，必须保留已知哈希供人工核对");
-        assertEquals(0, new BigDecimal("700").compareTo(balance("HOT")));
+        assertEquals(0, new BigDecimal("699.998").compareTo(balance("HOT")));
         assertEquals(0, new BigDecimal("300").compareTo(balance("COLD")));
         assertEquals(CustodyLedgerStatus.POSTED, entryRepository
                 .findByEntryKey("SWEEP_OUT:SW-FAIL-2").orElseThrow().getStatus());
+        assertTrue(entryRepository.findByEntryKey("SWEEP_FEE:SW-FAIL-2").isPresent(),
+                "链上手续费必须在广播前预扣并留有分录");
     }
 
     private CustodySweepService failingService(boolean failPostLedger, boolean failComplete) {
@@ -144,19 +146,19 @@ class CustodySweepFailureTest {
             @Override
             protected CustodyLedgerService.SweepResult postLedger(
                     String requestId, BigDecimal amount, BigDecimal coldCap,
-                    BigDecimal hotTarget, BigDecimal hotFloor) {
+                    BigDecimal hotTarget, BigDecimal hotFloor, BigDecimal fee) {
                 if (failPostLedger) {
                     throw new RuntimeException("simulated ledger posting failure");
                 }
-                return super.postLedger(requestId, amount, coldCap, hotTarget, hotFloor);
+                return super.postLedger(requestId, amount, coldCap, hotTarget, hotFloor, fee);
             }
 
             @Override
-            protected void complete(String requestId, String txHash) {
+            protected void complete(String requestId, String txHash, BigDecimal fee) {
                 if (failComplete) {
                     throw new RuntimeException("simulated completion failure");
                 }
-                super.complete(requestId, txHash);
+                super.complete(requestId, txHash, fee);
             }
         };
         ReflectionTestUtils.setField(service, "custodyAsset", "NEX");

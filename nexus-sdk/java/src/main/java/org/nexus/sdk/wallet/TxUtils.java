@@ -40,8 +40,27 @@ import java.util.concurrent.*;
  */
 public class TxUtils extends Thread {
     private static final Logger log = LoggerFactory.getLogger(TxUtils.class);
-    private static final Long rate = 100000000L;
     private static final Long serviceCharge = 200000L;
+    /** 原生转账在链上的 gas 用量：直接取共识 GAS_TABLE，避免常量双份维护。 */
+    private static final long TRANSFER_GAS =
+            Transaction.GAS_TABLE[Transaction.Type.TRANSFER.ordinal()];
+
+    /**
+     * 一笔原生 NEX 转账的链上手续费（NEX，8 位小数）。
+     *
+     * <p>与 {@link #CreateRawTransaction} 使用同一组常量：
+     * {@code gasPrice = serviceCharge / TRANSFER_GAS}，
+     * 链上手续费 {@code fee = gasPrice * GAS_TABLE[TRANSFER]}，而 TRANSFER 的 gas 也是
+     * {@code TRANSFER_GAS} ⇒ 手续费恰为 {@code serviceCharge} satoshi。</p>
+     *
+     * <p>钱包侧据此记账，保证「链上减少 = 账本扣减 + fee」；任何常量调整都必须同步
+     * 修改本方法与交易构造，否则手续费记错。</p>
+     */
+    public static BigDecimal transferFeeNex() {
+        long gasPrice = obtainServiceCharge(TRANSFER_GAS, serviceCharge);
+        long feeSatoshi = Math.multiplyExact(gasPrice, TRANSFER_GAS);
+        return NexAmounts.fromSatoshi(feeSatoshi);
+    }
 
     // ==================== Raw transaction builders ====================
 
@@ -55,9 +74,8 @@ public class TxUtils extends Thread {
             byte[] type = new byte[]{0x01};
             byte[] nonece = BigEndian.encodeUint64(nonce + 1);
             byte[] fromPubkeyHash = Hex.decodeHex(fromPubkeyStr.toCharArray());
-            byte[] gasPrice = ByteUtil.longToBytes(obtainServiceCharge(50000L, serviceCharge));
-            BigDecimal bdAmount = amount.multiply(BigDecimal.valueOf(rate));
-            byte[] Amount = ByteUtil.longToBytes(bdAmount.longValue());
+            byte[] gasPrice = ByteUtil.longToBytes(obtainServiceCharge(TRANSFER_GAS, serviceCharge));
+            byte[] Amount = ByteUtil.longToBytes(NexAmounts.toSatoshiExact(amount));
             byte[] signull = new byte[64];
             byte[] toPubkeyHash = Hex.decodeHex(toPubkeyHashStr.toCharArray());
             byte[] allPayload = BigEndian.encodeUint32(0);
@@ -79,8 +97,7 @@ public class TxUtils extends Thread {
             byte[] nonece = BigEndian.encodeUint64(nonce + 1);
             byte[] fromPubkeyHash = Hex.decodeHex(fromPubkeyStr.toCharArray());
             byte[] gasPrice = ByteUtil.longToBytes(obtainServiceCharge(100000L, serviceCharge));
-            BigDecimal bdAmount = amount.multiply(BigDecimal.valueOf(rate));
-            byte[] Amount = ByteUtil.longToBytes(bdAmount.longValue());
+            byte[] Amount = ByteUtil.longToBytes(NexAmounts.toSatoshiExact(amount));
             byte[] signull = new byte[64];
             byte[] toPubkeyHash = Hex.decodeHex(toPubkeyHashStr.toCharArray());
             HatchModel.Payload.Builder payloads = HatchModel.Payload.newBuilder();
@@ -107,8 +124,7 @@ public class TxUtils extends Thread {
             byte[] nonece = BigEndian.encodeUint64(nonce + 1);
             byte[] fromPubkeyHash = Hex.decodeHex(fromPubkeyStr.toCharArray());
             byte[] gasPrice = ByteUtil.longToBytes(obtainServiceCharge(100000L, serviceCharge));
-            BigDecimal bdAmount = amount.multiply(BigDecimal.valueOf(rate));
-            byte[] Amount = ByteUtil.longToBytes(bdAmount.longValue());
+            byte[] Amount = ByteUtil.longToBytes(NexAmounts.toSatoshiExact(amount));
             byte[] signull = new byte[64];
             byte[] toPubkeyHash = Hex.decodeHex(toPubkeyHashStr.toCharArray());
             byte[] payload = Hex.decodeHex(txid.toCharArray());
@@ -128,8 +144,7 @@ public class TxUtils extends Thread {
             byte[] nonece = BigEndian.encodeUint64(nonce + 1);
             byte[] fromPubkeyHash = Hex.decodeHex(fromPubkeyStr.toCharArray());
             byte[] gasPrice = ByteUtil.longToBytes(obtainServiceCharge(100000L, serviceCharge));
-            BigDecimal bdAmount = amount.multiply(BigDecimal.valueOf(rate));
-            byte[] Amount = ByteUtil.longToBytes(bdAmount.longValue());
+            byte[] Amount = ByteUtil.longToBytes(NexAmounts.toSatoshiExact(amount));
             byte[] signull = new byte[64];
             byte[] toPubkeyHash = Hex.decodeHex(toPubkeyHashStr.toCharArray());
             byte[] payload = Hex.decodeHex(txid.toCharArray());
@@ -149,8 +164,7 @@ public class TxUtils extends Thread {
             byte[] nonece = BigEndian.encodeUint64(nonce + 1);
             byte[] fromPubkeyHash = Hex.decodeHex(fromPubkeyStr.toCharArray());
             byte[] gasPrice = ByteUtil.longToBytes(obtainServiceCharge(100000L, serviceCharge));
-            BigDecimal bdAmount = amount.multiply(BigDecimal.valueOf(rate));
-            byte[] Amount = ByteUtil.longToBytes(bdAmount.longValue());
+            byte[] Amount = ByteUtil.longToBytes(NexAmounts.toSatoshiExact(amount));
             byte[] signull = new byte[64];
             byte[] toPubkeyHash = Hex.decodeHex(toPubkeyHashStr.toCharArray());
             byte[] payload = Hex.decodeHex(txid.toCharArray());
@@ -170,8 +184,7 @@ public class TxUtils extends Thread {
             byte[] nonece = BigEndian.encodeUint64(nonce + 1);
             byte[] fromPubkeyHash = Hex.decodeHex(fromPubkeyStr.toCharArray());
             byte[] gasPrice = ByteUtil.longToBytes(obtainServiceCharge(20000L, serviceCharge));
-            BigDecimal bdAmount = amount.multiply(BigDecimal.valueOf(rate));
-            byte[] Amount = ByteUtil.longToBytes(bdAmount.longValue());
+            byte[] Amount = ByteUtil.longToBytes(NexAmounts.toSatoshiExact(amount));
             byte[] signull = new byte[64];
             byte[] toPubkeyHash = Hex.decodeHex(toPubkeyHashStr.toCharArray());
             byte[] allPayload = BigEndian.encodeUint32(0);
@@ -189,8 +202,7 @@ public class TxUtils extends Thread {
             byte[] nonece = BigEndian.encodeUint64(nonce + 1);
             byte[] fromPubkeyHash = Hex.decodeHex(fromPubkeyStr.toCharArray());
             byte[] gasPrice = ByteUtil.longToBytes(obtainServiceCharge(20000L, serviceCharge));
-            BigDecimal bdAmount = amount.multiply(BigDecimal.valueOf(rate));
-            byte[] Amount = ByteUtil.longToBytes(bdAmount.longValue());
+            byte[] Amount = ByteUtil.longToBytes(NexAmounts.toSatoshiExact(amount));
             byte[] signull = new byte[64];
             byte[] toPubkeyHash = Hex.decodeHex(toPubkeyHashStr.toCharArray());
             byte[] payload = Hex.decodeHex(txid.toCharArray());
@@ -210,8 +222,7 @@ public class TxUtils extends Thread {
             byte[] nonece = BigEndian.encodeUint64(nonce + 1);
             byte[] fromPubkeyHash = Hex.decodeHex(fromPubkeyStr.toCharArray());
             byte[] gasPrice = ByteUtil.longToBytes(obtainServiceCharge(20000L, serviceCharge));
-            BigDecimal bdAmount = amount.multiply(BigDecimal.valueOf(rate));
-            byte[] Amount = ByteUtil.longToBytes(bdAmount.longValue());
+            byte[] Amount = ByteUtil.longToBytes(NexAmounts.toSatoshiExact(amount));
             byte[] signull = new byte[64];
             byte[] toPubkeyHash = Hex.decodeHex(toPubkeyHashStr.toCharArray());
             byte[] allPayload = BigEndian.encodeUint32(0);
@@ -229,8 +240,7 @@ public class TxUtils extends Thread {
             byte[] nonece = BigEndian.encodeUint64(nonce + 1);
             byte[] fromPubkeyHash = Hex.decodeHex(fromPubkeyStr.toCharArray());
             byte[] gasPrice = ByteUtil.longToBytes(obtainServiceCharge(20000L, serviceCharge));
-            BigDecimal bdAmount = amount.multiply(BigDecimal.valueOf(rate));
-            byte[] Amount = ByteUtil.longToBytes(bdAmount.longValue());
+            byte[] Amount = ByteUtil.longToBytes(NexAmounts.toSatoshiExact(amount));
             byte[] signull = new byte[64];
             byte[] toPubkeyHash = Hex.decodeHex(toPubkeyHashStr.toCharArray());
             byte[] payload = Hex.decodeHex(txid.toCharArray());
@@ -275,8 +285,7 @@ public class TxUtils extends Thread {
             byte[] nonece = BigEndian.encodeUint64(nonce + 1);
             byte[] fromPubkeyHash = Hex.decodeHex(fromPubkeyStr.toCharArray());
             byte[] gasPrice = ByteUtil.longToBytes(obtainServiceCharge(50000L, serviceCharge));
-            BigDecimal bdAmount = fundingAmount.multiply(BigDecimal.valueOf(rate));
-            byte[] Amount = ByteUtil.longToBytes(bdAmount.longValue());
+            byte[] Amount = ByteUtil.longToBytes(NexAmounts.toSatoshiExact(fundingAmount));
             byte[] signull = new byte[64];
             byte[] toPubkeyHash = Hex.decodeHex(counterpartyPubkeyHashStr.toCharArray());
             ObjectNode payloadObj = JsonUtils.createObjectNode();
@@ -375,8 +384,7 @@ public class TxUtils extends Thread {
             byte[] nonece = BigEndian.encodeUint64(nonce + 1);
             byte[] fromPubkeyHash = Hex.decodeHex(fromPubkeyStr.toCharArray());
             byte[] gasPrice = ByteUtil.longToBytes(obtainServiceCharge(50000L, serviceCharge));
-            BigDecimal bdAmount = collateralAmount.multiply(BigDecimal.valueOf(rate));
-            byte[] Amount = ByteUtil.longToBytes(bdAmount.longValue());
+            byte[] Amount = ByteUtil.longToBytes(NexAmounts.toSatoshiExact(collateralAmount));
             byte[] signull = new byte[64];
             byte[] toPubkeyHash = new byte[20];
             ObjectNode payloadObj = JsonUtils.createObjectNode();
@@ -401,8 +409,7 @@ public class TxUtils extends Thread {
             byte[] nonece = BigEndian.encodeUint64(nonce + 1);
             byte[] fromPubkeyHash = Hex.decodeHex(fromPubkeyStr.toCharArray());
             byte[] gasPrice = ByteUtil.longToBytes(obtainServiceCharge(50000L, serviceCharge));
-            BigDecimal bdAmount = redeemAmount.multiply(BigDecimal.valueOf(rate));
-            byte[] Amount = ByteUtil.longToBytes(bdAmount.longValue());
+            byte[] Amount = ByteUtil.longToBytes(NexAmounts.toSatoshiExact(redeemAmount));
             byte[] signull = new byte[64];
             byte[] toPubkeyHash = new byte[20];
             byte[] allPayload = BigEndian.encodeUint32(0);
@@ -423,8 +430,7 @@ public class TxUtils extends Thread {
             byte[] nonece = BigEndian.encodeUint64(nonce + 1);
             byte[] fromPubkeyHash = Hex.decodeHex(fromPubkeyStr.toCharArray());
             byte[] gasPrice = ByteUtil.longToBytes(obtainServiceCharge(50000L, serviceCharge));
-            BigDecimal bdAmount = amount.multiply(BigDecimal.valueOf(rate));
-            byte[] Amount = ByteUtil.longToBytes(bdAmount.longValue());
+            byte[] Amount = ByteUtil.longToBytes(NexAmounts.toSatoshiExact(amount));
             byte[] signull = new byte[64];
             byte[] toPubkeyHash = new byte[20];
             ObjectNode payloadObj = JsonUtils.createObjectNode();
@@ -455,8 +461,7 @@ public class TxUtils extends Thread {
             byte[] nonece = BigEndian.encodeUint64(nonce + 1);
             byte[] fromPubkeyHash = Hex.decodeHex(fromPubkeyStr.toCharArray());
             byte[] gasPrice = ByteUtil.longToBytes(obtainServiceCharge(50000L, serviceCharge));
-            BigDecimal bdAmount = maxAmount.multiply(BigDecimal.valueOf(rate));
-            byte[] Amount = ByteUtil.longToBytes(bdAmount.longValue());
+            byte[] Amount = ByteUtil.longToBytes(NexAmounts.toSatoshiExact(maxAmount));
             byte[] signull = new byte[64];
             byte[] toPubkeyHash = Hex.decodeHex(merchantPubkeyHash.toCharArray());
             ObjectNode payloadObj = JsonUtils.createObjectNode();

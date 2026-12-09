@@ -166,8 +166,10 @@ class WithdrawalStaleExecutionRecoveryTest {
                 .findByEntryKey("WITHDRAWAL:" + requestId).orElseThrow();
         assertEquals(CustodyLedgerStatus.POSTED, entry.getStatus());
         assertEquals(0, new BigDecimal("-12.500").compareTo(entry.getAmount()));
-        assertEquals(0, new BigDecimal("987.500").compareTo(
+        assertEquals(0, new BigDecimal("987.498").compareTo(
                 custodyBalanceRepository.findByTier("HOT").orElseThrow().getBalance()));
+        assertEquals(CustodyLedgerStatus.POSTED, ledgerEntryRepository
+                .findByEntryKey("WITHDRAWAL_FEE:" + requestId).orElseThrow().getStatus());
     }
 
     @Test

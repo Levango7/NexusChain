@@ -1,5 +1,7 @@
 package org.nexus.walletsvc.custody;
 
+import org.nexus.sdk.wallet.NexAmounts;
+import org.nexus.sdk.wallet.TxUtils;
 import org.nexus.sdk.wallet.WithdrawalRequest;
 import org.nexus.walletsvc.audit.WalletAuditService;
 import org.nexus.walletsvc.entity.CustodyBalanceEntity;
@@ -123,6 +125,8 @@ public class WithdrawalDebitService {
         if (amount == null || amount.compareTo(BigDecimal.ZERO) <= 0) {
             throw new IllegalArgumentException("amount must be positive");
         }
+        NexAmounts.requireAtMost8Decimals(amount, "withdrawal amount");
+        BigDecimal chainFee = TxUtils.transferFeeNex();
         if (!isSupportedCurrency(currency)) {
             throw new IllegalStateException(
                     "unsupported custody asset: " + currency + " (only " + custodyAsset + ")");
@@ -136,6 +140,9 @@ public class WithdrawalDebitService {
 
         CustodyWithdrawalDebitEntity debit = debitRepository.findByRequestIdForUpdate(requestId)
                 .orElse(null);
+        String chainTxHash = withdrawalRequestRepository.findByRequestId(requestId)
+                .map(WithdrawalRequestEntity::getChainTxHash)
+                .orElse(null);
         if (debit != null) {
             boolean sameAmount = debit.getAmount() != null
                     && debit.getAmount().compareTo(amount) == 0;
@@ -148,10 +155,29 @@ public class WithdrawalDebitService {
                                 + ", requested=" + amount + " " + currency);
             }
             if (CustodyWithdrawalDebitEntity.STATUS_DEBITED.equals(debit.getStatus())) {
-                if (debit.isLedgerEntryRequired()
-                        && !custodyLedgerService.hasPostedEntry("WITHDRAWAL:" + requestId)) {
-                    log.error("CRITICAL: debit row is DEBITED but required ledger entry is missing;"
-                                    + " manual reconciliation required: requestId={}", requestId);
+                boolean principalPosted = custodyLedgerService.hasPostedEntry(
+                        "WITHDRAWAL:" + requestId);
+                if (debit.isLedgerEntryRequired() && !principalPosted) {
+                    // 本金分录缺失时绝不隐式补记：否则 recordWithdrawalDebit 会把本金+fee
+                    // 当作一笔新提现再扣一次。只告警，交人工核对。
+                    log.error("CRITICAL: debit row is DEBITED but required principal ledger entry is"
+                            + " missing; refusing implicit re-post, manual reconciliation required:"
+                            + " requestId={}", requestId);
+                    return CustodyWithdrawalDebitEntity.STATUS_DEBITED;
+                }
+                if (debit.isLedgerEntryRequired() && principalPosted && chainFee.signum() > 0
+                        && !custodyLedgerService.hasPostedEntry(
+                                "WITHDRAWAL_FEE:" + requestId)) {
+                    // 旧版本扣账只记本金；链上手续费实际已发生，补记费用分录。
+                    CustodyLedgerService.WithdrawalDebitResult backfill =
+                            custodyLedgerService.recordWithdrawalDebit(
+                                    requestId, amount, chainFee, currency, chainTxHash);
+                    if (CustodyLedgerService.WithdrawalDebitResult.INSUFFICIENT_BALANCE
+                            .equals(backfill)) {
+                        log.error("CRITICAL: withdrawal chain fee backfill insufficient HOT;"
+                                + " fee remains unposted until the periodic backfill succeeds:"
+                                + " requestId={}, fee={}", requestId, chainFee);
+                    }
                 }
                 return CustodyWithdrawalDebitEntity.STATUS_DEBITED;
             }
@@ -172,22 +198,21 @@ public class WithdrawalDebitService {
             debitRepository.save(debit);
         }
 
-        String chainTxHash = withdrawalRequestRepository.findByRequestId(requestId)
-                .map(WithdrawalRequestEntity::getChainTxHash)
-                .orElse(null);
         CustodyLedgerService.WithdrawalDebitResult ledgerResult =
-                custodyLedgerService.recordWithdrawalDebit(requestId, amount, currency, chainTxHash);
+                custodyLedgerService.recordWithdrawalDebit(
+                        requestId, amount, chainFee, currency, chainTxHash);
         if (CustodyLedgerService.WithdrawalDebitResult.INSUFFICIENT_BALANCE.equals(ledgerResult)) {
-            log.error("CRITICAL: withdrawal executed but HOT balance insufficient; debit left PENDING: "
-                            + "requestId={}, need={}, have={}",
-                    requestId, amount, getHotBalance());
+            log.error("CRITICAL: withdrawal executed but HOT balance insufficient (payout + fee);"
+                            + " debit left PENDING: requestId={}, need={}, have={}",
+                    requestId, amount.add(chainFee), getHotBalance());
             return CustodyWithdrawalDebitEntity.STATUS_PENDING;
         }
 
         debit.setStatus(CustodyWithdrawalDebitEntity.STATUS_DEBITED);
         debitRepository.save(debit);
-        log.info("Withdrawal HOT debit applied via ledger: requestId={}, amount={}, currency={}, hotAfter={}",
-                requestId, amount, currency, getHotBalance());
+        log.info("Withdrawal HOT debit applied via ledger: requestId={}, amount={}, fee={},"
+                        + " currency={}, hotAfter={}",
+                requestId, amount, chainFee, currency, getHotBalance());
         return CustodyWithdrawalDebitEntity.STATUS_DEBITED;
     }
 
@@ -221,6 +246,13 @@ public class WithdrawalDebitService {
                             debit.getAmount(), debit.getCurrency(), "retry applied");
                 }
             } catch (RuntimeException e) {
+                if (debit.getAmount() != null
+                        && debit.getAmount().stripTrailingZeros().scale() > 8) {
+                    log.error("CRITICAL: historical debit amount has more than 8 decimal places;"
+                                    + " automatic retry cannot proceed, manual reconciliation required:"
+                                    + " requestId={}, amount={}",
+                            debit.getRequestId(), debit.getAmount().toString());
+                }
                 log.error("Withdrawal debit retry failed: requestId={}, error={}",
                         debit.getRequestId(), e.getMessage(), e);
             }
@@ -285,6 +317,43 @@ public class WithdrawalDebitService {
             log.error("CRITICAL: {} DEBITED withdrawal intent(s) have no POSTED ledger entry;"
                             + " manual reconciliation required. firstRequestId={}",
                     missing.size(), missing.get(0).getRequestId());
+        }
+    }
+
+    /**
+     * 补记历史 DEBITED 行的链上手续费（P0 上线前只记了本金）。
+     *
+     * <p>只扫描「本金分录存在、fee 分录缺失」的行；本金缺失的行不会命中，
+     * 避免把整笔本金再扣一次。HOT 不足时 fee 保持未记，下一轮继续尝试并持续告警。</p>
+     */
+    @Scheduled(
+            fixedDelayString = "${nexus.custody.fee-backfill-interval-ms:300000}",
+            initialDelayString = "${nexus.custody.fee-backfill-initial-delay-ms:120000}")
+    public void backfillMissingFees() {
+        List<CustodyWithdrawalDebitEntity> missing = debitRepository
+                .findDebitedWithLedgerButMissingFee(
+                        CustodyWithdrawalDebitEntity.STATUS_DEBITED, PageRequest.of(0, 100));
+        if (missing.isEmpty()) {
+            return;
+        }
+        if (self == null) {
+            log.error("Withdrawal fee backfill skipped: self proxy unavailable");
+            return;
+        }
+        for (CustodyWithdrawalDebitEntity debit : missing) {
+            try {
+                String result = self.recordAndDebit(
+                        debit.getRequestId(), debit.getAmount(), debit.getCurrency());
+                if (CustodyWithdrawalDebitEntity.STATUS_DEBITED.equals(result)
+                        && !custodyLedgerService.hasPostedEntry(
+                                "WITHDRAWAL_FEE:" + debit.getRequestId())) {
+                    log.error("CRITICAL: withdrawal fee backfill still pending (insufficient HOT?):"
+                            + " requestId={}", debit.getRequestId());
+                }
+            } catch (RuntimeException e) {
+                log.error("Withdrawal fee backfill failed: requestId={}, error={}",
+                        debit.getRequestId(), e.getMessage(), e);
+            }
         }
     }
 
