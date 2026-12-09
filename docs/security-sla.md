@@ -143,6 +143,7 @@ CI 扫描发现漏洞
 | SpotBugs + FindSecBugs | SAST | HIGH → LOW | P1 – P3 |
 | OWASP ZAP Baseline | DAST | HIGH → LOW | P1 – P3 |
 | CycloneDX SBOM | SCA | — | 审计基线 |
+| Cargo Audit（`cargo audit` / RustSec） | SCA | RustSec advisory 原始分级 | P0 – P3（阻断口径见 §4.9） |
 
 ### 4.2 自动化触发条件
 
@@ -160,6 +161,8 @@ CI 扫描发现漏洞
 - 对 HIGH 及以上漏洞创建 GitHub Issue
 - Issue body 包含：漏洞详情、CVSS 评分、修复版本、SLA 截止时间
 - 自动打标签：`security-triage`、`security`、`P0`/`P1`/`P2`、`automated`
+
+Rust 侧（`cargo audit` / RustSec）**不在**本流程内——它不建 issue，口径见 §4.9。
 
 ### 4.4 阻断策略
 
@@ -352,6 +355,39 @@ run —— 16 success / 2 failure / 2 cancelled；两次 failure 的失败步骤
 不是对失败率的承诺；窗口内若触发任一阈值，**不得自行放宽阈值或加豁免**——判为
 真问题，报告并停手，由安全负责人决定处置。
 
+### 4.9 Rust 依赖扫描（RustSec）：阻断口径与已知覆盖差（2026-12-09 补）
+
+本节补记 Rust 侧口径。此前 §4.1 的扫描器映射与 §4.3 的建单说明只覆盖 Trivy，
+而 `Cargo Audit (Rust deps)` 实际是 9 项 required checks 之一，是**事实上的阻断门禁**。
+
+**两个 job，阻断等级不同**（`security-scan.yml:1566` / `:1599`）：
+
+| job | 作用域 | 是否 required | 豁免清单 |
+|-----|--------|---------------|----------|
+| `Cargo Audit (Rust deps)` | `mpc-engine/Cargo.lock` | ✅ 是（报红即阻断所有 PR 合并） | `mpc-engine/.cargo/audit.toml` |
+| `Cargo Audit (zk-groth16-service)` | `zk-groth16-service/Cargo.lock` | ❌ 否（观察期，见 `security-scan.yml:1595-1597`） | `zk-groth16-service/.cargo/audit.toml` |
+
+豁免清单的纪律与 §4.4 的 Trivy 基线**不同**：`.cargo/audit.toml` 没有到期日机制，
+每条须写明「上游锁定 / 无可用修复版本」的依据与利用面分析；`cargo-audit` 按 advisory
+编号忽略，不做「包名二元组」区分。
+
+**没有 issue 自动化**：§4.3 的 `trivy-to-issues.py` 只解析 Trivy JSON，RustSec advisory
+不会自动建单。这是既有设计而非遗漏——required 的 `Cargo Audit (Rust deps)` 一旦报红，
+所有 PR 无法合并，信号强度已高于一条 issue。历史可核：全仓与 RUSTSEC 相关的记录
+（#111 rustls、#205 crypto-bigint、#852 serde_json）**全部是 PR，没有一条 issue**。
+⇒ 若后续要给 Rust 侧接自动建单，须先在本节定义 RustSec 的分级与时限口径，
+否则建出的单没有可判定的截止时间。
+
+**已知覆盖差（2026-12-09 实测，未修复）**：两个 lock 不是同一依赖集。
+按 `[[package]]` 条目统计，`zk-groth16-service/Cargo.lock` 有 181 条、`mpc-engine/Cargo.lock`
+有 239 条，其中 **27 条不在后者**；扣掉 zk 自身即 **26 个外部依赖**，含 `ark-*` 13 个
+（`ark-groth16`、`ark-bn254`、`ark-ff`、`ark-ec`、`ark-poly`、`ark-serialize`、
+`ark-relations`、`ark-snark`、`ark-std`、`ark-crypto-primitives` 等）。
+⇒ 命中这 26 个包的 advisory **只有**非 required 的 `cargo-audit-zk` 会报红，
+**不会**阻断任何合并。2026-12-07 的 `serde_json` 事件中 zk 侧被一并修掉，是因为该包
+同时存在于 mpc 的 lock、由 required job 先报红；zk 独有的 advisory 没有这层兜底。
+提拔 `cargo-audit-zk` 为 required 属门禁语义变更，需单独裁决，本节只记录现状。
+
 ---
 
 ## 第5章 度量与报告
@@ -415,6 +451,7 @@ CycloneDX SBOM（`sbom-cyclonedx.json`）作为依赖审计基线，每次扫描
 | `scripts/security/trivy-db-freshness.py` | DB 新鲜度断言 + DB 指纹（`Version`/`UpdatedAt`/`NextUpdate`/`trivy.db` sha256）产出与校验 |
 | `scripts/security/trivy-baseline-gate.py` | 基线差分门禁；用 `--db-dir` + `--db-fingerprint` 绑定「结论基于哪份库」 |
 | `scripts/security/trivy-db-consistency.py` | 聚合 job 校验各腿 DB 指纹一致（数量与 distinct，见 §4.8） |
+| `mpc-engine/.cargo/audit.toml`、`zk-groth16-service/.cargo/audit.toml` | RustSec 豁免清单（逐项附上游依据与利用面分析，见 §4.9） |
 
 ### 7.2 变更历史
 
@@ -424,3 +461,4 @@ CycloneDX SBOM（`sbom-cyclonedx.json`）作为依赖审计基线，每次扫描
 | 2026-11-06 | 1.1 | E1：镜像门禁改为基线差分（新增 HIGH/CRITICAL 才判红）、上游镜像移出阻断路径、§4.5 基线续期 | 安全扫描工程 |
 | 2026-11-06 | 1.2 | PR 镜像门禁按路径过滤（§4.7），并补「基础设施失败的人工处置口径」 | 安全扫描工程 |
 | 2026-11-06 | 1.3 | 共享 Trivy DB 落地（`cache: false` + prep 一次下载 + 13 腿指纹聚合校验），新增失败率观察窗口与处置阶梯（§4.8） | 安全扫描工程 |
+| 2026-12-09 | 1.4 | 补 Rust 依赖扫描（RustSec）口径：§4.1 扫描器映射加行、新增 §4.9（阻断等级 / 无 issue 自动化 / zk 覆盖差）、§4.3 加交叉引用 | nex |
