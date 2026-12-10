@@ -104,6 +104,28 @@
       "evidence": "master push run 42176885852 artifact（nexus-api-gateway）实扫：InstalledVersion=2.9.0-1~deb13u1，FixedVersion 为空，Status=affected；关联 #547"
     },
     {
+      "id": "CVE-2026-136270",
+      "package": "libc6",
+      "scope": "os",
+      "kind": "pending_base_rebuild",
+      "reason": "Debian 已发布 libc6 2.41-12+deb13u6（修复 OUTPUT_CHARSET 提权），但当前最新发布的 distroless java17-debian13:nonroot 仍带 2.41-12+deb13u5；Java 运行时统一依赖该 distroless 线，等待 Google 重建后随 pin bump 移除本条",
+      "fixable": "upstream-fixed",
+      "expires": "2026-12-24",
+      "addedAt": "2026-12-10",
+      "evidence": "2026-12-09 CI 实扫 gcr.io/distroless/java17-debian13:nonroot@sha256:cbbf140705ea2bd2157840d713ba54fe3435e84223aa450c6a8c2fec69fd8409（当前 tag 最新，buildx imagetools inspect 解析）：InstalledVersion=2.41-12+deb13u5，FixedVersion=2.41-12+deb13u6，Status=fixed；尚无包含 u6 的已发布 distroless 镜像"
+    },
+    {
+      "id": "CVE-2026-136270",
+      "package": "libc-bin",
+      "scope": "os",
+      "kind": "pending_base_rebuild",
+      "reason": "同 libc6 2.41-12+deb13u6：当前最新 distroless java17-debian13:nonroot 仍带 libc-bin 2.41-12+deb13u5；等待 Google 重建基础镜像后随 pin bump 移除",
+      "fixable": "upstream-fixed",
+      "expires": "2026-12-24",
+      "addedAt": "2026-12-10",
+      "evidence": "2026-12-09 CI 实扫 gcr.io/distroless/java17-debian13:nonroot@sha256:cbbf140705ea2bd2157840d713ba54fe3435e84223aa450c6a8c2fec69fd8409（当前 tag 最新）：InstalledVersion=2.41-12+deb13u5，FixedVersion=2.41-12+deb13u6，Status=fixed；尚无包含 u6 的已发布 distroless 镜像"
+    },
+    {
       "id": "CVE-2026-102554",
       "package": "com.google.guava:guava",
       "scope": "app",
