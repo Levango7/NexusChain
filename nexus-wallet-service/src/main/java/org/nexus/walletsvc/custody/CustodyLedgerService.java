@@ -1,5 +1,6 @@
 package org.nexus.walletsvc.custody;
 
+import org.nexus.walletsvc.entity.CustodyAdjustmentProposalEntity;
 import org.nexus.walletsvc.entity.CustodyBalanceEntity;
 import org.nexus.walletsvc.entity.CustodyLedgerEntryEntity;
 import org.nexus.walletsvc.entity.CustodyLedgerEntryType;
@@ -71,6 +72,18 @@ public class CustodyLedgerService {
         REVERSED,
         ALREADY_REVERSED,
         NOT_FOUND
+    }
+
+    /** 双人审批 ADJUSTMENT 过账结果。 */
+    public enum AdjustmentResult {
+        POSTED,
+        ALREADY_POSTED,
+        /** 审批时账本余额已偏离提案快照，提案作废。 */
+        STALE_BALANCE,
+        /** 当日累计调整额超限。 */
+        DAILY_LIMIT_EXCEEDED,
+        /** 调整后余额会为负。 */
+        NEGATIVE_BALANCE
     }
 
     @Value("${nexus.custody.asset:NEX}")
@@ -385,6 +398,111 @@ public class CustodyLedgerService {
                 ? "custody-sweep" : "withdrawal-execution");
         entry.setPostedAt(LocalDateTime.now());
         return entry;
+    }
+
+    /**
+     * 双人审批后的 ADJUSTMENT 过账：写一条有符号 ADJUSTMENT 分录并更新投影。
+     *
+     * <p>先锁 HOT 行作为全局互斥（日累计限额跨 tier 必须串行），再锁目标 tier；
+     * 在锁内校验「当前余额 == 提案快照」「当日累计 + |amount| ≤ 上限」「调整后余额 ≥ 0」。
+     * 任何一项不满足都不写分录、不动余额。</p>
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public AdjustmentResult postAdjustment(String requestId, String tier, String asset,
+                                           BigDecimal amount, BigDecimal expectedBalance,
+                                           BigDecimal maxDailyAmount, LocalDateTime dayStart,
+                                           String reasonCode, String evidenceRef,
+                                           String createdBy, String approvedBy) {
+        if (requestId == null || requestId.isBlank()) {
+            throw new IllegalArgumentException("requestId is required");
+        }
+        if (amount == null || amount.signum() == 0) {
+            throw new IllegalArgumentException("adjustment amount must be non-zero");
+        }
+        org.nexus.sdk.wallet.NexAmounts.requireAtMost8Decimals(amount, "adjustment amount");
+        if (expectedBalance == null || maxDailyAmount == null || dayStart == null) {
+            throw new IllegalArgumentException(
+                    "expectedBalance/maxDailyAmount/dayStart are required");
+        }
+        if (reasonCode == null || reasonCode.isBlank()
+                || evidenceRef == null || evidenceRef.isBlank()
+                || createdBy == null || createdBy.isBlank()
+                || approvedBy == null || approvedBy.isBlank()) {
+            throw new IllegalArgumentException(
+                    "reasonCode/evidenceRef/createdBy/approvedBy are required");
+        }
+        String normalizedTier = normalizeTier(tier);
+        String normalizedAsset = normalizeAsset(asset);
+
+        // 固定锁序：HOT 先锁，作为跨 tier 的日累计限额互斥；目标 tier 再锁。
+        CustodyBalanceEntity hot = balanceRepository.findByTierForUpdate(TIER_HOT)
+                .orElseThrow(() -> new IllegalStateException("HOT balance row not initialized"));
+        CustodyBalanceEntity target = TIER_HOT.equals(normalizedTier)
+                ? hot
+                : balanceRepository.findByTierForUpdate(normalizedTier)
+                .orElseThrow(() -> new IllegalStateException(
+                        "balance row not initialized: " + normalizedTier));
+        assertAssetMatches(hot, normalizedAsset);
+        assertAssetMatches(target, normalizedAsset);
+
+        String entryKey = "ADJUSTMENT:" + requestId;
+        Optional<CustodyLedgerEntryEntity> existing =
+                entryRepository.findByEntryKeyForUpdate(entryKey);
+        if (existing.isPresent()) {
+            CustodyLedgerEntryEntity entry = existing.get();
+            boolean same = CustodyLedgerStatus.POSTED.equals(entry.getStatus())
+                    && CustodyLedgerEntryType.ADJUSTMENT.equals(entry.getEntryType())
+                    && normalizedTier.equals(entry.getTier())
+                    && normalizedAsset.equals(entry.getAsset())
+                    && entry.getAmount() != null && entry.getAmount().compareTo(amount) == 0;
+            if (same) {
+                return AdjustmentResult.ALREADY_POSTED;
+            }
+            throw new IllegalStateException("adjustment ledger entry mismatch for " + requestId);
+        }
+
+        BigDecimal current = target.getBalance() == null ? BigDecimal.ZERO : target.getBalance();
+        if (current.compareTo(expectedBalance) != 0) {
+            return AdjustmentResult.STALE_BALANCE;
+        }
+        BigDecimal daily = entryRepository.sumAbsPostedByTypeAndAssetSince(
+                CustodyLedgerEntryType.ADJUSTMENT, normalizedAsset,
+                CustodyLedgerStatus.POSTED, dayStart);
+        if (daily == null) {
+            daily = BigDecimal.ZERO;
+        }
+        if (daily.add(amount.abs()).compareTo(maxDailyAmount) > 0) {
+            return AdjustmentResult.DAILY_LIMIT_EXCEEDED;
+        }
+        BigDecimal newBalance = current.add(amount);
+        if (newBalance.signum() < 0) {
+            return AdjustmentResult.NEGATIVE_BALANCE;
+        }
+
+        CustodyLedgerEntryEntity entry = new CustodyLedgerEntryEntity();
+        entry.setEntryKey(entryKey);
+        entry.setTier(normalizedTier);
+        entry.setAsset(normalizedAsset);
+        entry.setAmount(amount);
+        entry.setEntryType(CustodyLedgerEntryType.ADJUSTMENT);
+        entry.setSource(CustodyAdjustmentProposalEntity.ReasonCode.CHAIN_RECON.name()
+                .equals(reasonCode)
+                ? CustodyLedgerSource.CHAIN_RECON : CustodyLedgerSource.ADJUSTMENT_PROPOSAL);
+        entry.setStatus(CustodyLedgerStatus.POSTED);
+        entry.setEvidenceRef(evidenceRef);
+        entry.setReason("adjustment:" + reasonCode);
+        entry.setCreatedBy(createdBy);
+        entry.setApprovedBy(approvedBy);
+        entry.setPostedAt(LocalDateTime.now());
+        entryRepository.save(entry);
+
+        target.setAsset(normalizedAsset);
+        target.setBalance(newBalance);
+        balanceRepository.save(target);
+        log.info("Custody ledger adjustment posted: requestId={}, tier={}, asset={}, amount={},"
+                        + " balanceAfter={}, reason={}",
+                requestId, normalizedTier, normalizedAsset, amount, newBalance, reasonCode);
+        return AdjustmentResult.POSTED;
     }
 
     /**

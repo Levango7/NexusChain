@@ -1,0 +1,392 @@
+package org.nexus.walletsvc.custody;
+
+import jakarta.annotation.PostConstruct;
+import org.nexus.sdk.wallet.NexAmounts;
+import org.nexus.sdk.wallet.WalletTier;
+import org.nexus.walletsvc.entity.CustodyAdjustmentProposalEntity;
+import org.nexus.walletsvc.entity.CustodyAdjustmentProposalEntity.ReasonCode;
+import org.nexus.walletsvc.entity.CustodyAdjustmentProposalEntity.Status;
+import org.nexus.walletsvc.repository.CustodyAdjustmentProposalRepository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.Optional;
+
+/**
+ * ADJUSTMENT 提案（D Phase 2 v1）：OPERATOR/ADMIN 提案 → 两名不同 ADMIN 双签 →
+ * 系统在同一事务内写 ADJUSTMENT 分录并更新投影。
+ *
+ * <p><b>默认关闭</b>：{@code nexus.custody.adjustment.enabled=false}；启用时必须配置
+ * 单笔上限、日累计上限、TTL 秒数，缺一项启动失败（fail-closed），不硬编码业务数字。</p>
+ *
+ * <p>不变量：</p>
+ * <ul>
+ *   <li>金额有符号且非零，最多 8 位小数；</li>
+ *   <li>提案记录当时的账本余额快照，审批/过账时在行锁下复检，余额已变则 STALE；</li>
+ *   <li>单笔/日累计限额在服务端强制；</li>
+ *   <li>提案人不能审批；两个审批人必须不同；第二签达成自动 POSTED，无手工 post 端点；</li>
+ *   <li>CHAIN_RECON 的 amount 必须等于 observedBalance - 提案时账本余额。</li>
+ * </ul>
+ *
+ * <p>双人控制强度取决于调用方 IAM（两个不同 JWT subject）；本服务只保证
+ * `createdBy != approver1/approver2` 且 `approver1 != approver2`。</p>
+ */
+@Service
+public class CustodyAdjustmentService {
+
+    private static final Logger log = LoggerFactory.getLogger(CustodyAdjustmentService.class);
+
+    @Value("${nexus.custody.adjustment.enabled:false}")
+    private boolean enabled = false;
+
+    @Value("${nexus.custody.adjustment.max-single-amount:}")
+    private String maxSingleAmountText = "";
+
+    @Value("${nexus.custody.adjustment.max-daily-amount:}")
+    private String maxDailyAmountText = "";
+
+    @Value("${nexus.custody.adjustment.ttl-seconds:}")
+    private String ttlSecondsText = "";
+
+    @Value("${nexus.custody.asset:NEX}")
+    private String custodyAsset = "NEX";
+
+    private final CustodyAdjustmentProposalRepository proposalRepository;
+    private final CustodyLedgerService ledgerService;
+    private final org.nexus.walletsvc.repository.CustodyLedgerEntryRepository entryRepository;
+
+    private BigDecimal maxSingleAmount;
+    private BigDecimal maxDailyAmount;
+    private long ttlSeconds;
+
+    public CustodyAdjustmentService(CustodyAdjustmentProposalRepository proposalRepository,
+                                    CustodyLedgerService ledgerService,
+                                    org.nexus.walletsvc.repository.CustodyLedgerEntryRepository
+                                            entryRepository) {
+        this.proposalRepository = proposalRepository;
+        this.ledgerService = ledgerService;
+        this.entryRepository = entryRepository;
+    }
+
+    @PostConstruct
+    void validateConfiguration() {
+        if (!enabled) {
+            return;
+        }
+        maxSingleAmount = parsePositive(maxSingleAmountText, "max-single-amount");
+        maxDailyAmount = parsePositive(maxDailyAmountText, "max-daily-amount");
+        if (maxDailyAmount.compareTo(maxSingleAmount) < 0) {
+            throw new IllegalStateException(
+                    "nexus.custody.adjustment.max-daily-amount must be >= max-single-amount");
+        }
+        try {
+            ttlSeconds = Long.parseLong(ttlSecondsText.trim());
+        } catch (RuntimeException e) {
+            throw new IllegalStateException(
+                    "nexus.custody.adjustment.ttl-seconds must be a positive integer");
+        }
+        if (ttlSeconds <= 0) {
+            throw new IllegalStateException(
+                    "nexus.custody.adjustment.ttl-seconds must be a positive integer");
+        }
+        if (custodyAsset == null || custodyAsset.isBlank()) {
+            throw new IllegalStateException("nexus.custody.asset is required");
+        }
+        log.info("Custody adjustment enabled: maxSingle={}, maxDaily={}, ttlSeconds={}, asset={}",
+                maxSingleAmount, maxDailyAmount, ttlSeconds, custodyAsset);
+    }
+
+    public boolean isEnabled() {
+        return enabled;
+    }
+
+    /** 提案视图（只读）。 */
+    public record View(String requestId, String tier, String asset, BigDecimal amount,
+                       String reasonCode, String evidenceRef, BigDecimal observedBalance,
+                       BigDecimal ledgerBalance, Long blockHeight, String snapshotDigest,
+                       String status, String createdBy, String approver1, String approver2,
+                       String rejectedBy, String rejectReason, String ledgerEntryKey,
+                       LocalDateTime expiresAt, LocalDateTime createdAt, LocalDateTime updatedAt) {
+        static View from(CustodyAdjustmentProposalEntity e) {
+            return new View(e.getRequestId(), e.getTier(), e.getAsset(), e.getAmount(),
+                    e.getReasonCode() == null ? null : e.getReasonCode().name(),
+                    e.getEvidenceRef(), e.getObservedBalance(), e.getLedgerBalance(),
+                    e.getBlockHeight(), e.getSnapshotDigest(),
+                    e.getStatus() == null ? null : e.getStatus().name(), e.getCreatedBy(),
+                    e.getApprover1(), e.getApprover2(), e.getRejectedBy(), e.getRejectReason(),
+                    e.getLedgerEntryKey(), e.getExpiresAt(), e.getCreatedAt(), e.getUpdatedAt());
+        }
+    }
+
+    @Transactional
+    public View propose(String requestId, WalletTier tier, BigDecimal amount, ReasonCode reasonCode,
+                        String evidenceRef, BigDecimal observedBalance, Long blockHeight,
+                        String snapshotDigest, String createdBy) {
+        requireEnabled();
+        validateRequestId(requestId);
+        if (tier == null) {
+            throw new IllegalArgumentException("tier is required");
+        }
+        if (amount == null || amount.signum() == 0) {
+            throw new IllegalArgumentException("amount must be non-zero");
+        }
+        NexAmounts.requireAtMost8Decimals(amount, "amount");
+        if (amount.abs().compareTo(maxSingleAmount) > 0) {
+            throw new IllegalArgumentException(
+                    "amount exceeds max-single-amount: " + maxSingleAmount);
+        }
+        if (reasonCode == null) {
+            throw new IllegalArgumentException("reasonCode is required");
+        }
+        // 正向调整等于凭空增加账面资金，只允许有外部观察证据的 CHAIN_RECON；
+        // 手工/费用/迁移类更正只能写减（负向）。
+        if (amount.signum() > 0 && reasonCode != ReasonCode.CHAIN_RECON) {
+            throw new IllegalArgumentException(
+                    "positive adjustment requires reasonCode=CHAIN_RECON");
+        }
+        if (evidenceRef == null || evidenceRef.isBlank() || evidenceRef.length() > 256) {
+            throw new IllegalArgumentException("evidenceRef is required (max 256 chars)");
+        }
+        if (createdBy == null || createdBy.isBlank()) {
+            throw new IllegalArgumentException("createdBy is required");
+        }
+        String asset = normalizeAsset(custodyAsset);
+        BigDecimal ledgerBalance = ledgerService.getBalance(tier.name(), asset);
+        BigDecimal observed = observedBalance == null ? ledgerBalance : observedBalance;
+        NexAmounts.requireAtMost8Decimals(observed, "observedBalance");
+        if (reasonCode == ReasonCode.CHAIN_RECON
+                && observed.subtract(ledgerBalance).compareTo(amount) != 0) {
+            throw new IllegalArgumentException(
+                    "CHAIN_RECON amount must equal observedBalance - ledgerBalance");
+        }
+
+        Optional<CustodyAdjustmentProposalEntity> existing =
+                proposalRepository.findById(requestId);
+        if (existing.isPresent()) {
+            CustodyAdjustmentProposalEntity e = existing.get();
+            boolean same = tier.name().equals(e.getTier())
+                    && asset.equalsIgnoreCase(e.getAsset())
+                    && e.getAmount() != null && e.getAmount().compareTo(amount) == 0
+                    && e.getReasonCode() == reasonCode
+                    && evidenceRef.equals(e.getEvidenceRef())
+                    && e.getLedgerBalance() != null
+                    && e.getLedgerBalance().compareTo(ledgerBalance) == 0;
+            if (!same) {
+                throw new IllegalStateException("adjustment proposal mismatch for " + requestId);
+            }
+            return View.from(e);
+        }
+
+        BigDecimal daily = entryRepository.sumAbsPostedByTypeAndAssetSince(
+                org.nexus.walletsvc.entity.CustodyLedgerEntryType.ADJUSTMENT, asset,
+                org.nexus.walletsvc.entity.CustodyLedgerStatus.POSTED, dayStart());
+        if (daily == null) {
+            daily = BigDecimal.ZERO;
+        }
+        if (daily.add(amount.abs()).compareTo(maxDailyAmount) > 0) {
+            throw new IllegalArgumentException("daily adjustment limit would be exceeded");
+        }
+
+        CustodyAdjustmentProposalEntity proposal = new CustodyAdjustmentProposalEntity();
+        proposal.setRequestId(requestId);
+        proposal.setTier(tier.name());
+        proposal.setAsset(asset);
+        proposal.setAmount(amount);
+        proposal.setReasonCode(reasonCode);
+        proposal.setEvidenceRef(evidenceRef);
+        proposal.setObservedBalance(observed);
+        proposal.setLedgerBalance(ledgerBalance);
+        proposal.setBlockHeight(blockHeight);
+        proposal.setSnapshotDigest(snapshotDigest);
+        proposal.setStatus(Status.PROPOSED);
+        proposal.setCreatedBy(createdBy);
+        proposal.setExpiresAt(LocalDateTime.now().plusSeconds(ttlSeconds));
+        return View.from(proposalRepository.save(proposal));
+    }
+
+    /**
+     * 审批一次：第一签 PROPOSED→APPROVED；第二签（不同 ADMIN）触发自动过账。
+     */
+    @Transactional
+    public View approve(String requestId, String approver) {
+        requireEnabled();
+        if (approver == null || approver.isBlank()) {
+            throw new IllegalArgumentException("approver is required");
+        }
+        CustodyAdjustmentProposalEntity proposal = proposalRepository.findForUpdate(requestId)
+                .orElseThrow(() -> new IllegalArgumentException(
+                        "adjustment proposal not found: " + requestId));
+        if (proposal.getStatus() == Status.POSTED) {
+            return View.from(proposal);
+        }
+        if (proposal.getStatus() == Status.REJECTED
+                || proposal.getStatus() == Status.EXPIRED
+                || proposal.getStatus() == Status.STALE) {
+            throw new IllegalStateException(
+                    "adjustment proposal is not approvable: " + proposal.getStatus());
+        }
+        if (proposal.getExpiresAt() != null
+                && !proposal.getExpiresAt().isAfter(LocalDateTime.now())) {
+            proposal.setStatus(Status.EXPIRED);
+            proposalRepository.save(proposal);
+            return View.from(proposal);
+        }
+        if (approver.equals(proposal.getCreatedBy())) {
+            throw new IllegalStateException("proposer cannot approve their own adjustment");
+        }
+        if (proposal.getApprover1() == null) {
+            proposal.setApprover1(approver);
+            proposal.setStatus(Status.APPROVED);
+            return View.from(proposalRepository.save(proposal));
+        }
+        if (approver.equals(proposal.getApprover1())) {
+            throw new IllegalStateException("second approver must be different from the first");
+        }
+        if (proposal.getStatus() != Status.APPROVED) {
+            throw new IllegalStateException(
+                    "adjustment proposal is not awaiting second approval: " + proposal.getStatus());
+        }
+
+        proposal.setApprover2(approver);
+        CustodyLedgerService.AdjustmentResult result = ledgerService.postAdjustment(
+                proposal.getRequestId(), proposal.getTier(), proposal.getAsset(),
+                proposal.getAmount(), proposal.getLedgerBalance(), maxDailyAmount, dayStart(),
+                proposal.getReasonCode().name(), proposal.getEvidenceRef(),
+                proposal.getCreatedBy(), approver);
+        switch (result) {
+            case POSTED:
+            case ALREADY_POSTED:
+                proposal.setStatus(Status.POSTED);
+                proposal.setLedgerEntryKey("ADJUSTMENT:" + proposal.getRequestId());
+                proposalRepository.save(proposal);
+                log.warn("Custody adjustment posted: requestId={}, tier={}, amount={},"
+                                + " proposer={}, approvers={},{}",
+                        proposal.getRequestId(), proposal.getTier(), proposal.getAmount(),
+                        proposal.getCreatedBy(), proposal.getApprover1(), approver);
+                return View.from(proposal);
+            case STALE_BALANCE:
+                proposal.setStatus(Status.STALE);
+                proposalRepository.save(proposal);
+                return View.from(proposal);
+            case DAILY_LIMIT_EXCEEDED:
+                throw new IllegalStateException("daily adjustment limit would be exceeded");
+            case NEGATIVE_BALANCE:
+                throw new IllegalStateException("adjustment would make tier balance negative");
+            default:
+                throw new IllegalStateException("unknown adjustment result: " + result);
+        }
+    }
+
+    @Transactional
+    public View reject(String requestId, String rejecter, String reason) {
+        requireEnabled();
+        if (rejecter == null || rejecter.isBlank()) {
+            throw new IllegalArgumentException("rejecter is required");
+        }
+        CustodyAdjustmentProposalEntity proposal = proposalRepository.findForUpdate(requestId)
+                .orElseThrow(() -> new IllegalArgumentException(
+                        "adjustment proposal not found: " + requestId));
+        if (proposal.getStatus() != Status.PROPOSED
+                && proposal.getStatus() != Status.APPROVED) {
+            throw new IllegalStateException(
+                    "adjustment proposal is not rejectable: " + proposal.getStatus());
+        }
+        proposal.setStatus(Status.REJECTED);
+        proposal.setRejectedBy(rejecter);
+        proposal.setRejectReason(reason == null ? null : truncate(reason, 512));
+        return View.from(proposalRepository.save(proposal));
+    }
+
+    @Transactional(readOnly = true)
+    public Optional<View> get(String requestId) {
+        if (requestId == null || requestId.isBlank()) {
+            return Optional.empty();
+        }
+        return proposalRepository.findById(requestId).map(View::from);
+    }
+
+    @Transactional(readOnly = true)
+    public List<View> list(Status status) {
+        List<CustodyAdjustmentProposalEntity> proposals = status == null
+                ? proposalRepository.findTop100ByOrderByCreatedAtDesc()
+                : proposalRepository.findTop100ByStatusOrderByCreatedAtAsc(status);
+        return proposals.stream().map(View::from).toList();
+    }
+
+    /** 将超时未双签的提案标记 EXPIRED（只改状态，不触碰账本）。 */
+    @Scheduled(
+            fixedDelayString = "${nexus.custody.adjustment.expiry-interval-ms:300000}",
+            initialDelayString = "${nexus.custody.adjustment.expiry-initial-delay-ms:120000}")
+    public void expireOverdue() {
+        if (!enabled) {
+            return;
+        }
+        LocalDateTime now = LocalDateTime.now();
+        List<CustodyAdjustmentProposalEntity> overdue = proposalRepository
+                .findTop100ByStatusInOrderByExpiresAtAsc(List.of(Status.PROPOSED, Status.APPROVED));
+        for (CustodyAdjustmentProposalEntity proposal : overdue) {
+            if (proposal.getExpiresAt() != null && !proposal.getExpiresAt().isAfter(now)) {
+                proposal.setStatus(Status.EXPIRED);
+                proposalRepository.save(proposal);
+            }
+        }
+    }
+
+    private void requireEnabled() {
+        if (!enabled) {
+            throw new IllegalStateException("custody adjustment is disabled");
+        }
+    }
+
+    private static void validateRequestId(String requestId) {
+        if (requestId == null || requestId.isBlank() || requestId.length() > 64
+                || !requestId.equals(requestId.trim())
+                || !requestId.matches("[A-Za-z0-9._:-]+")) {
+            throw new IllegalArgumentException(
+                    "requestId is required (max 64 chars, [A-Za-z0-9._:-])");
+        }
+    }
+
+    private BigDecimal parsePositive(String raw, String name) {
+        if (raw == null || raw.isBlank()) {
+            throw new IllegalStateException("nexus.custody.adjustment." + name + " is required");
+        }
+        BigDecimal value;
+        try {
+            value = new BigDecimal(raw.trim());
+        } catch (NumberFormatException e) {
+            throw new IllegalStateException(
+                    "nexus.custody.adjustment." + name + " is not a number: " + raw);
+        }
+        if (value.signum() <= 0) {
+            throw new IllegalStateException(
+                    "nexus.custody.adjustment." + name + " must be positive");
+        }
+        NexAmounts.requireAtMost8Decimals(value, name);
+        return value;
+    }
+
+    private static String normalizeAsset(String asset) {
+        if (asset == null || asset.isBlank()) {
+            throw new IllegalStateException("custody asset is not configured");
+        }
+        return asset.trim().toUpperCase(java.util.Locale.ROOT);
+    }
+
+    private static LocalDateTime dayStart() {
+        return LocalDate.now(ZoneOffset.UTC).atStartOfDay();
+    }
+
+    private static String truncate(String value, int max) {
+        return value.length() <= max ? value : value.substring(0, max);
+    }
+}

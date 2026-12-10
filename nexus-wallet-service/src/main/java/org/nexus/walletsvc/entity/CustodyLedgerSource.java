@@ -8,5 +8,7 @@ public enum CustodyLedgerSource {
     CUSTODY_SWEEP,
     CUSTODY_REBALANCE,
     CHAIN_RECON,
-    MANUAL_APPROVED
+    MANUAL_APPROVED,
+    /** 双人审批的 ADJUSTMENT 提案（Phase 2）。 */
+    ADJUSTMENT_PROPOSAL
 }

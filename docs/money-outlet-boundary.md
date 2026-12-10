@@ -141,7 +141,8 @@
 逐 tier **独立事务**「先锁行、再读投影余额与该 `(tier, asset)` 的 POSTED 分录之和」，
 漂移记 CRITICAL 并递增 `wallet.custody.ledger.integrity.mismatch{tier,asset}`；
 检查失败递增 `...integrity.check.failure`。**绝不自动修复**——Phase 1 没有 ADJUSTMENT
-提案/HTTP 入口；人工双人复核后以受控 SQL 补 `ADJUSTMENT` 分录，提案工作流属 Phase 2。
+提案/HTTP 入口；Phase 2 v1 提供默认关闭的提案工作流（见下），未启用时仍只能人工双人
+复核后以受控 SQL 补 `ADJUSTMENT` 分录。
 每 tier 独立事务保证 MySQL REPEATABLE READ 下「锁后建快照」，不会出现锁读新余额 +
 SUM 旧快照的假漂移；HOT 行锁窗口仅两条查询。开关
 `NEX_CUSTODY_INTEGRITY_CHECK_ENABLED` 默认 true，prod 档位写死开启，非 dev/test/local
@@ -279,8 +280,25 @@ UNVERIFIED/EXECUTING 直接返回，绝不二次广播）；新的一次归集�
 仍待 cold→hot 冷签名）。`CustodyLedgerStartupGuard` 只允许在 `dev/test/local` 关闭账本模式，
 其他 profile（含 staging/自定义）关闭即拒绝启动。
 
-**第二期（未实现）**：链上余额只读观察器 → 差异只生成 `PENDING ADJUSTMENT` 提案 →
-人工审批后 POSTED；绝不自动覆盖余额。
+**ADJUSTMENT 提案（D Phase 2 v1，2026-12-10，默认关闭）**：
+`nexus.custody.adjustment.enabled=true` 才注册 `POST/GET /api/v1/wallet/custody/adjustments*`
+（关闭时路径 404，不留下休眠资金端点）。启用必须同时配置 `max-single-amount`、
+`max-daily-amount`、`ttl-seconds`，缺一项启动失败（不硬编码业务数字）。
+
+- 流程：`OPERATOR`/`ADMIN` 提案（`PROPOSED`）→ 两名**不同** `ADMIN` 双签
+  （第一签 `APPROVED`，第二签达成自动 `POSTED`）→ 系统在同一事务内写
+  `ADJUSTMENT:<requestId>` 分录并更新投影。提案人不能审批；两个审批人必须不同；
+  没有手工 post 端点。
+- 防陈旧：提案记录当时账本余额快照；审批/过账时在行锁下复检，余额已变 → `STALE`，
+  必须重新提案。
+- 限额：单笔与 UTC 日累计绝对值上限在提案及过账行锁下双重校验；调整后余额不得为负。
+- 证据：`evidenceRef` 必填；`CHAIN_RECON` 的 `amount` 必须等于
+  `observedBalance - 提案时账本余额`，并记录 `blockHeight`/`snapshotDigest`。
+- 双人控制只保证 JWT subject 不同；真实身份强度由调用方 IAM 负责。
+- 观察器（下一阶段）只生成 `PROPOSED` 提案，绝不自动 POSTED；链上差异必须在
+  剔除在途/手续费/未入账充值后仍成立才可提案。
+
+**第二期剩余**：链上余额只读观察器、多资产投影重建、signing 冷签名/adapter。
 
 **已知边界与 2026-12-06 收口（提现执行改为本地状态机）**：`executeApprovedWithdrawal`
 不再使用 `@GlobalTransactional`。原全局事务对这条链没有提供跨服务原子性——阶段2 的
@@ -313,10 +331,11 @@ UNVERIFIED/EXECUTING 直接返回，绝不二次广播）；新的一次归集�
   等于确认立即跑一次，会忽略开关。当前没有把该动作暴露成 HTTP/actuator 端点。
 - **残余风险不可消除**：链上广播成功但本地结果全部丢失时，marker 只能保证「不二次
   放款」，不能证明资金是否已出账。真正闭环需要 signing 侧按业务幂等键提供执行结果
-  查询（A2 的 `businessApprovalId` 已具备一部分），以及链上余额观察器 → 差异
-  `PENDING ADJUSTMENT` 提案（第二期）。
+  查询（A2 的 `businessApprovalId` 已具备一部分），以及链上余额观察器 → 差异生成
+  `PROPOSED` ADJUSTMENT 提案（观察器未实现；ADJUSTMENT 提案端点默认关闭）。
 - 恢复产生的 `EXECUTED_UNVERIFIED` 在缺少链上/signing 证据时**不会**被自动放行；需要
-  双人复核后执行受控 SQL/补 ledger `ADJUSTMENT`（没有 HTTP 端点提供「清 marker」，
+  双人复核后通过 ADJUSTMENT 提案（启用时）或受控 SQL（未启用时）补 ledger `ADJUSTMENT`
+  （没有 HTTP 端点提供「清 marker」，
   这是刻意 fail-closed）。关闭恢复任务时，崩溃残留会永久停在 `EXECUTING`，必须由
   运维按上述 SQL 巡检。
 - **只读对账入口（2026-12-06）**：巡检第一步先调
