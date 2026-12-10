@@ -18,6 +18,7 @@
 #   bash scripts/build-delivery-bundle.sh                     # chart + 清单 + 校验和
 #   bash scripts/build-delivery-bundle.sh --out D:/delivery   # 指定输出目录
 #   bash scripts/build-delivery-bundle.sh --with-images       # 额外 docker save 镜像 tar
+#   bash scripts/build-delivery-bundle.sh --with-sbom         # 额外 CycloneDX SBOM（需 trivy，缺则 SKIP）
 #   bash scripts/build-delivery-bundle.sh --compose-images    # 只含 compose 路径的基础设施镜像
 #
 # 退出码：0=产物已生成（可能含 SKIP 项），1=关键步骤失败，2=环境不满足
@@ -31,14 +32,16 @@ cd "$ROOT" || exit 2
 OUT=""
 WITH_IMAGES=0
 WITH_JARS=0
+WITH_SBOM=0
 COMPOSE_ONLY=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --out) shift; OUT="$1" ;;
     --with-images) WITH_IMAGES=1 ;;
     --with-jars) WITH_JARS=1 ;;
+    --with-sbom) WITH_SBOM=1 ;;
     --compose-images) COMPOSE_ONLY=1 ;;
-    -h|--help) sed -n '22,44p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    -h|--help) sed -n '22,45p' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) echo "未知参数：$1（--help）" >&2; exit 2 ;;
   esac
   shift
@@ -62,6 +65,15 @@ CHART_VER="$(grep -E '^version:' "$CHART_DIR/Chart.yaml" 2>/dev/null | head -1 |
 APP_VER="$(grep -E '^appVersion:' "$CHART_DIR/Chart.yaml" 2>/dev/null | head -1 | tr -d '"' | awk '{print $2}')"
 GIT_SHA="$(git rev-parse HEAD 2>/dev/null || echo unknown)"
 GIT_SHORT="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
+# 构建来源可复核性：在 PR 分支的 worktree 上构建时，HEAD 是分支 commit，
+# squash 合并后该对象会不可达（实测 2026-12-08 的包 manifest.gitSha=d959b71a 已不可达）。
+# 这里额外记录「与 origin/master 的 merge-base」和「HEAD 是否在 master 祖先链上」，
+# 让交付方/审计者能复核到构建基线，而不是一个 GC 后查不到的 SHA。
+GIT_BASE="$(git merge-base HEAD origin/master 2>/dev/null || echo unknown)"
+GIT_ON_MASTER=false
+if git merge-base --is-ancestor HEAD origin/master 2>/dev/null; then
+  GIT_ON_MASTER=true
+fi
 [ -z "$CHART_VER" ] && CHART_VER="unknown"
 
 echo "== 私有化交付包生成 =="
@@ -227,6 +239,29 @@ N_EVID="$(find "$OUT/evidence" -type f 2>/dev/null | wc -l | tr -d ' ')"
 echo "evidence: 许可证/安全基线/依赖清单 $N_EVID 份"
 
 # ---------------------------------------------------------------------------
+# 5.5 可选：CycloneDX SBOM（--with-sbom）
+# ---------------------------------------------------------------------------
+# 设计口径：**缺前置 ≠ 失败**。本机无 trivy 时如实 SKIP 并写入 manifest.skips，
+# 绝不生成占位/空 SBOM 冒充「已随包」。SBOM 覆盖交付包内 jars + charts 的文件清单，
+# 供客户做依赖合规审计；漏洞明细仍需有网侧 trivy DB 另行产出（本脚本不联网）。
+if [ "$WITH_SBOM" -eq 1 ]; then
+  if command -v trivy >/dev/null 2>&1; then
+    if trivy fs --format cyclonedx --output "$OUT/evidence/sbom-cyclonedx.json" --quiet "$OUT" >/dev/null 2>&1 \
+       && [ -s "$OUT/evidence/sbom-cyclonedx.json" ]; then
+      echo "sbom: 已生成 evidence/sbom-cyclonedx.json（CycloneDX）"
+    else
+      skip "trivy 生成 SBOM 失败 ⇒ 未随包（需排查 trivy 版本/权限）"
+      echo "sbom: 生成失败（SKIP）"
+    fi
+  else
+    skip "未安装 trivy ⇒ 未生成 SBOM（--with-sbom 需要 trivy）"
+    echo "sbom: SKIP（无 trivy）"
+  fi
+else
+  skip "未指定 --with-sbom ⇒ 交付包不含 SBOM"
+fi
+
+# ---------------------------------------------------------------------------
 # 6. 可选：镜像 tar
 # ---------------------------------------------------------------------------
 if [ "$WITH_IMAGES" -eq 1 ]; then
@@ -261,6 +296,8 @@ MANIFEST="$OUT/manifest.json"
   printf '  "chartVersion": "%s",\n' "$CHART_VER"
   printf '  "appVersion": "%s",\n' "${APP_VER:-unknown}"
   printf '  "gitSha": "%s",\n' "$GIT_SHA"
+  printf '  "gitBase": "%s",\n' "$GIT_BASE"
+  printf '  "gitShaReachableFromMaster": %s,\n' "$GIT_ON_MASTER"
   printf '  "generatedAt": "%s",\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   printf '  "images": [\n'
   first=1
