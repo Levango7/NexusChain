@@ -6,6 +6,9 @@
 # zk-groth16-setup-init 迁移属主；手工绑定的宿主目录需 chown 65532 后使用。
 
 FROM rust:1.85-slim AS build
+# 本环境构建容器直连 static.rust-lang.org 会 TLS 中断；rustup 走清华 TUNA 镜像。
+ENV RUSTUP_DIST_SERVER=https://mirrors.tuna.tsinghua.edu.cn/rustup \
+    RUSTUP_UPDATE_ROOT=https://mirrors.tuna.tsinghua.edu.cn/rustup/rustup
 WORKDIR /src
 RUN apt-get update -qq && apt-get install -y -qq protobuf-compiler
 COPY . .

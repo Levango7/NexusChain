@@ -75,6 +75,9 @@ dependencies {
     // === Spring Boot ===
     implementation 'org.springframework.boot:spring-boot-starter-web'
     implementation 'org.springframework.boot:spring-boot-starter-actuator'
+    // 2026-12-10 J4 起栈实测：logback-spring.xml 使用 LogstashEncoder，
+    // 未声明依赖导致 prod 启动即 Logback configuration error。
+    implementation 'net.logstash.logback:logstash-logback-encoder:7.4'
     // C 批（2026-09-08）：/actuator/prometheus 指标输出——供 ServiceMonitor 抓取
     implementation 'io.micrometer:micrometer-registry-prometheus'
     // === P3 optional-improvements 高#8（任务 #375）：审批请求 DB 持久化，

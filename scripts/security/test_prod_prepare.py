@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import base64
 import contextlib
 import io
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -91,7 +93,7 @@ class ProdPrepareTests(unittest.TestCase):
 
     def test_environment_generation_is_complete_and_secret_safe(self) -> None:
         required = prod_prepare.required_keys(ROOT / "docker-compose.prod.yml")
-        self.assertEqual(len(required), 22)
+        self.assertEqual(len(required), 25)
         self.assertTrue(all(self.values.get(key) for key in required))
         self.assertRegex(self.values["MPC_STORAGE_KEY"], r"^[0-9a-f]{64}$")
         self.assertNotEqual(int(self.values["MPC_STORAGE_KEY"], 16), 0)
@@ -110,6 +112,127 @@ class ProdPrepareTests(unittest.TestCase):
             self.values["NEXUS_JWT_APP_SECRET"],
         ):
             self.assertNotIn(secret, self.config_stdout)
+
+    def test_nacos_auth_token_is_standard_base64(self) -> None:
+        token = self.values["NACOS_AUTH_TOKEN"]
+        self.assertRegex(token, r"^[A-Za-z0-9+/]+={0,2}$")
+        self.assertNotIn("-", token)
+        self.assertNotIn("_", token)
+        decoded = base64.b64decode(token, validate=True)
+        self.assertGreaterEqual(len(decoded), 32)
+
+    def test_compose_injects_cluster_endpoints(self) -> None:
+        compose = (ROOT / "docker-compose.prod.yml").read_text(encoding="utf-8")
+        for service in (
+            "nexus-gateway",
+            "nexus-signing-service",
+            "nexus-wallet-service",
+            "nexus-bridge",
+            "nexus-api-gateway",
+        ):
+            match = re.search(
+                rf"^  {service}:\n(.*?)(?=^  [a-zA-Z0-9_-]+:\n|\Z)",
+                compose,
+                re.MULTILINE | re.DOTALL,
+            )
+            self.assertIsNotNone(match, service)
+            block = match.group(1)
+            for endpoint in (
+                "NEX_NACOS_SERVER=nacos:8848",
+                "NEX_NACOS_USERNAME=${NACOS_USERNAME:?prod 必需：禁止占位默认值}",
+                "NEX_NACOS_PASSWORD=${NACOS_PASSWORD:?prod 必需：禁止占位默认值}",
+                "NEX_SEATA_SERVER=seata:8091",
+                "NEX_ZIPKIN_ENDPOINT=http://zipkin:9411/api/v2/spans",
+            ):
+                self.assertIn(endpoint, block, service)
+
+    def test_bridge_flyway_fresh_compose_starts_from_zero(self) -> None:
+        compose = (ROOT / "docker-compose.prod.yml").read_text(encoding="utf-8")
+        bridge = re.search(
+            r"^  nexus-bridge:\n(.*?)(?=^  [a-zA-Z0-9_-]+:\n|\Z)",
+            compose,
+            re.MULTILINE | re.DOTALL,
+        ).group(1)
+        self.assertIn("NEX_FLYWAY_BASELINE_VERSION=-1", bridge)
+        application = (ROOT / "nexus-bridge/src/main/resources/application.yml").read_text(encoding="utf-8")
+        self.assertIn("baseline-version: ${NEX_FLYWAY_BASELINE_VERSION:7}", application)
+
+    def test_mpc_kek_and_mak_are_base64_32_bytes(self) -> None:
+        for key in ("NEXUS_MPC_KEK", "NEXUS_MPC_MAK"):
+            value = self.values[key]
+            self.assertRegex(value, r"^[A-Za-z0-9+/]+={0,2}$")
+            self.assertEqual(len(base64.b64decode(value, validate=True)), 32, key)
+
+    def test_gateway_master_key_is_base64_32_bytes(self) -> None:
+        master_key = self.values["NEX_MASTER_KEY"]
+        self.assertRegex(master_key, r"^[A-Za-z0-9+/]+={0,2}$")
+        self.assertEqual(len(base64.b64decode(master_key, validate=True)), 32)
+
+    def test_signing_compose_injects_mpc_key_material(self) -> None:
+        compose = (ROOT / "docker-compose.prod.yml").read_text(encoding="utf-8")
+        signing = re.search(
+            r"^  nexus-signing-service:\n(.*?)(?=^  [a-zA-Z0-9_-]+:\n|\Z)",
+            compose,
+            re.MULTILINE | re.DOTALL,
+        ).group(1)
+        self.assertIn("NEXUS_MPC_KEK=${NEXUS_MPC_KEK:?prod 必需：MPC 份额加密 KEK（32 字节 BASE64）}", signing)
+        self.assertIn("NEXUS_MPC_MAK=${NEXUS_MPC_MAK:?prod 必需：MPC HMAC MAK（32 字节 BASE64）}", signing)
+
+    def test_gateway_compose_injects_master_key(self) -> None:
+        compose = (ROOT / "docker-compose.prod.yml").read_text(encoding="utf-8")
+        gateway = re.search(
+            r"^  nexus-gateway:\n(.*?)(?=^  [a-zA-Z0-9_-]+:\n|\Z)",
+            compose,
+            re.MULTILINE | re.DOTALL,
+        ).group(1)
+        self.assertIn("NEX_MASTER_KEY=${NEX_MASTER_KEY:?prod 必需：gateway VaultKeyManager 主密钥（32 字节 BASE64）}", gateway)
+
+    def test_gateway_compose_injects_redis_password(self) -> None:
+        compose = (ROOT / "docker-compose.prod.yml").read_text(encoding="utf-8")
+        for service in ("nexus-gateway", "nexus-api-gateway"):
+            match = re.search(
+                rf"^  {service}:\n(.*?)(?=^  [a-zA-Z0-9_-]+:\n|\Z)",
+                compose,
+                re.MULTILINE | re.DOTALL,
+            )
+            self.assertIsNotNone(match, service)
+            self.assertIn(
+                "NEX_REDIS_PASSWORD=${REDIS_PASSWORD:?prod 必需：",
+                match.group(1),
+                service,
+            )
+
+    def test_gateway_compose_injects_chain_rpc_url(self) -> None:
+        compose = (ROOT / "docker-compose.prod.yml").read_text(encoding="utf-8")
+        gateway = re.search(
+            r"^  nexus-gateway:\n(.*?)(?=^  [a-zA-Z0-9_-]+:\n|\Z)",
+            compose,
+            re.MULTILINE | re.DOTALL,
+        ).group(1)
+        self.assertIn("NEX_CHAIN_RPC_URL=http://nexus-core:19585", gateway)
+
+    def test_compose_provisions_nacos_admin_user(self) -> None:
+        compose = (ROOT / "docker-compose.prod.yml").read_text(encoding="utf-8")
+        self.assertIn("  nacos-init:", compose)
+        self.assertIn("/nacos/v3/auth/user/admin", compose)
+        self.assertIn("/nacos/v3/auth/user/login", compose)
+        for service in (
+            "nexus-gateway",
+            "nexus-signing-service",
+            "nexus-wallet-service",
+            "nexus-bridge",
+        ):
+            match = re.search(
+                rf"^  {service}:\n(.*?)(?=^  [a-zA-Z0-9_-]+:\n|\Z)",
+                compose,
+                re.MULTILINE | re.DOTALL,
+            )
+            self.assertIsNotNone(match, service)
+            self.assertIn(
+                "nacos-init:\n        condition: service_completed_successfully",
+                match.group(1),
+                service,
+            )
 
     def test_environment_generation_never_overwrites(self) -> None:
         before = self.env_file.read_bytes()

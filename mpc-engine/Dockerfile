@@ -8,6 +8,9 @@
 # 1.85.1 报 requires rustc 1.88.0）。1.88 为满足门槛的最低 minor 版本，
 # 保持可复现钉版；后续升 cggmp24 时再评估随 stable 浮动。
 FROM rust:1.88 AS builder
+# 本环境构建容器直连 static.rust-lang.org 会 TLS 中断；rustup 走清华 TUNA 镜像。
+ENV RUSTUP_DIST_SERVER=https://mirrors.tuna.tsinghua.edu.cn/rustup \
+    RUSTUP_UPDATE_ROOT=https://mirrors.tuna.tsinghua.edu.cn/rustup/rustup
 
 # tonic-build 生成 gRPC stub 需要 protoc；
 # pkg-config + libssl-dev 为部分密码学库的可选系统依赖（按需启用）。
