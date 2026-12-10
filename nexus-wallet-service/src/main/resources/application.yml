@@ -173,6 +173,18 @@ nexus:
       interval-ms: ${NEX_CUSTODY_AUTO_SWEEP_INTERVAL_MS:60000}
       initial-delay-ms: ${NEX_CUSTODY_AUTO_SWEEP_INITIAL_DELAY_MS:30000}
 
+    # ADJUSTMENT 提案（D Phase 2 v1）：默认关闭；启用时必须同时配置单笔/日累计上限与
+    # TTL，缺一项启动失败（不硬编码业务数字）。提案需 OPERATOR/ADMIN 发起、两名不同
+    # ADMIN 双签，第二签后系统自动写账本分录；账本余额快照在审批时行锁复检。
+    adjustment:
+      enabled: ${NEX_CUSTODY_ADJUSTMENT_ENABLED:false}
+      max-single-amount: ${NEX_CUSTODY_ADJUSTMENT_MAX_SINGLE:}
+      max-daily-amount: ${NEX_CUSTODY_ADJUSTMENT_MAX_DAILY:}
+      ttl-seconds: ${NEX_CUSTODY_ADJUSTMENT_TTL_SECONDS:}
+      expiry-interval-ms: ${NEX_CUSTODY_ADJUSTMENT_EXPIRY_INTERVAL_MS:300000}
+      expiry-initial-delay-ms: ${NEX_CUSTODY_ADJUSTMENT_EXPIRY_INITIAL_DELAY_MS:120000}
+
+
     # 账本完整性只读监控（2026-12-06）：校验 balance = sum(POSTED entries)。
     # 漂移只记 CRITICAL + metric，绝不自动改余额（修复走人工核对 + ADJUSTMENT）。
     # 仅 ledger-mode=true 时运行；行锁读避免并发扣账造成瞬时假漂移。

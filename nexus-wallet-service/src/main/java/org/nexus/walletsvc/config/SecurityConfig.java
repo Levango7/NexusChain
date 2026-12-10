@@ -48,9 +48,10 @@ import org.springframework.security.web.authentication.UsernamePasswordAuthentic
  *   <tr><th>角色</th><th>端点</th></tr>
  *   <tr><td>OPERATOR</td><td>/whitelist/check、/withdrawal/request、
  *       /withdrawal/execute、/custody/balance、/withdrawal/anomalies、
- *       /custody/sweep/*、/custody/sweeps/anomalies</td></tr>
+ *       /custody/sweep/*、/custody/sweeps/anomalies、ADJUSTMENT 提案/查询</td></tr>
  *   <tr><td>ADMIN</td><td>/whitelist/add、/whitelist/remove、/custody/rebalance、
- *       /withdrawal/anomalies、/custody/sweep、/custody/sweeps/anomalies</td></tr>
+ *       /withdrawal/anomalies、/custody/sweep、/custody/sweeps/anomalies、
+ *       ADJUSTMENT 提案/双签/拒绝</td></tr>
  *   <tr><td>APPROVER</td><td>/withdrawal/approve、/withdrawal/reject</td></tr>
  * </table>
  *

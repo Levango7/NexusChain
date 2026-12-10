@@ -37,4 +37,14 @@ public interface CustodyLedgerEntryRepository extends JpaRepository<CustodyLedge
 
     long countByTierAndAssetAndStatus(
             String tier, String asset, CustodyLedgerStatus status);
+
+    /** 当日已 POSTED 的 ADJUSTMENT 绝对金额合计（日累计限额）。 */
+    @Query("select coalesce(sum(abs(e.amount)), 0) from CustodyLedgerEntryEntity e "
+            + "where e.entryType = :type and e.asset = :asset and e.status = :status "
+            + "and e.postedAt >= :since")
+    BigDecimal sumAbsPostedByTypeAndAssetSince(
+            @Param("type") org.nexus.walletsvc.entity.CustodyLedgerEntryType type,
+            @Param("asset") String asset,
+            @Param("status") CustodyLedgerStatus status,
+            @Param("since") java.time.LocalDateTime since);
 }
