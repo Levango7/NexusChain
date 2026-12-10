@@ -1,6 +1,8 @@
 package org.nexus.walletsvc.custody;
 
 import jakarta.annotation.PostConstruct;
+import org.nexus.sdk.wallet.NexAmounts;
+import org.nexus.sdk.wallet.TxUtils;
 import org.nexus.walletsvc.entity.CustodySweepIntentEntity;
 import org.nexus.walletsvc.repository.CustodySweepIntentRepository;
 import org.slf4j.Logger;
@@ -152,12 +154,9 @@ public class CustodyAutoSweepService {
         }
     }
 
-    /** 金额需与 DECIMAL(36,18) 对齐，避免各列独立舍入破坏账本闭合。 */
+    /** NEX 金额最多 8 位小数，且整数位必须落在 DECIMAL(36,18) 范围内。 */
     private static void requireSweepableAmount(BigDecimal value, String name) {
-        if (value.scale() > 18 || value.precision() - value.scale() > 18) {
-            throw new IllegalStateException(
-                    name + " exceeds DECIMAL(36,18): at most 18 integer and 18 fractional digits");
-        }
+        NexAmounts.requireAtMost8Decimals(value, name);
     }
 
     /**
@@ -229,6 +228,11 @@ public class CustodyAutoSweepService {
             return Optional.empty();
         }
         BigDecimal excess = hot.subtract(threshold);
+        BigDecimal fee = TxUtils.transferFeeNex();
+        BigDecimal excessAfterFee = excess.subtract(fee);
+        if (excessAfterFee.signum() <= 0) {
+            return Optional.empty();
+        }
         BigDecimal cold = custodyService.getColdBalance();
         if (cold == null) {
             log.error("Auto sweep skipped: COLD balance is unavailable");
@@ -240,13 +244,14 @@ public class CustodyAutoSweepService {
                     coldCap, cold);
             return Optional.empty();
         }
-        BigDecimal amount = excess.min(capRoom);
+        BigDecimal amount = excessAfterFee.min(capRoom);
         if (amount.signum() <= 0) {
             return Optional.empty();
         }
 
-        log.info("Auto sweep starting: requestId={}, hot={}, threshold={}, amount={}, cold={}, cap={}",
-                requestId, hot, threshold, amount, cold, coldCap);
+        log.info("Auto sweep starting: requestId={}, hot={}, threshold={}, amount={}, fee={},"
+                        + " cold={}, cap={}",
+                requestId, hot, threshold, amount, fee, cold, coldCap);
         // hotTarget/hotFloor 在 HOT 行锁下复检：锁外读到的 hot 可能已被提现扣减，
         // 按旧 amount 过账会把余额压到阈值/floor 以下。
         CustodySweepService.SweepView view = sweepService.sweep(requestId, coldAddress, amount,

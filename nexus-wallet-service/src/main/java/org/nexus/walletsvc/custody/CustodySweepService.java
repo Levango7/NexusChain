@@ -1,5 +1,7 @@
 package org.nexus.walletsvc.custody;
 
+import org.nexus.sdk.wallet.NexAmounts;
+import org.nexus.sdk.wallet.TxUtils;
 import org.nexus.walletsvc.entity.CustodySweepIntentEntity;
 import org.nexus.walletsvc.repository.CustodySweepIntentRepository;
 import org.slf4j.Logger;
@@ -7,6 +9,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
@@ -135,6 +138,7 @@ public class CustodySweepService {
         }
         validate(requestId, coldAddress, amount);
         BigDecimal coldCap = resolveColdCap();
+        BigDecimal fee = TxUtils.transferFeeNex();
 
         CustodySweepIntentEntity intent =
                 beginWithRetry(requestId, coldAddress, amount, createdBy);
@@ -160,7 +164,7 @@ public class CustodySweepService {
 
         CustodyLedgerService.SweepResult posted;
         try {
-            posted = postLedger(requestId, amount, coldCap, hotTarget, hotFloor);
+            posted = postLedger(requestId, amount, coldCap, hotTarget, hotFloor, fee);
         } catch (RuntimeException e) {
             // 抢占后、记账失败：提交结果可能歧义（COMMIT 异常时分录可能已成功），
             // 因此必须 reverse=true：无分录时 reverse 安全返回 NOT_FOUND；
@@ -239,7 +243,7 @@ public class CustodySweepService {
         // 链上已成功：此后的本地失败只能落 UNVERIFIED，绝不能冲正账本
         // （链上资金已从 HOT 转到 COLD，冲正会让账本方向与链上相反）。
         try {
-            complete(requestId, txHash);
+            complete(requestId, txHash, fee);
             return SweepView.from(load(requestId));
         } catch (RuntimeException completionFailure) {
             try {
@@ -275,6 +279,32 @@ public class CustodySweepService {
                 .stream().map(SweepView::from).toList();
     }
 
+    /**
+     * 只读巡检：P0 前已 COMPLETED 的归集只有两腿分录、没有 SWEEP_FEE。
+     *
+     * <p>这类行不会出现在 EXECUTING/UNVERIFIED 的 anomalies 视图里，也不会被自动补记
+     * （历史手续费可能已变化，自动补记不安全）。这里只持续告警，交人工按链上回执处理。</p>
+     */
+    @Scheduled(
+            fixedDelayString = "${nexus.custody.sweep-fee-check-interval-ms:300000}",
+            initialDelayString = "${nexus.custody.sweep-fee-check-initial-delay-ms:120000}")
+    @org.springframework.transaction.annotation.Transactional(readOnly = true)
+    public void detectCompletedSweepsMissingFee() {
+        List<String> missing = intentRepository
+                .findTop100ByStatusOrderByUpdatedAtAsc(
+                        CustodySweepIntentEntity.SweepStatus.COMPLETED)
+                .stream()
+                .map(CustodySweepIntentEntity::getRequestId)
+                .filter(ledgerService::hasPostedSweepPair)
+                .filter(id -> !ledgerService.hasPostedEntry("SWEEP_FEE:" + id))
+                .toList();
+        if (!missing.isEmpty()) {
+            log.error("CRITICAL: {} COMPLETED sweep(s) have no SWEEP_FEE entry;"
+                            + " historical fee requires manual reconciliation. firstRequestId={}",
+                    missing.size(), missing.get(0));
+        }
+    }
+
     private void validate(String requestId, String coldAddress, BigDecimal amount) {
         if (requestId == null || requestId.isBlank() || requestId.length() > 64) {
             throw new IllegalArgumentException("requestId is required (max 64 chars)");
@@ -305,12 +335,8 @@ public class CustodySweepService {
         if (amount == null || amount.compareTo(BigDecimal.ZERO) <= 0) {
             throw new IllegalArgumentException("amount must be positive");
         }
-        // 与 DECIMAL(36,18) 对齐：超过 18 位小数或 18 位整数会让各列独立舍入，
-        // 破坏 余额 = sum(POSTED) 的闭合。
-        if (amount.scale() > 18 || amount.precision() - amount.scale() > 18) {
-            throw new IllegalArgumentException(
-                    "amount exceeds DECIMAL(36,18): at most 18 integer and 18 fractional digits");
-        }
+        // NEX 最多 8 位小数，且整数位必须落在 DECIMAL(36,18) 范围内。
+        NexAmounts.requireAtMost8Decimals(amount, "amount");
     }
 
     /**
@@ -389,10 +415,11 @@ public class CustodySweepService {
     protected CustodyLedgerService.SweepResult postLedger(String requestId, BigDecimal amount,
                                                          BigDecimal coldCap,
                                                          BigDecimal hotTarget,
-                                                         BigDecimal hotFloor) {
+                                                         BigDecimal hotFloor,
+                                                         BigDecimal fee) {
         return inNewTransaction(() ->
                 ledgerService.postHotToColdSweep(requestId, amount, custodyAsset, coldCap,
-                        hotTarget, hotFloor));
+                        hotTarget, hotFloor, fee));
     }
 
     /**
@@ -418,7 +445,7 @@ public class CustodySweepService {
     }
 
     /** protected：测试子类可注入失败，验证「链上成功但落库失败→UNVERIFIED」分支。 */
-    protected void complete(String requestId, String txHash) {
+    protected void complete(String requestId, String txHash, BigDecimal fee) {
         inNewTransaction(() -> {
             CustodySweepIntentEntity intent = intentRepository.findForUpdate(requestId)
                     .orElseThrow(() -> new IllegalStateException(
@@ -430,10 +457,10 @@ public class CustodySweepService {
                 throw new IllegalStateException(
                         "sweep is not EXECUTING: " + intent.getStatus());
             }
-            if (!ledgerService.hasPostedSweepPair(requestId)) {
+            if (!ledgerService.hasPostedSweepPair(requestId, fee)) {
                 throw new IllegalStateException(
-                        "sweep ledger legs are missing or not POSTED; refusing to mark COMPLETED: "
-                                + requestId);
+                        "sweep ledger legs (or fee) are missing or not POSTED;"
+                                + " refusing to mark COMPLETED: " + requestId);
             }
             ledgerService.attachSweepTxHash(requestId, txHash);
             intent.setStatus(CustodySweepIntentEntity.SweepStatus.COMPLETED);

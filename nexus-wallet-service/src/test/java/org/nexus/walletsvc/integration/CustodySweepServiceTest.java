@@ -123,17 +123,19 @@ class CustodySweepServiceTest {
 
         assertEquals("COMPLETED", view.status());
         assertEquals("0xsweepSuccessHash", view.chainTxHash());
-        assertEquals(0, new BigDecimal("700").compareTo(balance("HOT")));
+        assertEquals(0, new BigDecimal("699.998").compareTo(balance("HOT")));
         assertEquals(0, new BigDecimal("300").compareTo(balance("COLD")));
         assertEquals(CustodyLedgerStatus.POSTED, entryRepository
                 .findByEntryKey("SWEEP_OUT:SW-IT-1").orElseThrow().getStatus());
         assertEquals("0xsweepSuccessHash", entryRepository
                 .findByEntryKey("SWEEP_IN:SW-IT-1").orElseThrow().getChainTxHash());
+        assertEquals(CustodyLedgerStatus.POSTED, entryRepository
+                .findByEntryKey("SWEEP_FEE:SW-IT-1").orElseThrow().getStatus());
 
         CustodySweepService.SweepView retry =
                 sweepService.sweep("SW-IT-1", COLD_ADDR, new BigDecimal("300"));
         assertEquals("COMPLETED", retry.status());
-        assertEquals(0, new BigDecimal("700").compareTo(balance("HOT")));
+        assertEquals(0, new BigDecimal("699.998").compareTo(balance("HOT")));
         assertEquals(0, new BigDecimal("300").compareTo(balance("COLD")));
         verify(executionClient, times(1)).execute(any(WalletTransactionRequest.class));
     }
@@ -192,7 +194,7 @@ class CustodySweepServiceTest {
         CustodySweepService.SweepView view = sweepService.get("SW-IT-4").orElseThrow();
         assertEquals("UNVERIFIED", view.status());
         assertNotNull(view.reason());
-        assertEquals(0, new BigDecimal("700").compareTo(balance("HOT")));
+        assertEquals(0, new BigDecimal("699.998").compareTo(balance("HOT")));
         assertEquals(0, new BigDecimal("300").compareTo(balance("COLD")));
         assertEquals(CustodyLedgerStatus.POSTED, entryRepository
                 .findByEntryKey("SWEEP_OUT:SW-IT-4").orElseThrow().getStatus());
@@ -220,7 +222,7 @@ class CustodySweepServiceTest {
         CustodySweepService.SweepView view = sweepService.get("SW-IT-6").orElseThrow();
         assertEquals("UNVERIFIED", view.status());
         assertTrue(view.reason().contains("APR-SW-2"), view.reason());
-        assertEquals(0, new BigDecimal("700").compareTo(balance("HOT")));
+        assertEquals(0, new BigDecimal("699.998").compareTo(balance("HOT")));
         assertEquals(0, new BigDecimal("300").compareTo(balance("COLD")));
         assertEquals(CustodyLedgerStatus.POSTED, entryRepository
                 .findByEntryKey("SWEEP_OUT:SW-IT-6").orElseThrow().getStatus());
@@ -240,7 +242,7 @@ class CustodySweepServiceTest {
 
         assertEquals("UNVERIFIED",
                 sweepService.get("SW-IT-7").orElseThrow().status());
-        assertEquals(0, new BigDecimal("700").compareTo(balance("HOT")));
+        assertEquals(0, new BigDecimal("699.998").compareTo(balance("HOT")));
         assertEquals(0, new BigDecimal("300").compareTo(balance("COLD")));
         assertEquals(CustodyLedgerStatus.POSTED, entryRepository
                 .findByEntryKey("SWEEP_OUT:SW-IT-7").orElseThrow().getStatus());
@@ -287,7 +289,7 @@ class CustodySweepServiceTest {
 
         verify(executionClient, times(1)).execute(any(WalletTransactionRequest.class));
         assertEquals("COMPLETED", sweepService.get("SW-IT-11").orElseThrow().status());
-        assertEquals(0, new BigDecimal("700").compareTo(balance("HOT")));
+        assertEquals(0, new BigDecimal("699.998").compareTo(balance("HOT")));
     }
 
     @Test

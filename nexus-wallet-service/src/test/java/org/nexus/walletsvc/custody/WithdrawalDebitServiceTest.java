@@ -4,6 +4,10 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.nexus.walletsvc.entity.CustodyBalanceEntity;
+import org.nexus.walletsvc.entity.CustodyLedgerEntryEntity;
+import org.nexus.walletsvc.entity.CustodyLedgerEntryType;
+import org.nexus.walletsvc.entity.CustodyLedgerSource;
+import org.nexus.walletsvc.entity.CustodyLedgerStatus;
 import org.nexus.walletsvc.entity.CustodyWithdrawalDebitEntity;
 import org.nexus.walletsvc.repository.CustodyBalanceRepository;
 import org.nexus.walletsvc.repository.CustodyLedgerEntryRepository;
@@ -14,6 +18,7 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.test.context.ActiveProfiles;
 
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -61,11 +66,11 @@ class WithdrawalDebitServiceTest {
     void debitsOnlyOncePerRequest() {
         assertEquals(CustodyWithdrawalDebitEntity.STATUS_DEBITED,
                 service.recordAndDebit("WD-DEBIT-1", new BigDecimal("100"), "NEX"));
-        assertEquals(0, new BigDecimal("900").compareTo(service.getHotBalance()));
+        assertEquals(0, new BigDecimal("899.998").compareTo(service.getHotBalance()));
 
         assertEquals(CustodyWithdrawalDebitEntity.STATUS_DEBITED,
                 service.recordAndDebit("WD-DEBIT-1", new BigDecimal("100"), "NEX"));
-        assertEquals(0, new BigDecimal("900").compareTo(service.getHotBalance()));
+        assertEquals(0, new BigDecimal("899.998").compareTo(service.getHotBalance()));
 
         CustodyWithdrawalDebitEntity row = debitRepository.findById("WD-DEBIT-1").orElseThrow();
         assertEquals(CustodyWithdrawalDebitEntity.STATUS_DEBITED, row.getStatus());
@@ -97,6 +102,9 @@ class WithdrawalDebitServiceTest {
                 CustodyWithdrawalDebitEntity.STATUS_DEBITED, PageRequest.of(0, 10));
         assertEquals(1, rows.size());
         assertEquals("WD-LEDGER-MISSING", rows.get(0).getRequestId());
+        assertTrue(debitRepository.findDebitedWithLedgerButMissingFee(
+                CustodyWithdrawalDebitEntity.STATUS_DEBITED, PageRequest.of(0, 10)).isEmpty(),
+                "本金分录缺失的行不得进入 fee 补记扫描");
     }
 
     @Test
@@ -118,7 +126,7 @@ class WithdrawalDebitServiceTest {
 
         service.retryPendingDebits();
 
-        assertEquals(0, new BigDecimal("400").compareTo(service.getHotBalance()));
+        assertEquals(0, new BigDecimal("399.998").compareTo(service.getHotBalance()));
         assertEquals(CustodyWithdrawalDebitEntity.STATUS_DEBITED,
                 debitRepository.findById("WD-DEBIT-2").orElseThrow().getStatus());
     }
@@ -139,7 +147,7 @@ class WithdrawalDebitServiceTest {
 
         assertThrows(IllegalStateException.class,
                 () -> service.recordAndDebit("WD-DEBIT-4", new BigDecimal("101"), "NEX"));
-        assertEquals(0, new BigDecimal("900").compareTo(service.getHotBalance()));
+        assertEquals(0, new BigDecimal("899.998").compareTo(service.getHotBalance()));
     }
 
     @Test
@@ -164,8 +172,49 @@ class WithdrawalDebitServiceTest {
             pool.shutdownNow();
         }
 
-        assertEquals(0, new BigDecimal("900").compareTo(service.getHotBalance()));
+        assertEquals(0, new BigDecimal("899.998").compareTo(service.getHotBalance()));
         assertEquals(CustodyWithdrawalDebitEntity.STATUS_DEBITED,
                 debitRepository.findById("WD-DEBIT-CONC").orElseThrow().getStatus());
+    }
+
+    @Test
+    @DisplayName("历史 DEBITED 缺 fee：定时补记只补 fee，不重复扣本金")
+    void backfillsMissingFeeWithoutReDebitingPrincipal() {
+        CustodyBalanceEntity hot = balanceRepository.findByTier("HOT").orElseThrow();
+        hot.setBalance(new BigDecimal("900"));
+        balanceRepository.save(hot);
+
+        CustodyLedgerEntryEntity principal = new CustodyLedgerEntryEntity();
+        principal.setEntryKey("WITHDRAWAL:WD-FEE-BACKFILL");
+        principal.setTier("HOT");
+        principal.setAsset("NEX");
+        principal.setAmount(new BigDecimal("-100"));
+        principal.setEntryType(CustodyLedgerEntryType.WITHDRAWAL_DEBIT);
+        principal.setSource(CustodyLedgerSource.WITHDRAWAL);
+        principal.setStatus(CustodyLedgerStatus.POSTED);
+        principal.setCreatedBy("wallet-service");
+        principal.setApprovedBy("withdrawal-execution");
+        principal.setPostedAt(LocalDateTime.now());
+        ledgerEntryRepository.save(principal);
+
+        CustodyWithdrawalDebitEntity debit = new CustodyWithdrawalDebitEntity();
+        debit.setRequestId("WD-FEE-BACKFILL");
+        debit.setAmount(new BigDecimal("100"));
+        debit.setCurrency("NEX");
+        debit.setStatus(CustodyWithdrawalDebitEntity.STATUS_DEBITED);
+        debit.setLedgerEntryRequired(true);
+        debitRepository.save(debit);
+
+        service.backfillMissingFees();
+
+        CustodyLedgerEntryEntity fee = ledgerEntryRepository
+                .findByEntryKey("WITHDRAWAL_FEE:WD-FEE-BACKFILL").orElseThrow();
+        assertEquals(CustodyLedgerEntryType.FEE, fee.getEntryType());
+        assertEquals(0, new BigDecimal("-0.002").compareTo(fee.getAmount()));
+        assertEquals(0, new BigDecimal("899.998").compareTo(service.getHotBalance()));
+
+        // 第二轮不得再扣一次
+        service.backfillMissingFees();
+        assertEquals(0, new BigDecimal("899.998").compareTo(service.getHotBalance()));
     }
 }

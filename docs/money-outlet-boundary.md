@@ -153,7 +153,7 @@ SUM 旧快照的假漂移；HOT 行锁窗口仅两条查询。开关
 
 - `entry_key` 唯一幂等键（`WITHDRAWAL:<requestId>` / `GENESIS:<tier>:<asset>`）；
 - `amount` 有符号：正入账、负出账；
-- `entry_type`：`GENESIS / WITHDRAWAL_DEBIT / SWEEP / REBALANCE / ADJUSTMENT`；
+- `entry_type`：`GENESIS / WITHDRAWAL_DEBIT / FEE / SWEEP / REBALANCE / ADJUSTMENT`；
 - `status`：`PENDING / POSTED / REVERSED`；只有 `POSTED` 影响余额；
 - 证据、原因、创建人、审批人、链上哈希全部留痕。
 
@@ -161,6 +161,37 @@ SUM 旧快照的假漂移；HOT 行锁窗口仅两条查询。开关
 实际余额变化由 `CustodyLedgerService.recordWithdrawalDebit` 写 `WITHDRAWAL_DEBIT` 分录并
 原子更新投影；余额不足返回 `INSUFFICIENT_BALANCE`，不写分录、不扣负。同一 `requestId`
 最多扣一次。
+
+**NEX 金额精度（P0，2026-12-09）**：链上最小单位是 satoshi（1 NEX = 1e8）。
+提现/归集/ADJUSTMENT/bootstrap 入口统一要求最多 8 位有效小数（尾部 0 不计），
+超过即拒绝，不做静默舍入；`TxUtils` 使用 `NexAmounts.toSatoshiExact`，非整数 satoshi
+直接抛错，**禁止 `longValue()` 截断**。
+
+**链上手续费（P0，2026-12-09）**：原生 NEX 转账每笔 fee 由
+`TxUtils.transferFeeNex()` 与交易构造使用同一组常量（当前 0.002 NEX）。
+费用由平台承担，用户到账金额不变：
+
+- 提现：本金 + fee 在同一事务扣 HOT，分录 `WITHDRAWAL:<id>` + `WITHDRAWAL_FEE:<id>`；
+- 归集：广播前预扣 `amount + fee`，分录 `SWEEP_OUT/IN` + `SWEEP_FEE:<id>`；
+  确定失败冲正时 fee 腿一起 `REVERSED`；
+- fee 分录 `entry_type=FEE`，使「链上减少 = 账本扣减 + fee」可解释。
+
+**升级注意（P0 前的历史归集）**：P0 上线前已 `COMPLETED` 的归集只有
+`SWEEP_OUT/SWEEP_IN` 两腿、没有 `SWEEP_FEE`。`CustodySweepService`
+每 5 分钟只读巡检并 CRITICAL 告警；历史手续费可能已变化，**不自动补记**，
+必须按链上回执人工核对后受控补记。
+
+**升级注意（P0 前历史行）**：P0 上线前已 `DEBITED` 的提现只有本金分录；
+`WithdrawalDebitService.backfillMissingFees` 会扫描「本金存在、fee 缺失」的行自动补记，
+HOT 不足时持续告警并留待下一轮。若历史行金额含 >8 位小数，新校验会拒绝自动重试，
+需人工核对链上实际出款后处理，不会静默放行。历史行补记按当前
+`TxUtils.transferFeeNex()` 估算；若升级期间手续费常量发生过变化，必须按链上回执人工校正。
+
+**对账恒等式（观察器前置，P0，2026-12-09）**：对每个 tier，
+`链上余额 = 账本余额 + 在途转出 - 在途转入 + 未入账充值 - 未记账转出`；
+fee 已入账后不再作为差异。观察器 v1 **只对 COLD**（无用户充值）或先明确 HOT 的
+充值/在途口径后再扩；存在 `EXECUTING`/`UNVERIFIED`、已广播未确认、已扣账未确认时
+不得据此下调整结论。
 
 **Bootstrap（GENESIS）**：
 

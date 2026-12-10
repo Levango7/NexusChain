@@ -15,6 +15,7 @@ import org.nexus.keystore.wallet.KeystoreAction;
 
 import java.lang.reflect.Field;
 import java.math.BigDecimal;
+import java.nio.ByteBuffer;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -59,6 +60,20 @@ class TxUtilsTest {
         assertNotNull(hex);
         assertFalse(hex.isEmpty());
         assertTrue(hex.matches("[0-9a-f]+"), "should be lowercase hex");
+    }
+
+    @Test
+    void createRawTransaction_gasPriceMatchesTransferFeeConstant() throws Exception {
+        String hex = TxUtils.CreateRawTransaction(FROM_PUBKEY, TO_PUBKEY_HASH, AMOUNT, NONCE);
+        byte[] raw = Hex.decodeHex(hex.toCharArray());
+        // version(1) + type(1) + nonce(8) + fromPubkeyHash 后紧跟 gasPrice(8)
+        int fromLength = Hex.decodeHex(FROM_PUBKEY.toCharArray()).length;
+        long gasPrice = ByteBuffer.wrap(raw).getLong(2 + 8 + fromLength);
+        long feeSatoshi = Math.multiplyExact(
+                gasPrice, Transaction.GAS_TABLE[Transaction.Type.TRANSFER.ordinal()]);
+        assertEquals(0, new BigDecimal("0.002").compareTo(
+                NexAmounts.fromSatoshi(feeSatoshi)),
+                "TxUtils.transferFeeNex() 必须与 CreateRawTransaction 的 gasPrice 同源");
     }
 
     @Test

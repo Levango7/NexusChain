@@ -143,6 +143,81 @@ class CustodyLedgerServiceTest {
     }
 
     @Test
+    @DisplayName("提现扣账含链上手续费：本金+费用两条 POSTED，幂等且不足不落分录")
+    void withdrawalDebitIncludesChainFee() {
+        ledgerService.bootstrap("HOT", "NEX", new BigDecimal("1000"), "snap", OPERATOR, APPROVER);
+
+        assertEquals(CustodyLedgerService.WithdrawalDebitResult.POSTED,
+                ledgerService.recordWithdrawalDebit("WD-FEE-1", new BigDecimal("100"),
+                        new BigDecimal("0.002"), "NEX", "0xfeehash"));
+        assertEquals(0, new BigDecimal("899.998").compareTo(
+                ledgerService.getBalance("HOT", "NEX")));
+        assertEquals(0, new BigDecimal("-100").compareTo(entryRepository
+                .findByEntryKey("WITHDRAWAL:WD-FEE-1").orElseThrow().getAmount()));
+        CustodyLedgerEntryEntity fee = entryRepository
+                .findByEntryKey("WITHDRAWAL_FEE:WD-FEE-1").orElseThrow();
+        assertEquals(CustodyLedgerEntryType.FEE, fee.getEntryType());
+        assertEquals(0, new BigDecimal("-0.002").compareTo(fee.getAmount()));
+        assertEquals("0xfeehash", fee.getChainTxHash());
+
+        assertEquals(CustodyLedgerService.WithdrawalDebitResult.ALREADY_POSTED,
+                ledgerService.recordWithdrawalDebit("WD-FEE-1", new BigDecimal("100"),
+                        new BigDecimal("0.002"), "NEX", null));
+        assertEquals(0, new BigDecimal("899.998").compareTo(
+                ledgerService.getBalance("HOT", "NEX")));
+
+        assertThrows(IllegalStateException.class,
+                () -> ledgerService.recordWithdrawalDebit("WD-FEE-1", new BigDecimal("100"),
+                        new BigDecimal("0.003"), "NEX", null));
+
+        assertEquals(CustodyLedgerService.WithdrawalDebitResult.INSUFFICIENT_BALANCE,
+                ledgerService.recordWithdrawalDebit("WD-FEE-2", new BigDecimal("899.999"),
+                        new BigDecimal("0.002"), "NEX", null));
+        assertTrue(entryRepository.findByEntryKey("WITHDRAWAL:WD-FEE-2").isEmpty());
+        assertTrue(entryRepository.findByEntryKey("WITHDRAWAL_FEE:WD-FEE-2").isEmpty());
+    }
+
+    @Test
+    @DisplayName("归集含手续费：预扣 amount+fee；冲正把 fee 腿一起恢复")
+    void sweepIncludesFeeAndReversalRestoresIt() {
+        ledgerService.bootstrap("HOT", "NEX", new BigDecimal("1000"), "snap", OPERATOR, APPROVER);
+
+        assertEquals(CustodyLedgerService.SweepResult.POSTED,
+                ledgerService.postHotToColdSweep("SW-FEE-1", new BigDecimal("300"), "NEX",
+                        null, null, null, new BigDecimal("0.002")));
+        assertEquals(0, new BigDecimal("699.998").compareTo(
+                ledgerService.getBalance("HOT", "NEX")));
+        assertEquals(0, new BigDecimal("300").compareTo(
+                ledgerService.getBalance("COLD", "NEX")));
+        assertEquals(CustodyLedgerEntryType.FEE, entryRepository
+                .findByEntryKey("SWEEP_FEE:SW-FEE-1").orElseThrow().getEntryType());
+
+        assertEquals(CustodyLedgerService.SweepResult.ALREADY_POSTED,
+                ledgerService.postHotToColdSweep("SW-FEE-1", new BigDecimal("300"), "NEX",
+                        null, null, null, new BigDecimal("0.002")));
+
+        assertEquals(CustodyLedgerService.SweepReversalResult.REVERSED,
+                ledgerService.reverseHotToColdSweep("SW-FEE-1", "chain rejected"));
+        assertEquals(0, new BigDecimal("1000").compareTo(
+                ledgerService.getBalance("HOT", "NEX")));
+        assertEquals(0, BigDecimal.ZERO.compareTo(ledgerService.getBalance("COLD", "NEX")));
+        assertEquals(CustodyLedgerStatus.REVERSED,
+                entryRepository.findByEntryKey("SWEEP_FEE:SW-FEE-1").orElseThrow().getStatus());
+    }
+
+    @Test
+    @DisplayName("NEX 精度：9 位小数在 bootstrap/提现/归集入口都 fail-closed")
+    void rejectsSubSatoshiAmounts() {
+        assertThrows(IllegalArgumentException.class, () -> ledgerService.bootstrap(
+                "HOT", "NEX", new BigDecimal("0.000000001"), "snap", OPERATOR, APPROVER));
+        ledgerService.bootstrap("HOT", "NEX", new BigDecimal("1000"), "snap", OPERATOR, APPROVER);
+        assertThrows(IllegalArgumentException.class, () -> ledgerService.recordWithdrawalDebit(
+                "WD-PREC-1", new BigDecimal("0.000000001"), "NEX"));
+        assertThrows(IllegalArgumentException.class, () -> ledgerService.postHotToColdSweep(
+                "SW-PREC-1", new BigDecimal("0.000000001"), "NEX", null));
+    }
+
+    @Test
     @DisplayName("归集：两腿 POSTED、HOT-/COLD+；重复幂等；异额 fail-closed")
     void sweepPostsBothLegsAndIsIdempotent() {
         ledgerService.bootstrap("HOT", "NEX", new BigDecimal("1000"), "snap", OPERATOR, APPROVER);

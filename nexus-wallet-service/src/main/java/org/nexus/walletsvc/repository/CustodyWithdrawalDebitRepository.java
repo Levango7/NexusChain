@@ -30,8 +30,23 @@ public interface CustodyWithdrawalDebitRepository
     @Query("select d from CustodyWithdrawalDebitEntity d "
             + "where d.status = :status and d.ledgerEntryRequired = true "
             + "and not exists (select e from CustodyLedgerEntryEntity e "
-            + "where e.entryKey = concat('WITHDRAWAL:', d.requestId))")
+            + "where e.entryKey = concat('WITHDRAWAL:', d.requestId)) "
+            + "order by d.createdAt asc, d.requestId asc")
     List<CustodyWithdrawalDebitEntity> findDebitedWithoutLedger(
+            @Param("status") String status, Pageable pageable);
+
+    /**
+     * 已 DEBITED、本金分录存在、但手续费分录缺失的行（P0 上线前的历史提现）。
+     * 由定时任务补记 fee；本金缺失的行不会命中，避免隐式重复扣本金。
+     */
+    @Query("select d from CustodyWithdrawalDebitEntity d "
+            + "where d.status = :status and d.ledgerEntryRequired = true "
+            + "and exists (select e from CustodyLedgerEntryEntity e "
+            + "where e.entryKey = concat('WITHDRAWAL:', d.requestId)) "
+            + "and not exists (select e from CustodyLedgerEntryEntity e "
+            + "where e.entryKey = concat('WITHDRAWAL_FEE:', d.requestId)) "
+            + "order by d.createdAt asc, d.requestId asc")
+    List<CustodyWithdrawalDebitEntity> findDebitedWithLedgerButMissingFee(
             @Param("status") String status, Pageable pageable);
 
     /**

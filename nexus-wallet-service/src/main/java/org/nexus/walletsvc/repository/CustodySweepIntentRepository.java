@@ -43,6 +43,10 @@ public interface CustodySweepIntentRepository
     /** 是否存在指定状态的意图（自动归集用于阻断 EXECUTING/UNVERIFIED）。 */
     boolean existsByStatusIn(Collection<CustodySweepIntentEntity.SweepStatus> statuses);
 
+    /** 按状态取最早的一批意图（历史 COMPLETED 缺 fee 巡检）。 */
+    List<CustodySweepIntentEntity> findTop100ByStatusOrderByUpdatedAtAsc(
+            CustodySweepIntentEntity.SweepStatus status);
+
     /** 需要人工核对的归集（EXECUTING/UNVERIFIED），最旧优先。 */
     @Query("SELECT s FROM CustodySweepIntentEntity s WHERE s.status IN :statuses "
             + "ORDER BY s.updatedAt ASC, s.requestId ASC")
