@@ -102,6 +102,11 @@ class CustodyAdjustmentServiceTest {
                 entryRepository.sumAmountByTierAndAssetAndStatus(
                         "HOT", "NEX", org.nexus.walletsvc.entity.CustodyLedgerStatus.POSTED)
                         .subtract(new BigDecimal("1000"))));
+
+        // POSTED 后同 requestId 重试必须返回原结果，不得因余额已变化而 mismatch
+        assertEquals("POSTED", service.propose("ADJ-1", WalletTier.HOT,
+                new BigDecimal("100"), CustodyAdjustmentProposalEntity.ReasonCode.CHAIN_RECON,
+                "ticket-1", new BigDecimal("1100"), 100L, "digest", OPERATOR).status());
     }
 
     @Test

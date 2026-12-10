@@ -156,19 +156,19 @@ public class CustodyAdjustmentService {
         if (evidenceRef == null || evidenceRef.isBlank() || evidenceRef.length() > 256) {
             throw new IllegalArgumentException("evidenceRef is required (max 256 chars)");
         }
+        if (snapshotDigest != null && snapshotDigest.length() > 128) {
+            throw new IllegalArgumentException("snapshotDigest must be at most 128 chars");
+        }
+        if (blockHeight != null && blockHeight < 0) {
+            throw new IllegalArgumentException("blockHeight must not be negative");
+        }
         if (createdBy == null || createdBy.isBlank()) {
             throw new IllegalArgumentException("createdBy is required");
         }
         String asset = normalizeAsset(custodyAsset);
-        BigDecimal ledgerBalance = ledgerService.getBalance(tier.name(), asset);
-        BigDecimal observed = observedBalance == null ? ledgerBalance : observedBalance;
-        NexAmounts.requireAtMost8Decimals(observed, "observedBalance");
-        if (reasonCode == ReasonCode.CHAIN_RECON
-                && observed.subtract(ledgerBalance).compareTo(amount) != 0) {
-            throw new IllegalArgumentException(
-                    "CHAIN_RECON amount must equal observedBalance - ledgerBalance");
-        }
 
+        // 幂等短路必须在读取当前余额之前：POSTED 后同 requestId 重试时余额已变化，
+        // 不能拿当前余额去重算 CHAIN_RECON delta 而误判 mismatch。
         Optional<CustodyAdjustmentProposalEntity> existing =
                 proposalRepository.findById(requestId);
         if (existing.isPresent()) {
@@ -177,13 +177,24 @@ public class CustodyAdjustmentService {
                     && asset.equalsIgnoreCase(e.getAsset())
                     && e.getAmount() != null && e.getAmount().compareTo(amount) == 0
                     && e.getReasonCode() == reasonCode
-                    && evidenceRef.equals(e.getEvidenceRef())
-                    && e.getLedgerBalance() != null
-                    && e.getLedgerBalance().compareTo(ledgerBalance) == 0;
+                    && evidenceRef.equals(e.getEvidenceRef());
             if (!same) {
                 throw new IllegalStateException("adjustment proposal mismatch for " + requestId);
             }
             return View.from(e);
+        }
+
+        BigDecimal ledgerBalance = ledgerService.getBalance(tier.name(), asset);
+        if (reasonCode == ReasonCode.CHAIN_RECON && observedBalance == null) {
+            throw new IllegalArgumentException(
+                    "observedBalance is required for CHAIN_RECON");
+        }
+        BigDecimal observed = observedBalance == null ? ledgerBalance : observedBalance;
+        NexAmounts.requireAtMost8Decimals(observed, "observedBalance");
+        if (reasonCode == ReasonCode.CHAIN_RECON
+                && observed.subtract(ledgerBalance).compareTo(amount) != 0) {
+            throw new IllegalArgumentException(
+                    "CHAIN_RECON amount must equal observedBalance - ledgerBalance");
         }
 
         BigDecimal daily = entryRepository.sumAbsPostedByTypeAndAssetSince(
