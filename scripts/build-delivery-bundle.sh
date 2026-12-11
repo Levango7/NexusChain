@@ -19,6 +19,12 @@
 #   bash scripts/build-delivery-bundle.sh --out D:/delivery   # 指定输出目录
 #   bash scripts/build-delivery-bundle.sh --with-images       # 额外 docker save 镜像 tar
 #   bash scripts/build-delivery-bundle.sh --compose-images    # 只含 compose 路径的基础设施镜像
+#   bash scripts/build-delivery-bundle.sh --with-sbom         # 额外生成 CycloneDX SBOM（需 trivy）
+#
+# SBOM 说明（--with-sbom）：
+#   分两层：① 文件系统层（jar / 依赖清单）② 镜像层（images/*.tar 逐镜像）。
+#   需要 trivy 且漏洞库可用；构建机联网即可，离线构建机可先 `trivy image --download-db-only`
+#   预置缓存后加 `TRIVY_SKIP_DB_UPDATE=1`。缺 trivy / 缺镜像时**逐项记 SKIP**，不落空文件冒充。
 #
 # 退出码：0=产物已生成（可能含 SKIP 项），1=关键步骤失败，2=环境不满足
 # ============================================================================
@@ -31,14 +37,18 @@ cd "$ROOT" || exit 2
 OUT=""
 WITH_IMAGES=0
 WITH_JARS=0
+WITH_SBOM=0
 COMPOSE_ONLY=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --out) shift; OUT="$1" ;;
     --with-images) WITH_IMAGES=1 ;;
     --with-jars) WITH_JARS=1 ;;
+    --with-sbom) WITH_SBOM=1 ;;
     --compose-images) COMPOSE_ONLY=1 ;;
-    -h|--help) sed -n '22,44p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    # 打印文件头部的连续注释块。不要用固定行号（sed -n '22,44p'）——
+    # 头部每加一行就会错位，实测原写法会把 set/case 等代码行当帮助打印出来。
+    -h|--help) awk 'NR>1 && /^#/ {print; next} NR>1 && !/^#/ {exit}' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) echo "未知参数：$1（--help）" >&2; exit 2 ;;
   esac
   shift
@@ -62,6 +72,15 @@ CHART_VER="$(grep -E '^version:' "$CHART_DIR/Chart.yaml" 2>/dev/null | head -1 |
 APP_VER="$(grep -E '^appVersion:' "$CHART_DIR/Chart.yaml" 2>/dev/null | head -1 | tr -d '"' | awk '{print $2}')"
 GIT_SHA="$(git rev-parse HEAD 2>/dev/null || echo unknown)"
 GIT_SHORT="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
+# 构建来源可复核性：在 PR 分支的 worktree 上构建时 HEAD 是分支 commit，
+# squash 合并后该对象不可达（实测 2026-12-08 的包 manifest.gitSha=d959b71a 已不可达）。
+# 故额外记录 merge-base（永远可从 master 复核）+ HEAD 是否已在 master 祖先链上。
+# 注意：不改 gitSha 本身——它是「构建时 HEAD」这个事实，改了就成了伪造。
+GIT_BASE="$(git merge-base HEAD origin/master 2>/dev/null || echo unknown)"
+GIT_ON_MASTER=false
+if git merge-base --is-ancestor HEAD origin/master 2>/dev/null; then
+  GIT_ON_MASTER=true
+fi
 [ -z "$CHART_VER" ] && CHART_VER="unknown"
 
 echo "== 私有化交付包生成 =="
@@ -252,7 +271,73 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# 5. manifest + 校验和
+# 7. 可选：SBOM（--with-sbom）
+# ---------------------------------------------------------------------------
+# 必须放在镜像 tar 段之后：镜像层 SBOM 依赖 images/*.tar 已落盘。
+# 缺 trivy / 缺镜像 / 单个镜像失败，一律记 SKIP 或 .failed，绝不落空文件冒充 SBOM。
+SBOM_ENABLED=false
+SBOM_FS=0
+SBOM_FS_BOOL=false
+SBOM_IMG=0
+SBOM_IMG_TOTAL=0
+if [ "$WITH_SBOM" -eq 1 ]; then
+  SBOM_ENABLED=true
+  if command -v trivy >/dev/null 2>&1; then
+    SBOM_DIR="$OUT/evidence/sbom"
+    mkdir -p "$SBOM_DIR" 2>/dev/null
+    TRIVY_DB_ARGS=""
+    [ "${TRIVY_SKIP_DB_UPDATE:-0}" = "1" ] && TRIVY_DB_ARGS="--skip-db-update"
+
+    # ① 文件系统层：jar + 依赖清单。
+    # --skip-dirs images 必须加：trivy fs 会把 images/*.tar 当普通归档解包扫描，
+    # 19 个镜像 tar 动辄数 GB，实测会把这一步拖到不可接受（且镜像层另有专门扫描）。
+    if trivy fs $TRIVY_DB_ARGS --format cyclonedx --quiet \
+         --skip-dirs "$OUT/images" --skip-dirs "$SBOM_DIR" \
+         --output "$SBOM_DIR/fs-cyclonedx.json" "$OUT" >/dev/null 2>&1 \
+       && [ -s "$SBOM_DIR/fs-cyclonedx.json" ]; then
+      SBOM_FS=1
+      SBOM_FS_BOOL=true
+      echo "sbom: 文件系统层 → evidence/sbom/fs-cyclonedx.json"
+    else
+      skip "trivy fs 生成 SBOM 失败 ⇒ 文件系统层 SBOM 缺失（查 trivy 版本/漏洞库；离线可预置缓存后设 TRIVY_SKIP_DB_UPDATE=1）"
+      echo "sbom: 文件系统层 SKIP"
+    fi
+
+    # ② 镜像层：逐 images/*.tar。
+    # 必须用 `trivy image --input`：trivy fs 不会解析镜像 tar 内的包，只有它才出镜像组件 SBOM。
+    N_IMG_FAIL=0
+    for t in "$OUT/images"/*.tar; do
+      [ -f "$t" ] || continue
+      SBOM_IMG_TOTAL=$((SBOM_IMG_TOTAL + 1))
+      name="$(basename "$t" .tar)"
+      dst="$SBOM_DIR/image-$name.json"
+      if trivy image $TRIVY_DB_ARGS --input "$t" --format cyclonedx --quiet > "$dst" 2>/dev/null && [ -s "$dst" ]; then
+        SBOM_IMG=$((SBOM_IMG + 1))
+      else
+        # 不用 rm（部分环境会拦 rm）：改名留证，且 *.json.failed 不会被当成 SBOM 消费
+        [ -f "$dst" ] && mv "$dst" "$dst.failed" 2>/dev/null
+        N_IMG_FAIL=$((N_IMG_FAIL + 1))
+      fi
+    done
+    if [ "$SBOM_IMG_TOTAL" -eq 0 ]; then
+      skip "交付包未含镜像 tar（未用 --with-images 或本地无镜像）⇒ 无镜像层 SBOM"
+      echo "sbom: 镜像层 SKIP（无镜像 tar）"
+    else
+      echo "sbom: 镜像层 $SBOM_IMG/$SBOM_IMG_TOTAL 个"
+      if [ "$N_IMG_FAIL" -gt 0 ]; then
+        skip "有 $N_IMG_FAIL/$SBOM_IMG_TOTAL 个镜像 SBOM 生成失败 ⇒ 见 evidence/sbom/*.json.failed"
+      fi
+    fi
+  else
+    skip "未安装 trivy ⇒ 未生成 SBOM（--with-sbom 需要 trivy）"
+    echo "sbom: SKIP（无 trivy）"
+  fi
+else
+  skip "未指定 --with-sbom ⇒ 交付包不含 SBOM"
+fi
+
+# ---------------------------------------------------------------------------
+# 8. manifest + 校验和
 # ---------------------------------------------------------------------------
 MANIFEST="$OUT/manifest.json"
 {
@@ -261,7 +346,11 @@ MANIFEST="$OUT/manifest.json"
   printf '  "chartVersion": "%s",\n' "$CHART_VER"
   printf '  "appVersion": "%s",\n' "${APP_VER:-unknown}"
   printf '  "gitSha": "%s",\n' "$GIT_SHA"
+  printf '  "gitBase": "%s",\n' "$GIT_BASE"
+  printf '  "gitShaReachableFromMaster": %s,\n' "$GIT_ON_MASTER"
   printf '  "generatedAt": "%s",\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  printf '  "sbom": {"enabled": %s, "filesystem": %s, "images": %s, "imagesTotal": %s},\n' \
+    "$SBOM_ENABLED" "$SBOM_FS_BOOL" "$SBOM_IMG" "$SBOM_IMG_TOTAL"
   printf '  "images": [\n'
   first=1
   while read -r img src; do
