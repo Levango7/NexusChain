@@ -37,12 +37,21 @@ services:
       context: .
       dockerfile: nexus-gateway/Dockerfile
     expose: ['8080']
+    # 2026-12-10 J4 起栈实测补：验收/证据收集器按
+    # http://127.0.0.1:8080 访问网关，仅 expose 不发布主机端口无法访问。
+    ports:
+      - '8080:8080'
     environment:
       # Prometheus metrics endpoint can only be scraped with shared NEXUS_METRICS_TOKEN.
       - NEXUS_METRICS_TOKEN=${NEXUS_METRICS_TOKEN:?prod 必需：禁止占位默认值}
       # 轮换期旧 token（PLAN-077）；默认空=仅 current。
       - NEXUS_METRICS_TOKEN_PREVIOUS=${NEXUS_METRICS_TOKEN_PREVIOUS:-}
       - SPRING_PROFILES_ACTIVE=prod
+      - NEX_NACOS_SERVER=nacos:8848
+      - NEX_NACOS_USERNAME=${NACOS_USERNAME:?prod 必需：禁止占位默认值}
+      - NEX_NACOS_PASSWORD=${NACOS_PASSWORD:?prod 必需：禁止占位默认值}
+      - NEX_SEATA_SERVER=seata:8091
+      - NEX_ZIPKIN_ENDPOINT=http://zipkin:9411/api/v2/spans
       # 2026-10-12：DB 家族对齐 MySQL 8（原为 PostgreSQL，与 prod profile 的
       # db/migration-pg 一起构成"起不来"的组合：迁移冻结在 V17 而 ddl-auto=validate）。
       # 库名 = nexus_gateway（与 wallet 的 nexus_wallet 独立）。
@@ -53,6 +62,9 @@ services:
       # 此前 prod 面板未注入——JwtTokenProvider 会退化为进程内随机密钥
       # （不报错但跨服务鉴权必然失败），生产必须显式注入。
       - JWT_SECRET=${JWT_SECRET:?prod 必需：gateway/signing 共享 JWT 密钥（≥32 字节）}
+      - NEX_MASTER_KEY=${NEX_MASTER_KEY:?prod 必需：gateway VaultKeyManager 主密钥（32 字节 BASE64）}
+      - NEX_REDIS_PASSWORD=${REDIS_PASSWORD:?prod 必需：gateway Redis 鉴权口令}
+      - NEX_CHAIN_RPC_URL=http://nexus-core:19585
       # 2026-10-26 参考交付口径（docs/deploy/reference-delivery-scope.md）：
       # 最小集交付不含 Kafka，而事件溯源/webhook 死信队列的代码默认都是 kafka
       # （KafkaEventStore / DeadLetterQueueService 均 matchIfMissing=true，
@@ -72,7 +84,10 @@ services:
       - NEX_SETTLEMENT_ENABLED=${NEX_SETTLEMENT_ENABLED:-true}
       - NEX_SETTLEMENT_PLATFORM_ADDRESS=${NEX_SETTLEMENT_PLATFORM_ADDRESS:-}
     healthcheck:
-      test: ['CMD', '/busybox', 'wget', '-q', '-O', '/dev/null', 'http://localhost:8080/actuator/health']
+      # 2026-12-10 J4 起栈实测：总 /actuator/health 包含外部 PSP 连接器与
+      # Sentinel Dashboard 指示器，隔离环境不可达即 503，阻断依赖方启动。
+      # readiness 组只覆盖本服务就绪（UP），作为起栈门禁更准确。
+      test: ['CMD', '/busybox', 'wget', '-q', '-O', '/dev/null', 'http://localhost:8080/actuator/health/readiness']
       interval: 30s
       timeout: 10s
       retries: 3
@@ -88,6 +103,8 @@ services:
         condition: service_healthy
       nacos:
         condition: service_healthy
+      nacos-init:
+        condition: service_completed_successfully
       mysql:
         condition: service_healthy
 
@@ -144,6 +161,8 @@ services:
       - NEXUS_METRICS_TOKEN_PREVIOUS=${NEXUS_METRICS_TOKEN_PREVIOUS:-}
       - SPRING_PROFILES_ACTIVE=prod
       - NEX_NACOS_SERVER=nacos:8848
+      - NEX_NACOS_USERNAME=${NACOS_USERNAME:?prod 必需：禁止占位默认值}
+      - NEX_NACOS_PASSWORD=${NACOS_PASSWORD:?prod 必需：禁止占位默认值}
       - NEX_SEATA_SERVER=seata:8091
       - NEX_ZIPKIN_ENDPOINT=http://zipkin:9411/api/v2/spans
       # 2026-10-12：本服务无 prod profile（走 application.yml 默认，DB 默认即 MySQL），
@@ -181,6 +200,10 @@ services:
       - NEX_MPC_ENGINE_AUTH_TOKEN=${MPC_AUTH_TOKEN:?prod 必需：与 mpc-engine 的 MPC_AUTH_TOKEN 同值}
       # 2026-10-18 补：与 gateway 共享（跨服务 JWT 验签）。
       - JWT_SECRET=${JWT_SECRET:?prod 必需：与 gateway 共享（跨服务 JWT 验签）}
+      # 2026-12-10 J4 起栈实测补：EncryptedFileKeyShareStore/HmacSigner 启动即
+      # fail-closed 校验 MPC KEK/MAK（base64 32 字节），compose 此前漏注入。
+      - NEXUS_MPC_KEK=${NEXUS_MPC_KEK:?prod 必需：MPC 份额加密 KEK（32 字节 BASE64）}
+      - NEXUS_MPC_MAK=${NEXUS_MPC_MAK:?prod 必需：MPC HMAC MAK（32 字节 BASE64）}
     volumes:
       - ./mpc-certs/ca/CA.pem:/etc/mpc/certs/ca/CA.pem:ro
       - ./mpc-certs/client-signing/cert.pem:/etc/mpc/certs/client-signing/cert.pem:ro
@@ -198,6 +221,8 @@ services:
         condition: service_healthy
       nacos:
         condition: service_healthy
+      nacos-init:
+        condition: service_completed_successfully
       seata:
         condition: service_healthy
     healthcheck:
@@ -229,6 +254,8 @@ services:
       - JWT_SECRET=${JWT_SECRET:?prod 必需：与 gateway 共享（服务间执行入口鉴权）}
       - SPRING_PROFILES_ACTIVE=prod
       - NEX_NACOS_SERVER=nacos:8848
+      - NEX_NACOS_USERNAME=${NACOS_USERNAME:?prod 必需：禁止占位默认值}
+      - NEX_NACOS_PASSWORD=${NACOS_PASSWORD:?prod 必需：禁止占位默认值}
       - NEX_SEATA_SERVER=seata:8091
       - NEX_ZIPKIN_ENDPOINT=http://zipkin:9411/api/v2/spans
       # 2026-10-12：DB 家族对齐 MySQL 8（原 PG + db/migration-pg 冻结在 V3，
@@ -246,6 +273,8 @@ services:
         condition: service_healthy
       nacos:
         condition: service_healthy
+      nacos-init:
+        condition: service_completed_successfully
       seata:
         condition: service_healthy
     healthcheck:
@@ -273,6 +302,12 @@ services:
       # 轮换期旧 token（PLAN-077）；默认空=仅 current。
       - NEXUS_METRICS_TOKEN_PREVIOUS=${NEXUS_METRICS_TOKEN_PREVIOUS:-}
       - SPRING_PROFILES_ACTIVE=prod
+      - NEX_NACOS_SERVER=nacos:8848
+      - NEX_NACOS_USERNAME=${NACOS_USERNAME:?prod 必需：禁止占位默认值}
+      - NEX_NACOS_PASSWORD=${NACOS_PASSWORD:?prod 必需：禁止占位默认值}
+      - NEX_SEATA_SERVER=seata:8091
+      - NEX_ZIPKIN_ENDPOINT=http://zipkin:9411/api/v2/spans
+      - NEX_FLYWAY_BASELINE_VERSION=-1
       # 2026-10-12：同 signing-service —— 无 prod profile、默认 URL 指向 localhost，
       # 此处显式注入服务名与库；默认 URL 的 requireSSL + JKS 信任库一并覆盖。
       - NEX_DB_URL=jdbc:mysql://mysql:3306/nexus_bridge?useUnicode=true&characterEncoding=utf-8&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
@@ -283,6 +318,8 @@ services:
         condition: service_healthy
       nacos:
         condition: service_healthy
+      nacos-init:
+        condition: service_completed_successfully
       mysql:
         condition: service_healthy
     healthcheck:
@@ -310,8 +347,14 @@ services:
       # 轮换期旧 token（PLAN-077）；默认空=仅 current。
       - NEXUS_METRICS_TOKEN_PREVIOUS=${NEXUS_METRICS_TOKEN_PREVIOUS:-}
       - SPRING_PROFILES_ACTIVE=prod
+      - NEX_NACOS_SERVER=nacos:8848
+      - NEX_NACOS_USERNAME=${NACOS_USERNAME:?prod 必需：禁止占位默认值}
+      - NEX_NACOS_PASSWORD=${NACOS_PASSWORD:?prod 必需：禁止占位默认值}
+      - NEX_SEATA_SERVER=seata:8091
+      - NEX_ZIPKIN_ENDPOINT=http://zipkin:9411/api/v2/spans
       - NEX_REDIS_HOST=redis
       - NEX_REDIS_PORT=6379
+      - NEX_REDIS_PASSWORD=${REDIS_PASSWORD:?prod 必需：api-gateway Redis 鉴权口令}
     depends_on:
       nexus-gateway:
         condition: service_healthy
@@ -609,6 +652,38 @@ services:
           cpus: '2.0'
           memory: 1536M
 
+  # === Nacos 管理员一次性初始化（2026-12-10 J4 起栈实测补齐） ===
+  # Nacos 3.x 镜像不会按 NACOS_USERNAME 创建用户；空用户表时客户端注册会
+  # 401 User not found。K8s 侧口径是启动后 POST /nacos/v3/auth/user/admin
+  # 初始化管理员（deploy/k8s/SECRET-MANAGEMENT.md），compose 此前缺这一步。
+  # 本服务幂等：能登录即视为已初始化，否则重试初始化。
+  nacos-init:
+    image: nacos/nacos-server:v3.1.2
+    container_name: nexus-nacos-init
+    depends_on:
+      nacos:
+        condition: service_healthy
+    environment:
+      - NACOS_USERNAME=${NACOS_USERNAME:?prod 必需：禁止占位默认值}
+      - NACOS_PASSWORD=${NACOS_PASSWORD:?prod 必需：禁止占位默认值}
+    entrypoint:
+      - sh
+      - -c
+      - >-
+        if curl -fsS -X POST "http://nacos:8848/nacos/v3/auth/user/login"
+        --data-urlencode "username=$${NACOS_USERNAME}"
+        --data-urlencode "password=$${NACOS_PASSWORD}" >/dev/null; then
+        echo "nacos user already initialized";
+        exit 0;
+        fi;
+        until curl -fsS -X POST "http://nacos:8848/nacos/v3/auth/user/admin"
+        --data-urlencode "username=$${NACOS_USERNAME}"
+        --data-urlencode "password=$${NACOS_PASSWORD}"; do
+        echo "waiting for nacos admin init..."; sleep 2;
+        done;
+        echo "nacos admin initialized";
+    restart: "no"
+
   # === 分布式事务协调器（Seata 2.5.0） ===
   # REQ-36/T36.4: 配置加密 key 用占位符
   seata:
@@ -646,6 +721,8 @@ services:
     depends_on:
       nacos:
         condition: service_healthy
+      nacos-init:
+        condition: service_completed_successfully
     healthcheck:
       test: ['CMD-SHELL', 'bash -c "echo > /dev/tcp/localhost/8091"']
       interval: 10s
@@ -703,6 +780,8 @@ services:
     depends_on:
       nacos:
         condition: service_healthy
+      nacos-init:
+        condition: service_completed_successfully
     # healthcheck 留白（2026-10-18 批次③核查）：镜像 bladex/sentinel-dashboard:1.8.8
     # 不在本环境镜像源白名单内、工具链（bash/wget）无法实测；为避免假死探针
     # 影响 service_healthy 使用方，待可实测环境补 TCP(8858) 探针。

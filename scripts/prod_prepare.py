@@ -172,6 +172,9 @@ def generate_values(required: list[str], ttl_days: int) -> dict[str, str]:
     rpc_token, _ = generate_rpc_token(app_id, app_secret, ttl_days)
     generated = {
         "MPC_STORAGE_KEY": secrets.token_hex(32),
+        "NEX_MASTER_KEY": base64.b64encode(secrets.token_bytes(32)).decode("ascii"),
+        "NEXUS_MPC_KEK": base64.b64encode(secrets.token_bytes(32)).decode("ascii"),
+        "NEXUS_MPC_MAK": base64.b64encode(secrets.token_bytes(32)).decode("ascii"),
         "MPC_AUTH_TOKEN": secrets.token_urlsafe(32),
         "JWT_SECRET": secrets.token_urlsafe(32),
         "NEXUS_JWT_APP_ID": app_id,
@@ -179,8 +182,8 @@ def generate_values(required: list[str], ttl_days: int) -> dict[str, str]:
         "NEXUS_RPC_TOKEN": rpc_token,
         "NACOS_AUTH_IDENTITY_KEY": secrets.token_hex(16),
         "NACOS_AUTH_IDENTITY_VALUE": secrets.token_urlsafe(24),
-        "NACOS_AUTH_TOKEN": secrets.token_urlsafe(32),
-        "NACOS_USERNAME": "nexus",
+        "NACOS_AUTH_TOKEN": base64.b64encode(secrets.token_bytes(32)).decode("ascii"),
+        "NACOS_USERNAME": "nacos",
         "NACOS_PASSWORD": secrets.token_urlsafe(24),
         "SEATA_CONFIG_KEY": secrets.token_hex(16),
         "SENTINEL_USERNAME": "nexus",
