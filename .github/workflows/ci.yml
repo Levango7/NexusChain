@@ -412,51 +412,54 @@ jobs:
       # P2-C6: Gradle wrapper 完整性校验
       # 重新生成 wrapper 并与仓库版本对比，确保 gradle/wrapper/ 下文件未被篡改、版本一致。
       # 若 runner 上 wrapper 与仓库不一致（例如被 PR 修改但未同步），git diff --exit-code 会非零退出。
-      # 注意：仓库 wrapper 已随 ca7e0ba 升级到 Gradle 8.14（huaweicloud 镜像 + networkTimeout=600000 定制），
-      # 校验命令必须与仓库 gradle-wrapper.properties 的版本、distribution URL、networkTimeout 完全一致，
-      # 否则重新生成必然产生 diff（如旧参数 8.5 会把 properties 改回 8.5）导致误报失败。
+      #
+      # 2026-12-11：生成命令显式加 `--no-validate-url`。原因是实测的零输出挂死，不是猜测：
+      #   master `ef499857` 的 run `48618763305` 中本步骤 23:00:17 启动后 60 分钟无任何输出，
+      #   恰好撞上 job 的 timeout-minutes: 60 被 cancelled；日志只剩注释行，因为命令输出
+      #   被重定向到 /tmp/wrapper-gen.log。卡点就是 Gradle :wrapper 的 distribution URL 实测：
+      #   每个请求按 networkTimeout=600000（10 分钟）等待，3 次重试足以吃满整个 job。
+      #   **发行镜像可达性不是本门禁要守的东西**（本门禁只守 wrapper 文件漂移）；让外部镜像
+      #   抖动把构建拖成 60 分钟 cancelled 是错误耦合。gradle-wrapper.properties 中
+      #   validateDistributionUrl 同步为 false（该属性只影响 :wrapper 生成任务，不影响
+      #   ./gradlew 启动时的下载行为）。
+      # 保留的约束：版本/URL/networkTimeout 必须与仓库一致；diff 非零即失败，绝不重试。
       - name: Validate Gradle wrapper
+        timeout-minutes: 15
         run: |
           # 本步骤真正要守的东西是最后那行 `git diff --exit-code gradle/wrapper/`
           # （仓库 wrapper 与"重新生成的结果"必须一致，防篡改/防漂移）。
-          # 但生成命令本身会去**实测 distribution URL 可达性**（Gradle :wrapper 的设计），
-          # 于是第三方镜像抖一下就把整条 Build & Test 判红。实测代价：
-          #   master `8439b39a` 的 run `38892843985` 红在
-          #   `Execution failed for task ':wrapper' > Test of distribution url
-          #    https://mirrors.huaweicloud.com/gradle/gradle-8.14-bin.zip failed`，
-          #   而**同一内容**的 #114 PR run 是绿的、**上一条** master run（`636f52b8`）也是绿的，
-          #   且该提交对 `gradle/wrapper/` 的改动文件数=0 ⇒ 外部可用性抖动，不是代码回归。
-          # 处置口径同 #87（Docker Hub 匿名 429）：**只重试"镜像不可达"这一类**；
-          # wrapper 真漂移（git diff 非零）绝不重试、绝不解释——那是它该红的理由。
+          # 生成时不再实测 distribution URL（见上方注释），但仍用 timeout 给每次尝试封顶，
+          # 避免插件解析/发行包下载的偶发挂起再次吃满 job 超时。
           ATTEMPTS=3
           RETRY_BASE_SLEEP=30
           OUT=/tmp/wrapper-gen.log
           i=0
           rc=1
-          mirror_flaky=0
           while [ "$i" -lt "$ATTEMPTS" ]; do
             i=$((i + 1))
-            if ./gradlew wrapper --gradle-version 8.14 \
+            timeout 180 ./gradlew wrapper --gradle-version 8.14 \
                  --gradle-distribution-url https://mirrors.huaweicloud.com/gradle/gradle-8.14-bin.zip \
-                 --network-timeout 600000 >"$OUT" 2>&1; then
-              rc=0
+                 --network-timeout 600000 --no-validate-url >"$OUT" 2>&1
+            rc=$?
+            if [ "$rc" -eq 0 ]; then
               break
             fi
-            if grep -q "Test of distribution url" "$OUT"; then
-              mirror_flaky=1
-              echo "::warning::Gradle 发行镜像不可达（第 ${i}/${ATTEMPTS} 次尝试）——外部可用性抖动，非 wrapper 漂移"
-              sleep "$((i * RETRY_BASE_SLEEP))"
+            if [ "$rc" -eq 124 ]; then
+              echo "::warning::wrapper 生成在 180s 内未完成（第 ${i}/${ATTEMPTS} 次尝试）"
+            elif grep -Eq "Could not (download|GET|HEAD|resolve)|Connection (timed out|reset)|Read timed out|Temporary failure" "$OUT"; then
+              echo "::warning::wrapper 生成遇到网络错误（第 ${i}/${ATTEMPTS} 次尝试）"
             else
-              break   # 不是镜像问题，重试没有意义，直接落到下面的失败输出
+              break   # 非超时/网络问题，重试没有意义，直接落到下面的失败输出
+            fi
+            if [ "$i" -lt "$ATTEMPTS" ]; then
+              sleep "$((i * RETRY_BASE_SLEEP))"
             fi
           done
           if [ "$rc" -ne 0 ]; then
-            echo "::error::Validate Gradle wrapper 的前置生成步骤失败（rc=${rc}，尝试 ${i}/${ATTEMPTS}，镜像抖动=${mirror_flaky}）"
-            echo "归因指引："
-            echo "  · 日志含 'Test of distribution url ... failed' ⇒ huaweicloud 镜像不可达，属外部依赖抖动。"
-            echo "    判据（不要猜）：同一 head 的 PR run 是否绿 + 本次提交是否改动 gradle/wrapper/。"
-            echo "  · 否则才是仓库 wrapper 自身的问题，看下面的日志尾部。"
-            tail -40 "$OUT"
+            echo "::error::Validate Gradle wrapper 的前置生成步骤失败（rc=${rc}，尝试 ${i}/${ATTEMPTS}）"
+            echo "归因指引：本步骤已禁用 distribution URL 实测、并给每次尝试封顶 180s；"
+            echo "若下面 tail 显示 :wrapper 任务本身报错，才是仓库 wrapper 配置/版本问题。"
+            tail -60 "$OUT"
             exit 1
           fi
           echo "wrapper 重新生成成功（第 ${i}/${ATTEMPTS} 次尝试）"
