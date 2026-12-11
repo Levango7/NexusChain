@@ -16,7 +16,11 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.ActiveProfiles;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.LocalTime;
+import java.time.ZoneOffset;
+import java.util.TimeZone;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -250,6 +254,49 @@ class CustodyAdjustmentServiceTest {
                 "ticket-14", null, null, null, OPERATOR);
         assertEquals("REJECTED", service.reject("ADJ-14", ADMIN_A, "not justified").status());
         assertThrows(IllegalStateException.class, () -> service.approve("ADJ-14", ADMIN_B));
+    }
+
+    @Test
+    @DisplayName("正向 CHAIN_RECON 必须带 blockHeight 与 snapshotDigest")
+    void positiveChainReconRequiresChainEvidence() {
+        assertThrows(IllegalArgumentException.class, () -> service.propose(
+                "ADJ-16", WalletTier.HOT, new BigDecimal("100"),
+                CustodyAdjustmentProposalEntity.ReasonCode.CHAIN_RECON,
+                "recon-16", new BigDecimal("1100"), null, "digest", OPERATOR));
+        assertThrows(IllegalArgumentException.class, () -> service.propose(
+                "ADJ-17", WalletTier.HOT, new BigDecimal("100"),
+                CustodyAdjustmentProposalEntity.ReasonCode.CHAIN_RECON,
+                "recon-17", new BigDecimal("1100"), 100L, " ", OPERATOR));
+        assertEquals("PROPOSED", service.propose(
+                "ADJ-18", WalletTier.HOT, new BigDecimal("100"),
+                CustodyAdjustmentProposalEntity.ReasonCode.CHAIN_RECON,
+                "recon-18", new BigDecimal("1100"), 100L, "digest", OPERATOR).status());
+    }
+
+    @Test
+    @DisplayName("observedBalance 为负：提案阶段拒绝")
+    void negativeObservedBalanceIsRejected() {
+        assertThrows(IllegalArgumentException.class, () -> service.propose(
+                "ADJ-19", WalletTier.HOT, new BigDecimal("-100"),
+                CustodyAdjustmentProposalEntity.ReasonCode.MANUAL_CORRECTION,
+                "ticket-19", new BigDecimal("-1"), null, null, OPERATOR));
+    }
+
+    @Test
+    @DisplayName("日界与 postedAt 使用同一 JVM 时区（非 UTC 部署不偏移）")
+    void dayStartUsesJvmZone() {
+        // 选一个"此刻与 UTC 日期必然不同"的时区，测试不依赖执行时间：
+        // UTC 11 点后选 UTC+14（本地已是次日），否则选 UTC-11（本地仍是前一日）。
+        // 边界：UTC 11:00 时 UTC-11 恰好同一天，故阈值必须是 11 而不是 12。
+        String zone = LocalTime.now(ZoneOffset.UTC).getHour() >= 11
+                ? "Pacific/Kiritimati" : "Pacific/Pago_Pago";
+        TimeZone original = TimeZone.getDefault();
+        try {
+            TimeZone.setDefault(TimeZone.getTimeZone(zone));
+            assertEquals(LocalDate.now().atStartOfDay(), CustodyAdjustmentService.dayStart());
+        } finally {
+            TimeZone.setDefault(original);
+        }
     }
 
     private void setBalance(String tier, BigDecimal amount) {

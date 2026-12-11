@@ -10,6 +10,7 @@ import org.nexus.walletsvc.repository.CustodyAdjustmentProposalRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -17,8 +18,8 @@ import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
-import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 
 /**
@@ -45,7 +46,12 @@ public class CustodyAdjustmentService {
 
     private static final Logger log = LoggerFactory.getLogger(CustodyAdjustmentService.class);
 
+    /** TTL 上限 30 天：防止误配超大值导致 plusSeconds 溢出/写入 2038 边界。 */
+    private static final long MAX_TTL_SECONDS = 30L * 24 * 3600;
+
     @Value("${nexus.custody.adjustment.enabled:false}")
+    private String enabledText = "false";
+
     private boolean enabled = false;
 
     @Value("${nexus.custody.adjustment.max-single-amount:}")
@@ -79,6 +85,15 @@ public class CustodyAdjustmentService {
 
     @PostConstruct
     void validateConfiguration() {
+        // 与 controller 的 @ConditionalOnProperty 保持同一语义：只接受 true/false。
+        // Spring 的布尔转换还会接受 1/yes/on，那会让 service 启用而 controller 不注册，
+        // 形成"看起来开着、实际 404"的错位；这里直接 fail-fast。
+        String raw = enabledText == null ? "false" : enabledText.trim();
+        if (!raw.equalsIgnoreCase("true") && !raw.equalsIgnoreCase("false")) {
+            throw new IllegalStateException(
+                    "nexus.custody.adjustment.enabled must be true or false: " + raw);
+        }
+        enabled = Boolean.parseBoolean(raw);
         if (!enabled) {
             return;
         }
@@ -94,9 +109,9 @@ public class CustodyAdjustmentService {
             throw new IllegalStateException(
                     "nexus.custody.adjustment.ttl-seconds must be a positive integer");
         }
-        if (ttlSeconds <= 0) {
+        if (ttlSeconds <= 0 || ttlSeconds > MAX_TTL_SECONDS) {
             throw new IllegalStateException(
-                    "nexus.custody.adjustment.ttl-seconds must be a positive integer");
+                    "nexus.custody.adjustment.ttl-seconds must be in [1, " + MAX_TTL_SECONDS + "]");
         }
         if (custodyAsset == null || custodyAsset.isBlank()) {
             throw new IllegalStateException("nexus.custody.asset is required");
@@ -177,7 +192,13 @@ public class CustodyAdjustmentService {
                     && asset.equalsIgnoreCase(e.getAsset())
                     && e.getAmount() != null && e.getAmount().compareTo(amount) == 0
                     && e.getReasonCode() == reasonCode
-                    && evidenceRef.equals(e.getEvidenceRef());
+                    && evidenceRef.equals(e.getEvidenceRef())
+                    && Objects.equals(blockHeight, e.getBlockHeight())
+                    && Objects.equals(snapshotDigest, e.getSnapshotDigest())
+                    && createdBy.equals(e.getCreatedBy())
+                    && (observedBalance == null
+                        || (e.getObservedBalance() != null
+                            && e.getObservedBalance().compareTo(observedBalance) == 0));
             if (!same) {
                 throw new IllegalStateException("adjustment proposal mismatch for " + requestId);
             }
@@ -191,6 +212,21 @@ public class CustodyAdjustmentService {
         }
         BigDecimal observed = observedBalance == null ? ledgerBalance : observedBalance;
         NexAmounts.requireAtMost8Decimals(observed, "observedBalance");
+        if (observed.signum() < 0) {
+            throw new IllegalArgumentException("observedBalance must not be negative");
+        }
+        // 正向调整会把"外部证据"写进账本。至少要求链高度与快照摘要，避免
+        // reasonCode 成为唯一准入条件；完整的链上复核仍由观察器阶段承担。
+        if (amount.signum() > 0) {
+            if (blockHeight == null) {
+                throw new IllegalArgumentException(
+                        "blockHeight is required for positive CHAIN_RECON adjustment");
+            }
+            if (snapshotDigest == null || snapshotDigest.isBlank()) {
+                throw new IllegalArgumentException(
+                        "snapshotDigest is required for positive CHAIN_RECON adjustment");
+            }
+        }
         if (reasonCode == ReasonCode.CHAIN_RECON
                 && observed.subtract(ledgerBalance).compareTo(amount) != 0) {
             throw new IllegalArgumentException(
@@ -230,6 +266,7 @@ public class CustodyAdjustmentService {
     @Transactional
     public View approve(String requestId, String approver) {
         requireEnabled();
+        validateRequestId(requestId);
         if (approver == null || approver.isBlank()) {
             throw new IllegalArgumentException("approver is required");
         }
@@ -270,7 +307,8 @@ public class CustodyAdjustmentService {
         proposal.setApprover2(approver);
         CustodyLedgerService.AdjustmentResult result = ledgerService.postAdjustment(
                 proposal.getRequestId(), proposal.getTier(), proposal.getAsset(),
-                proposal.getAmount(), proposal.getLedgerBalance(), maxDailyAmount, dayStart(),
+                proposal.getAmount(), proposal.getLedgerBalance(),
+                maxSingleAmount, maxDailyAmount, dayStart(), proposal.getExpiresAt(),
                 proposal.getReasonCode().name(), proposal.getEvidenceRef(),
                 proposal.getCreatedBy(), approver);
         switch (result) {
@@ -288,6 +326,12 @@ public class CustodyAdjustmentService {
                 proposal.setStatus(Status.STALE);
                 proposalRepository.save(proposal);
                 return View.from(proposal);
+            case EXPIRED:
+                proposal.setStatus(Status.EXPIRED);
+                proposalRepository.save(proposal);
+                return View.from(proposal);
+            case SINGLE_LIMIT_EXCEEDED:
+                throw new IllegalStateException("amount exceeds current max-single-amount");
             case DAILY_LIMIT_EXCEEDED:
                 throw new IllegalStateException("daily adjustment limit would be exceeded");
             case NEGATIVE_BALANCE:
@@ -300,6 +344,7 @@ public class CustodyAdjustmentService {
     @Transactional
     public View reject(String requestId, String rejecter, String reason) {
         requireEnabled();
+        validateRequestId(requestId);
         if (rejecter == null || rejecter.isBlank()) {
             throw new IllegalArgumentException("rejecter is required");
         }
@@ -346,8 +391,15 @@ public class CustodyAdjustmentService {
                 .findTop100ByStatusInOrderByExpiresAtAsc(List.of(Status.PROPOSED, Status.APPROVED));
         for (CustodyAdjustmentProposalEntity proposal : overdue) {
             if (proposal.getExpiresAt() != null && !proposal.getExpiresAt().isAfter(now)) {
-                proposal.setStatus(Status.EXPIRED);
-                proposalRepository.save(proposal);
+                try {
+                    proposal.setStatus(Status.EXPIRED);
+                    proposalRepository.save(proposal);
+                } catch (OptimisticLockingFailureException e) {
+                    // 另一副本已过期它，或 approve 刚把它改成 POSTED；跳过本行，
+                    // 不让一行冲突中断整批过期。
+                    log.warn("Skip expiring adjustment proposal changed concurrently: requestId={}",
+                            proposal.getRequestId());
+                }
             }
         }
     }
@@ -393,8 +445,16 @@ public class CustodyAdjustmentService {
         return asset.trim().toUpperCase(java.util.Locale.ROOT);
     }
 
-    private static LocalDateTime dayStart() {
-        return LocalDate.now(ZoneOffset.UTC).atStartOfDay();
+    /**
+     * 日累计的起点必须与账本分录的 postedAt 使用同一时间基准。
+     *
+     * <p>postAdjustment 写入的 {@code posted_at = LocalDateTime.now()}（JVM 默认时区），
+     * 因此这里也用 JVM 默认时区的自然日零点。此前用 {@code LocalDate.now(UTC)} 而
+     * postedAt 用本地时间，在非 UTC 部署下会把日窗口整体偏移（最长约 32 小时），
+     * 使「日累计上限」的服务端强制语义失真。</p>
+     */
+    static LocalDateTime dayStart() {
+        return LocalDate.now().atStartOfDay();
     }
 
     private static String truncate(String value, int max) {

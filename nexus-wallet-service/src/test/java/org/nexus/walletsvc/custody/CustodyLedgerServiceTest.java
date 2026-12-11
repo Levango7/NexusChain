@@ -17,6 +17,8 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -327,5 +329,62 @@ class CustodyLedgerServiceTest {
                 "HOT", "USDT", BigDecimal.TEN, "snap", OPERATOR, APPROVER));
         assertThrows(IllegalStateException.class, () -> ledgerService.recordWithdrawalDebit(
                 "WD-LEDGER-3", BigDecimal.TEN, "USDT"));
+    }
+
+    @Test
+    @DisplayName("ADJUSTMENT 过账：当前单笔上限低于已批金额时拒绝，不落分录")
+    void adjustmentRechecksSingleLimitAtPosting() {
+        ledgerService.bootstrap("HOT", "NEX", new BigDecimal("1000"), "snap", OPERATOR, APPROVER);
+
+        assertEquals(CustodyLedgerService.AdjustmentResult.SINGLE_LIMIT_EXCEEDED,
+                ledgerService.postAdjustment("ADJ-SINGLE", "HOT", "NEX",
+                        new BigDecimal("-100"), new BigDecimal("1000"),
+                        new BigDecimal("50"), new BigDecimal("1000"),
+                        LocalDate.now().atStartOfDay(), LocalDateTime.now().plusHours(1),
+                        "MANUAL_CORRECTION", "ticket-single", OPERATOR, APPROVER));
+        assertTrue(entryRepository.findByEntryKey("ADJUSTMENT:ADJ-SINGLE").isEmpty());
+        assertEquals(0, new BigDecimal("1000").compareTo(
+                ledgerService.getBalance("HOT", "NEX")));
+    }
+
+    @Test
+    @DisplayName("ADJUSTMENT 过账：行锁下重算日累计，超限拒绝")
+    void adjustmentRechecksDailyLimitAtPosting() {
+        ledgerService.bootstrap("HOT", "NEX", new BigDecimal("1000"), "snap", OPERATOR, APPROVER);
+
+        assertEquals(CustodyLedgerService.AdjustmentResult.POSTED,
+                ledgerService.postAdjustment("ADJ-DAILY-1", "HOT", "NEX",
+                        new BigDecimal("-100"), new BigDecimal("1000"),
+                        new BigDecimal("1000"), new BigDecimal("150"),
+                        LocalDate.now().atStartOfDay(), LocalDateTime.now().plusHours(1),
+                        "MANUAL_CORRECTION", "ticket-daily-1", OPERATOR, APPROVER));
+        assertEquals(CustodyLedgerService.AdjustmentResult.DAILY_LIMIT_EXCEEDED,
+                ledgerService.postAdjustment("ADJ-DAILY-2", "HOT", "NEX",
+                        new BigDecimal("-100"), new BigDecimal("900"),
+                        new BigDecimal("1000"), new BigDecimal("150"),
+                        LocalDate.now().atStartOfDay(), LocalDateTime.now().plusHours(1),
+                        "MANUAL_CORRECTION", "ticket-daily-2", OPERATOR, APPROVER));
+        assertTrue(entryRepository.findByEntryKey("ADJUSTMENT:ADJ-DAILY-2").isEmpty());
+        assertEquals(0, new BigDecimal("900").compareTo(
+                ledgerService.getBalance("HOT", "NEX")));
+    }
+
+    @Test
+    @DisplayName("ADJUSTMENT 过账：正向非 CHAIN_RECON / 提案人自批在账本层拒绝")
+    void adjustmentLedgerRejectsUnsafeShapes() {
+        ledgerService.bootstrap("HOT", "NEX", new BigDecimal("1000"), "snap", OPERATOR, APPROVER);
+
+        assertThrows(IllegalArgumentException.class, () -> ledgerService.postAdjustment(
+                "ADJ-BAD-POS", "HOT", "NEX", new BigDecimal("100"),
+                new BigDecimal("1000"), new BigDecimal("1000"), new BigDecimal("1000"),
+                LocalDate.now().atStartOfDay(), LocalDateTime.now().plusHours(1),
+                "MANUAL_CORRECTION", "ticket-bad-pos", OPERATOR, APPROVER));
+        assertThrows(IllegalArgumentException.class, () -> ledgerService.postAdjustment(
+                "ADJ-BAD-SELF", "HOT", "NEX", new BigDecimal("-100"),
+                new BigDecimal("1000"), new BigDecimal("1000"), new BigDecimal("1000"),
+                LocalDate.now().atStartOfDay(), LocalDateTime.now().plusHours(1),
+                "MANUAL_CORRECTION", "ticket-bad-self", OPERATOR, OPERATOR));
+        assertEquals(0, new BigDecimal("1000").compareTo(
+                ledgerService.getBalance("HOT", "NEX")));
     }
 }

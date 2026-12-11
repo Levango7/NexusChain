@@ -291,10 +291,20 @@ UNVERIFIED/EXECUTING 直接返回，绝不二次广播）；新的一次归集�
   没有手工 post 端点。
 - 防陈旧：提案记录当时账本余额快照；审批/过账时在行锁下复检，余额已变 → `STALE`，
   必须重新提案。
-- 限额：单笔与 UTC 日累计绝对值上限在提案及过账行锁下双重校验；调整后余额不得为负。
+- 限额：单笔与日累计绝对值上限在提案及过账行锁下双重校验（提案后下调限额仍能拦住
+  在途提案）；日界与分录 `posted_at` 使用同一 JVM 时区的自然日零点（UTC 部署即 UTC 日）；
+  调整后余额不得为负。
 - 证据：`evidenceRef` 必填；`CHAIN_RECON` 的 `amount` 必须等于
-  `observedBalance - 提案时账本余额`，并记录 `blockHeight`/`snapshotDigest`。
-- 双人控制只保证 JWT subject 不同；真实身份强度由调用方 IAM 负责。
+  `observedBalance - 提案时账本余额`，且 `observedBalance` 不得为负。**正向**调整还必须
+  提供 `blockHeight` 与 `snapshotDigest`；这些值仍由提案人提交，完整链上复核由观察器
+  阶段承担，服务端不宣称已自动验证。
+- 传输：提案参数与拒绝理由走 JSON body（api-gateway HMAC 覆盖 body，不覆盖 query
+  string），避免金额/证据在查询串里被中间层篡改。
+- 双人控制只保证 JWT subject 不同；真实身份强度由调用方 IAM 负责。启用前必须保证
+  ADMIN 审批使用独立的人类凭证，普通服务 token 不得铸造 ADMIN 角色。
+- 告警：当前实现只有 WARN/INFO 日志，没有内置 Prometheus 告警。**启用前必须**接入
+  「任何 ADJUSTMENT POSTED」与「日限额命中」的实时告警；否则内部人缓慢铸造只能靠
+  人工查库发现。
 - 观察器（下一阶段）只生成 `PROPOSED` 提案，绝不自动 POSTED；链上差异必须在
   剔除在途/手续费/未入账充值后仍成立才可提案。
 

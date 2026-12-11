@@ -80,8 +80,12 @@ public class CustodyLedgerService {
         ALREADY_POSTED,
         /** 审批时账本余额已偏离提案快照，提案作废。 */
         STALE_BALANCE,
+        /** 单笔金额超过当前配置上限（提案后限额被下调）。 */
+        SINGLE_LIMIT_EXCEEDED,
         /** 当日累计调整额超限。 */
         DAILY_LIMIT_EXCEEDED,
+        /** 等待 HOT 锁期间提案已过 TTL。 */
+        EXPIRED,
         /** 调整后余额会为负。 */
         NEGATIVE_BALANCE
     }
@@ -404,13 +408,20 @@ public class CustodyLedgerService {
      * 双人审批后的 ADJUSTMENT 过账：写一条有符号 ADJUSTMENT 分录并更新投影。
      *
      * <p>先锁 HOT 行作为全局互斥（日累计限额跨 tier 必须串行），再锁目标 tier；
-     * 在锁内校验「当前余额 == 提案快照」「当日累计 + |amount| ≤ 上限」「调整后余额 ≥ 0」。
-     * 任何一项不满足都不写分录、不动余额。</p>
+     * 在锁内校验「提案未过 TTL」「当前余额 == 提案快照」「|amount| ≤ 当前单笔上限」
+     * 「当日累计 + |amount| ≤ 上限」「调整后余额 ≥ 0」。任何一项不满足都不写分录、
+     * 不动余额。</p>
+     *
+     * <p>参数里带 {@code maxSingleAmount}/{@code expiresAt} 是为了在账本层（而不是只在
+     * 提案服务层）强制不变量：限额在提案后被下调、或等待 HOT 锁期间跨过 TTL 时，
+     * 过账仍会被拒绝。</p>
      */
     @Transactional(propagation = Propagation.MANDATORY)
     public AdjustmentResult postAdjustment(String requestId, String tier, String asset,
                                            BigDecimal amount, BigDecimal expectedBalance,
+                                           BigDecimal maxSingleAmount,
                                            BigDecimal maxDailyAmount, LocalDateTime dayStart,
+                                           LocalDateTime expiresAt,
                                            String reasonCode, String evidenceRef,
                                            String createdBy, String approvedBy) {
         if (requestId == null || requestId.isBlank()) {
@@ -420,9 +431,13 @@ public class CustodyLedgerService {
             throw new IllegalArgumentException("adjustment amount must be non-zero");
         }
         org.nexus.sdk.wallet.NexAmounts.requireAtMost8Decimals(amount, "adjustment amount");
-        if (expectedBalance == null || maxDailyAmount == null || dayStart == null) {
+        if (expectedBalance == null || maxSingleAmount == null
+                || maxDailyAmount == null || dayStart == null) {
             throw new IllegalArgumentException(
-                    "expectedBalance/maxDailyAmount/dayStart are required");
+                    "expectedBalance/maxSingleAmount/maxDailyAmount/dayStart are required");
+        }
+        if (maxSingleAmount.signum() <= 0 || maxDailyAmount.signum() <= 0) {
+            throw new IllegalArgumentException("adjustment limits must be positive");
         }
         if (reasonCode == null || reasonCode.isBlank()
                 || evidenceRef == null || evidenceRef.isBlank()
@@ -430,6 +445,16 @@ public class CustodyLedgerService {
                 || approvedBy == null || approvedBy.isBlank()) {
             throw new IllegalArgumentException(
                     "reasonCode/evidenceRef/createdBy/approvedBy are required");
+        }
+        // 纵深防御：不依赖唯一调用方。正向调整（凭空增加投影余额）只能是 CHAIN_RECON；
+        // 提案人不能同时是过账审批人。
+        if (amount.signum() > 0 && !CustodyAdjustmentProposalEntity.ReasonCode.CHAIN_RECON
+                .name().equals(reasonCode)) {
+            throw new IllegalArgumentException(
+                    "positive adjustment requires reasonCode=CHAIN_RECON");
+        }
+        if (createdBy.equals(approvedBy)) {
+            throw new IllegalArgumentException("createdBy must differ from approvedBy");
         }
         String normalizedTier = normalizeTier(tier);
         String normalizedAsset = normalizeAsset(asset);
@@ -461,9 +486,20 @@ public class CustodyLedgerService {
             throw new IllegalStateException("adjustment ledger entry mismatch for " + requestId);
         }
 
+        // 审批入口在等 HOT 锁前检查过 TTL；这里在锁内再检一次，堵住「检查后等锁
+        // 期间跨过 expiresAt」的窗口。
+        if (expiresAt != null && !expiresAt.isAfter(LocalDateTime.now())) {
+            return AdjustmentResult.EXPIRED;
+        }
+
         BigDecimal current = target.getBalance() == null ? BigDecimal.ZERO : target.getBalance();
         if (current.compareTo(expectedBalance) != 0) {
             return AdjustmentResult.STALE_BALANCE;
+        }
+        // 单笔上限可能在提案后被下调；过账时按当前配置再检一次，避免在途提案
+        // 绕过新限额。
+        if (amount.abs().compareTo(maxSingleAmount) > 0) {
+            return AdjustmentResult.SINGLE_LIMIT_EXCEEDED;
         }
         BigDecimal daily = entryRepository.sumAbsPostedByTypeAndAssetSince(
                 CustodyLedgerEntryType.ADJUSTMENT, normalizedAsset,
