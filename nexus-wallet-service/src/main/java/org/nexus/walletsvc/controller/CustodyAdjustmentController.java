@@ -12,6 +12,7 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -42,17 +43,10 @@ public class CustodyAdjustmentController {
 
     @PreAuthorize("hasAnyRole('" + SecurityRoles.OPERATOR + "', '" + SecurityRoles.ADMIN + "')")
     @PostMapping
-    public CustodyAdjustmentService.View propose(
-            @RequestParam("requestId") String requestId,
-            @RequestParam("tier") WalletTier tier,
-            @RequestParam("amount") BigDecimal amount,
-            @RequestParam("reasonCode") CustodyAdjustmentProposalEntity.ReasonCode reasonCode,
-            @RequestParam("evidenceRef") String evidenceRef,
-            @RequestParam(value = "observedBalance", required = false) BigDecimal observedBalance,
-            @RequestParam(value = "blockHeight", required = false) Long blockHeight,
-            @RequestParam(value = "snapshotDigest", required = false) String snapshotDigest) {
-        return adjustmentService.propose(requestId, tier, amount, reasonCode, evidenceRef,
-                observedBalance, blockHeight, snapshotDigest, currentUser());
+    public CustodyAdjustmentService.View propose(@RequestBody ProposeRequest request) {
+        return adjustmentService.propose(request.requestId(), request.tier(), request.amount(),
+                request.reasonCode(), request.evidenceRef(), request.observedBalance(),
+                request.blockHeight(), request.snapshotDigest(), currentUser());
     }
 
     @PreAuthorize("hasAnyRole('" + SecurityRoles.ADMIN + "', '" + SecurityRoles.OPERATOR + "')")
@@ -82,8 +76,22 @@ public class CustodyAdjustmentController {
     @PostMapping("/{requestId}/reject")
     public CustodyAdjustmentService.View reject(
             @PathVariable("requestId") String requestId,
-            @RequestParam(value = "reason", required = false) String reason) {
-        return adjustmentService.reject(requestId, currentUser(), reason);
+            @RequestBody(required = false) RejectRequest request) {
+        return adjustmentService.reject(requestId, currentUser(),
+                request == null ? null : request.reason());
+    }
+
+    /**
+     * 提案请求体。金额/证据等资金参数必须放 body：api-gateway 的 HMAC 只覆盖
+     * method+path+body，query string 不在签名内，不能让可篡改的 query 决定入账金额。
+     */
+    public record ProposeRequest(String requestId, WalletTier tier, BigDecimal amount,
+                                 CustodyAdjustmentProposalEntity.ReasonCode reasonCode,
+                                 String evidenceRef, BigDecimal observedBalance,
+                                 Long blockHeight, String snapshotDigest) {
+    }
+
+    public record RejectRequest(String reason) {
     }
 
     private static String currentUser() {
