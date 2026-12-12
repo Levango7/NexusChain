@@ -59,6 +59,8 @@ COPY nexus-wallet-service/settings.gradle ./nexus-wallet-service/
 # includeBuild 的 build/settings 文件
 COPY nexus-consortium/settings.gradle ./nexus-consortium/
 COPY nexus-consortium/build.gradle ./nexus-consortium/
+# consortium/build.gradle applies this ext script at configuration time.
+COPY nexus-consortium/config.gradle ./nexus-consortium/
 COPY nexus-consortium/common/settings.gradle ./nexus-consortium/common/
 COPY nexus-consortium/common/build.gradle ./nexus-consortium/common/
 COPY nexus-consortium/crypto/settings.gradle ./nexus-consortium/crypto/
