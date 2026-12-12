@@ -424,12 +424,17 @@ jobs:
       #   ./gradlew 启动时的下载行为）。
       # 保留的约束：版本/URL/networkTimeout 必须与仓库一致；diff 非零即失败，绝不重试。
       - name: Validate Gradle wrapper
-        timeout-minutes: 15
+        timeout-minutes: 20
         run: |
           # 本步骤真正要守的东西是最后那行 `git diff --exit-code gradle/wrapper/`
           # （仓库 wrapper 与"重新生成的结果"必须一致，防篡改/防漂移）。
           # 生成时不再实测 distribution URL（见上方注释），但仍用 timeout 给每次尝试封顶，
           # 避免插件解析/发行包下载的偶发挂起再次吃满 job 超时。
+          #
+          # 2026-12-12：`bash -e` 下 `timeout ...; rc=$?` 会在 timeout 返回 124 时
+          # 立刻退出、根本到不了重试分支（PR #875 实测 exit 124）；改为
+          # `timeout ... || rc=$?`。单次上限从 180s 放到 300s（构建配置变重后
+          # 180s 在慢 runner 上可能不够，但 3 次重试仍受 step 20min 约束）。
           ATTEMPTS=3
           RETRY_BASE_SLEEP=30
           OUT=/tmp/wrapper-gen.log
@@ -437,15 +442,15 @@ jobs:
           rc=1
           while [ "$i" -lt "$ATTEMPTS" ]; do
             i=$((i + 1))
-            timeout 180 ./gradlew wrapper --gradle-version 8.14 \
+            rc=0
+            timeout 300 ./gradlew wrapper --gradle-version 8.14 \
                  --gradle-distribution-url https://mirrors.huaweicloud.com/gradle/gradle-8.14-bin.zip \
-                 --network-timeout 600000 --no-validate-url >"$OUT" 2>&1
-            rc=$?
+                 --network-timeout 600000 --no-validate-url >"$OUT" 2>&1 || rc=$?
             if [ "$rc" -eq 0 ]; then
               break
             fi
             if [ "$rc" -eq 124 ]; then
-              echo "::warning::wrapper 生成在 180s 内未完成（第 ${i}/${ATTEMPTS} 次尝试）"
+              echo "::warning::wrapper 生成在 300s 内未完成（第 ${i}/${ATTEMPTS} 次尝试）"
             elif grep -Eq "Could not (download|GET|HEAD|resolve)|Connection (timed out|reset)|Read timed out|Temporary failure" "$OUT"; then
               echo "::warning::wrapper 生成遇到网络错误（第 ${i}/${ATTEMPTS} 次尝试）"
             else
@@ -457,7 +462,7 @@ jobs:
           done
           if [ "$rc" -ne 0 ]; then
             echo "::error::Validate Gradle wrapper 的前置生成步骤失败（rc=${rc}，尝试 ${i}/${ATTEMPTS}）"
-            echo "归因指引：本步骤已禁用 distribution URL 实测、并给每次尝试封顶 180s；"
+            echo "归因指引：本步骤已禁用 distribution URL 实测、并给每次尝试封顶 300s；"
             echo "若下面 tail 显示 :wrapper 任务本身报错，才是仓库 wrapper 配置/版本问题。"
             tail -60 "$OUT"
             exit 1
@@ -1470,6 +1475,11 @@ jobs:
             timeout-minutes: 25
           - module: zk-groth16-service
             timeout-minutes: 25
+          # 2026-12-12：wallet 的 Docker deps 层首次构建仍需冷下载约 1200 个
+          # 外部 artifact（实测 81 分钟未完，撞 90 分钟上限）。deps 层成功一次后
+          # 会进 BuildKit type=gha 缓存；首次给 150 分钟，避免把冷启动误判成失败。
+          - module: nexus-wallet-service
+            timeout-minutes: 150
     steps:
       - name: Checkout 代码
         uses: actions/checkout@v5

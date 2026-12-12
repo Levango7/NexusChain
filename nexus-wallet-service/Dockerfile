@@ -15,28 +15,72 @@
 #   严格 < 200MB 需启用 layered jar 或 jlink 优化（见报告）。
 # ============================================================================
 
-# === Stage 1: builder ===
-FROM gradle:8.14-jdk17 AS builder
-
-# 依赖缓存（本项修复）：把 GRADLE_USER_HOME 挂到 BuildKit cache mount。
+# === Stage 1a: deps —— 只按 build 文件解析外部依赖，单独成层 ===
 #
-# 修复前的实际行为：`RUN ./gradlew` 这一层每次源码变动就失效，gradle 会重新下载
-#   - gradle 发行版（wrapper 解压 ~130MB）
-#   - 全部第三方依赖（数百 MB）
-# 两者都要访问 Maven Central。瞬时抖动曾直接打红 nexus-gateway 镜像构建
-# （CI 已有 3 次重试兜底，但那是缓解不是根治）。
+# 2026-12-12 根因修复：原实现先 COPY 全部源码再 RUN bootJar，并使用
+# `--mount=type=cache,target=/root/.gradle`。GitHub 临时 runner 上 cache mount
+# **不跨 job 持久**，于是每次镜像构建都从冷缓存解析钱包模块约 1200 个外部
+# artifact（实测 81 分钟仍未下完，撞 90 分钟 job timeout；不是代码失败）。
 #
-# 显式设 GRADLE_USER_HOME 而不依赖 HOME 推断：gradle 镜像默认 User=root 且未设该变量，
-# 上游一旦改默认用户，mount 路径会与 gradle 实际使用目录不一致 —— 构建仍成功、
-# 缓存却不再命中，属静默失效。显式声明后这个一致性在文件里可见。
+# 现在把「解析外部依赖」放进独立 deps 阶段：只 COPY Gradle wrapper 与各模块的
+# build.gradle/settings.gradle/gradle.properties/version.properties，运行
+# `:warmWalletExternalDeps`（只解析 ModuleComponentIdentifier，不触发无源码阶段
+# 的子模块 jar 构建）。这一层的缓存键只含 build 文件；源码 COPY 在下一阶段，
+# 源码改动不会让依赖层失效。BuildKit type=gha 会把这层持久缓存跨 run 复用。
+#
+# 不再使用 --mount=type=cache：它会在 builder 阶段遮蔽 deps 层里的
+# /root/.gradle，使持久层失效（mount 内容又不参与镜像层导出）。
+FROM gradle:8.14-jdk17 AS deps
 ENV GRADLE_USER_HOME=/root/.gradle
-
 USER root
 WORKDIR /workspace
 
-# 分层缓存优化：先 COPY Gradle wrapper 与根构建配置（变更频率低，命中缓存）
 COPY gradlew gradlew.bat build.gradle settings.gradle gradle.properties ./
 COPY gradle ./gradle
+
+# 根构建 subprojects 的 build/settings 文件（不 COPY src）
+COPY nexus-core/build.gradle ./nexus-core/
+COPY nexus-core/settings.gradle ./nexus-core/
+COPY nexus-core/nexus-core/build.gradle ./nexus-core/nexus-core/
+COPY nexus-core/nexus-core/src/main/resources/version.properties \
+     ./nexus-core/nexus-core/src/main/resources/
+COPY nexus-sdk/java/build.gradle ./nexus-sdk/java/
+COPY nexus-sdk/java/settings.gradle ./nexus-sdk/java/
+COPY nexus-common/build.gradle ./nexus-common/
+COPY nexus-gateway/build.gradle ./nexus-gateway/
+COPY nexus-gateway/settings.gradle ./nexus-gateway/
+COPY nexus-bridge/build.gradle ./nexus-bridge/
+COPY nexus-bridge/settings.gradle ./nexus-bridge/
+COPY nexus-signing-service/build.gradle ./nexus-signing-service/
+COPY nexus-signing-service/settings.gradle ./nexus-signing-service/
+COPY nexus-wallet-service/build.gradle ./nexus-wallet-service/
+COPY nexus-wallet-service/settings.gradle ./nexus-wallet-service/
+
+# includeBuild 的 build/settings 文件
+COPY nexus-consortium/settings.gradle ./nexus-consortium/
+COPY nexus-consortium/build.gradle ./nexus-consortium/
+# consortium/build.gradle applies this ext script at configuration time.
+COPY nexus-consortium/config.gradle ./nexus-consortium/
+COPY nexus-consortium/common/settings.gradle ./nexus-consortium/common/
+COPY nexus-consortium/common/build.gradle ./nexus-consortium/common/
+COPY nexus-consortium/crypto/settings.gradle ./nexus-consortium/crypto/
+COPY nexus-consortium/crypto/build.gradle ./nexus-consortium/crypto/
+COPY nexus-consortium/consortium/build.gradle ./nexus-consortium/consortium/
+COPY nexus-settlement/settings.gradle ./nexus-settlement/
+COPY nexus-settlement/build.gradle ./nexus-settlement/
+COPY nexus-compliance/settings.gradle ./nexus-compliance/
+COPY nexus-compliance/build.gradle ./nexus-compliance/
+COPY nexus-analytics/settings.gradle ./nexus-analytics/
+COPY nexus-analytics/build.gradle ./nexus-analytics/
+COPY nexus-oracle/settings.gradle ./nexus-oracle/
+COPY nexus-oracle/build.gradle ./nexus-oracle/
+COPY nexus-api-gateway/settings.gradle ./nexus-api-gateway/
+COPY nexus-api-gateway/build.gradle ./nexus-api-gateway/
+
+RUN ./gradlew :warmWalletExternalDeps --no-daemon
+
+# === Stage 1b: builder —— 继承 deps 层，再 COPY 源码 ===
+FROM deps AS builder
 
 # COPY 依赖模块源码（project() 引用 + composite build includeBuild）
 COPY nexus-rpc-doc ./nexus-rpc-doc
@@ -54,9 +98,9 @@ COPY nexus-api-gateway ./nexus-api-gateway
 COPY nexus-wallet-service ./nexus-wallet-service
 
 # 构建 fat jar：wallet-service bootJar enabled (archiveClassifier='')
-# 跳过测试与 jacoco 报告，加速构建
-RUN --mount=type=cache,target=/root/.gradle,sharing=locked \
-    ./gradlew :nexus-wallet-service:bootJar --no-daemon -x test --info \
+# 跳过测试与 jacoco 报告，加速构建。依赖已由 deps 层解析，正常情况下这里
+# 只构建 project() 子模块并补少量缺失 artifact。
+RUN ./gradlew :nexus-wallet-service:bootJar --no-daemon -x test --info \
     || { echo "[retry] 首次构建失败（疑似 Maven Central 瞬时抖动），30s 后重试一次"; sleep 30; ./gradlew :nexus-wallet-service:bootJar --no-daemon -x test --info; }
 
 # 提取 fat jar（排除 *-plain.jar 普通 jar，wallet-service jar.archiveClassifier='plain'）

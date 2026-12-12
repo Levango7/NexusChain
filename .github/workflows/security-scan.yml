@@ -504,9 +504,10 @@ jobs:
   trivy-docker-scan:
     # 2026-11-24：冷缓存下 api-gateway 的 Gradle 配置约 16 min、编译等约 28 min；
     # 镜像构建+三次扫描+基线门禁全成功后，job 仍在 45m02s 被系统取消（job 138150663579）。
-    # PR 首轮冷构建按 signing-service 60min 取消实测保留 90min 有界上限；
-    # BuildKit type=gha 持久缓存跨 job/run 复用，后续不再重复冷编译。master 不构建。
-    timeout-minutes: 90
+    # 2026-12-12：wallet-service 冷缓存需解析约 1200 个外部 artifact，实测 81 分钟仍在
+    # 下载，90min 上限会把它误判为失败。Dockerfile 已改为 deps 持久层；首次构建仍冷，
+    # 给 150min 有界上限。依赖层成功一次后由 BuildKit type=gha 跨 run 复用。master 不构建。
+    timeout-minutes: 150
     name: Trivy Docker Image Scan (${{ matrix.module }})
     runs-on: ubuntu-24.04
     permissions:
