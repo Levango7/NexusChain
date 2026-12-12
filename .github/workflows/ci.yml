@@ -1470,6 +1470,11 @@ jobs:
             timeout-minutes: 25
           - module: zk-groth16-service
             timeout-minutes: 25
+          # 2026-12-12：wallet 的 Docker deps 层首次构建仍需冷下载约 1200 个
+          # 外部 artifact（实测 81 分钟未完，撞 90 分钟上限）。deps 层成功一次后
+          # 会进 BuildKit type=gha 缓存；首次给 150 分钟，避免把冷启动误判成失败。
+          - module: nexus-wallet-service
+            timeout-minutes: 150
     steps:
       - name: Checkout 代码
         uses: actions/checkout@v5

@@ -555,3 +555,29 @@ task spotbugsAll {
     dependsOn gradle.includedBuild('nexus-consortium').task(':crypto:spotbugsMain')
     dependsOn gradle.includedBuild('nexus-api-gateway').task(':spotbugsMain')
 }
+
+// === Docker 依赖预热（2026-12-12） ===
+// wallet-service 镜像在冷缓存下要解析上千个外部 artifact；Docker 的
+// --mount=type=cache 在 GitHub 临时 runner 上跨 job 不持久，导致每次构建都重新下载。
+// 该任务只解析「外部模块」artifact（过滤 project 依赖，避免在无源码的 deps 阶段触发
+// 子模块 jar 构建），供 Dockerfile 在 COPY 源码之前单独成层、持久缓存。
+tasks.register('warmWalletExternalDeps') {
+    description = 'Resolve external runtime/compile artifacts for the wallet-service Docker deps layer'
+    group = 'build setup'
+    doLast {
+        def target = project(':nexus-wallet-service')
+        ['runtimeClasspath', 'compileClasspath'].each { name ->
+            def cfg = target.configurations.findByName(name)
+            if (cfg == null || !cfg.canBeResolved) {
+                return
+            }
+            def artifacts = cfg.incoming.artifactView { view ->
+                view.componentFilter { id ->
+                    id instanceof org.gradle.api.artifacts.component.ModuleComponentIdentifier
+                }
+            }.artifacts
+            def files = artifacts.files
+            logger.lifecycle("warmWalletExternalDeps: ${name} -> ${files.size()} external files")
+        }
+    }
+}
