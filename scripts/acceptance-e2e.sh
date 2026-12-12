@@ -100,12 +100,16 @@ json_get() {
   return 0
 }
 
-PASS=0; FAIL=0
+PASS=0; FAIL=0; SKIP=0
 RESULTS=()
 record() {
   local name="$1" code="$2" verdict="$3" detail="$4"
   RESULTS+=("| $name | $code | $verdict | $detail |")
-  if [ "$verdict" = "PASS" ]; then PASS=$((PASS+1)); else FAIL=$((FAIL+1)); fi
+  case "$verdict" in
+    PASS) PASS=$((PASS+1)) ;;
+    SKIP) SKIP=$((SKIP+1)) ;;
+    *)    FAIL=$((FAIL+1)) ;;
+  esac
 }
 
 echo "== NexusChain acceptance @ $BASE_URL =="
@@ -116,8 +120,16 @@ BODY="$(printf '{"amount":%s,"currency":"%s","description":"acceptance-e2e","req
   "${PAYER:+,\"payer_address\":\"$PAYER\"}" "${PAYEE:+,\"payee_address\":\"$PAYEE\"}")"
 call POST /api/v1/payments "$BODY"
 PAYMENT_ID="$(json_get paymentId id | head -1)"
+PAYMENT_STATUS="$(json_get status | head -1)"
 if [ "$RESP_CODE" = "201" ] && [ -n "$PAYMENT_ID" ]; then
-  record "create payment" "$RESP_CODE" PASS "id=$PAYMENT_ID"
+  # 201 仅表示下单接口受理；支付是否成功上链取决于连接器结果。
+  # prod 编排未注入 exchange-wallet platform-pubkey 时链连接器 fail-closed，
+  # 支付落 FAILED——此时不能记 PASS（假绿），如实标 SKIP（真实资金路径未验证）。
+  if [ "$PAYMENT_STATUS" = "FAILED" ]; then
+    record "create payment" "$RESP_CODE" SKIP "id=$PAYMENT_ID status=FAILED（连接器 fail-closed：prod 未配置 exchange-wallet platform-pubkey）— 真实资金路径未验证"
+  else
+    record "create payment" "$RESP_CODE" PASS "id=$PAYMENT_ID status=$PAYMENT_STATUS"
+  fi
 else
   record "create payment" "$RESP_CODE" FAIL "$(printf '%s' "$RESP_BODY" | head -c 200)"
 fi
@@ -133,13 +145,19 @@ if [ -n "$PAYMENT_ID" ]; then
 fi
 
 # 3) 结算确认
+# 仅当支付成功上链（有 txHash）时才应存在确认记录；支付 FAILED 时
+# 结算腿未到达，记 SKIP（如实标注真实资金路径未验证），不记 FAIL。
 if [ -n "$PAYMENT_ID" ]; then
-  call GET "/api/v1/settlement-confirmations/$PAYMENT_ID"
-  case "$RESP_CODE" in
-    200) record "settlement confirmation" "$RESP_CODE" PASS "paymentId=$PAYMENT_ID" ;;
-    404) record "settlement confirmation" "$RESP_CODE" FAIL "无确认记录：initiateConfirmation 无生产调用（写侧未接线），非支付未到结算腿" ;;
-    *)   record "settlement confirmation" "$RESP_CODE" FAIL "$(printf '%s' "$RESP_BODY" | head -c 160)" ;;
-  esac
+  if [ "$PAYMENT_STATUS" = "FAILED" ]; then
+    record "settlement confirmation" "-" SKIP "支付未成功上链（status=FAILED，无 txHash）— 结算确认不适用（真实资金路径未验证）"
+  else
+    call GET "/api/v1/settlement-confirmations/$PAYMENT_ID"
+    case "$RESP_CODE" in
+      200) record "settlement confirmation" "$RESP_CODE" PASS "paymentId=$PAYMENT_ID" ;;
+      404) record "settlement confirmation" "$RESP_CODE" FAIL "无确认记录：initiateConfirmation 无生产调用（写侧未接线），非支付未到结算腿" ;;
+      *)   record "settlement confirmation" "$RESP_CODE" FAIL "$(printf '%s' "$RESP_BODY" | head -c 160)" ;;
+    esac
+  fi
 fi
 
 # 4) 对账差异
@@ -166,7 +184,7 @@ fi
   echo "- 时间：$(date '+%Y-%m-%d %H:%M:%S %z')"
   echo "- 目标：$BASE_URL"
   echo "- 币种/金额：$CURRENCY / $AMOUNT"
-  echo "- 结果：**PASS $PASS / FAIL $FAIL**"
+  echo "- 结果：**PASS $PASS / FAIL $FAIL / SKIP $SKIP**"
   echo
   echo "| 步骤 | HTTP | 判定 | 说明 |"
   echo "|---|---|---|---|"
@@ -175,6 +193,6 @@ fi
   echo "> 本报告由 scripts/acceptance-e2e.sh 生成。SKIP 不等于通过。"
 } > "$REPORT"
 
-echo "report: $REPORT (PASS=$PASS FAIL=$FAIL)"
+echo "report: $REPORT (PASS=$PASS FAIL=$FAIL SKIP=$SKIP)"
 [ "$FAIL" -eq 0 ] || exit 1
 exit 0

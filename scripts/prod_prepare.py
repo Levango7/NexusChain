@@ -177,6 +177,7 @@ def generate_values(required: list[str], ttl_days: int) -> dict[str, str]:
         "NEXUS_MPC_MAK": base64.b64encode(secrets.token_bytes(32)).decode("ascii"),
         "MPC_AUTH_TOKEN": secrets.token_urlsafe(32),
         "JWT_SECRET": secrets.token_urlsafe(32),
+        "NEXUS_REQUEST_SIGNING_SECRET": secrets.token_urlsafe(32),
         "NEXUS_JWT_APP_ID": app_id,
         "NEXUS_JWT_APP_SECRET": app_secret,
         "NEXUS_RPC_TOKEN": rpc_token,

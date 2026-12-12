@@ -93,7 +93,7 @@ class ProdPrepareTests(unittest.TestCase):
 
     def test_environment_generation_is_complete_and_secret_safe(self) -> None:
         required = prod_prepare.required_keys(ROOT / "docker-compose.prod.yml")
-        self.assertEqual(len(required), 25)
+        self.assertEqual(len(required), 26)
         self.assertTrue(all(self.values.get(key) for key in required))
         self.assertRegex(self.values["MPC_STORAGE_KEY"], r"^[0-9a-f]{64}$")
         self.assertNotEqual(int(self.values["MPC_STORAGE_KEY"], 16), 0)
