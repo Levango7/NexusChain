@@ -561,25 +561,37 @@ task spotbugsAll {
 // --mount=type=cache 在 GitHub 临时 runner 上跨 job 不持久，导致每次构建都重新下载。
 // 该任务只解析「外部模块」artifact（过滤 project 依赖，避免在无源码的 deps 阶段触发
 // 子模块 jar 构建），供 Dockerfile 在 COPY 源码之前单独成层、持久缓存。
+def warmExternalDepsFor = { String label, String projectPath ->
+    def target = project(projectPath)
+    ['runtimeClasspath', 'compileClasspath'].each { name ->
+        def cfg = target.configurations.findByName(name)
+        if (cfg == null || !cfg.canBeResolved) {
+            return
+        }
+        def artifacts = cfg.incoming.artifactView { view ->
+            view.componentFilter { id ->
+                id instanceof org.gradle.api.artifacts.component.ModuleComponentIdentifier
+            }
+        }.artifacts
+        def resolved = artifacts.artifacts
+        // 访问 file 才会真正下载 artifact；只读 size 只解析元数据。
+        resolved.each { it.file }
+        logger.lifecycle("${label}: ${name} -> ${resolved.size()} external files")
+    }
+}
+
 tasks.register('warmWalletExternalDeps') {
     description = 'Resolve external runtime/compile artifacts for the wallet-service Docker deps layer'
     group = 'build setup'
     doLast {
-        def target = project(':nexus-wallet-service')
-        ['runtimeClasspath', 'compileClasspath'].each { name ->
-            def cfg = target.configurations.findByName(name)
-            if (cfg == null || !cfg.canBeResolved) {
-                return
-            }
-            def artifacts = cfg.incoming.artifactView { view ->
-                view.componentFilter { id ->
-                    id instanceof org.gradle.api.artifacts.component.ModuleComponentIdentifier
-                }
-            }.artifacts
-            def resolved = artifacts.artifacts
-            // 访问 file 才会真正下载 artifact；只读 size 只解析元数据。
-            resolved.each { it.file }
-            logger.lifecycle("warmWalletExternalDeps: ${name} -> ${resolved.size()} external files")
-        }
+        warmExternalDepsFor('warmWalletExternalDeps', ':nexus-wallet-service')
+    }
+}
+
+tasks.register('warmSigningExternalDeps') {
+    description = 'Resolve external runtime/compile artifacts for the signing-service Docker deps layer'
+    group = 'build setup'
+    doLast {
+        warmExternalDepsFor('warmSigningExternalDeps', ':nexus-signing-service')
     }
 }
