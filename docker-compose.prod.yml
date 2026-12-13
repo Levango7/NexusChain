@@ -62,6 +62,12 @@ services:
       # 此前 prod 面板未注入——JwtTokenProvider 会退化为进程内随机密钥
       # （不报错但跨服务鉴权必然失败），生产必须显式注入。
       - JWT_SECRET=${JWT_SECRET:?prod 必需：gateway/signing 共享 JWT 密钥（≥32 字节）}
+      # 2026-12-12 J4 验收补：请求签名验签密钥（RequestSignatureInterceptor
+      # fail-closed）。此前 prod 面板未注入——nexus.security.requestSigningSecret
+      # 退化为空，所有带签名头的受保护请求（/api/v1/payments 等）一律
+      # 40105 "Signature verification unavailable"。与验收脚本 NEX_SIGNING_SECRET
+      # 必须同值；sandbox profile 用 application-sandbox.yml 内置值，仅 prod 需显式注入。
+      - NEXUS_REQUEST_SIGNING_SECRET=${NEXUS_REQUEST_SIGNING_SECRET:?prod 必需：gateway 请求签名验签密钥（≥32 字节）}
       - NEX_MASTER_KEY=${NEX_MASTER_KEY:?prod 必需：gateway VaultKeyManager 主密钥（32 字节 BASE64）}
       - NEX_REDIS_PASSWORD=${REDIS_PASSWORD:?prod 必需：gateway Redis 鉴权口令}
       - NEX_CHAIN_RPC_URL=http://nexus-core:19585
