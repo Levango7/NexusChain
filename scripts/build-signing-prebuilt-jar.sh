@@ -6,6 +6,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+# 与 CI Build & Test 同口径：仓库在 Windows 上可能检出 CRLF，且脚本不保证执行位。
+sed -i 's/\r$//' gradlew
+chmod +x gradlew
+
 ./gradlew :nexus-signing-service:bootJar --no-daemon -x test
 
 mkdir -p .ci-artifacts/signing
