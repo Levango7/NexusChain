@@ -14,6 +14,7 @@ import org.nexus.walletsvc.repository.CustodyLedgerEntryRepository;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -297,6 +298,38 @@ class CustodyAdjustmentServiceTest {
         } finally {
             TimeZone.setDefault(original);
         }
+    }
+
+    @Test
+    @DisplayName("启用 adjustment 但 ledger-mode=false：启动校验拒绝")
+    void enablingAdjustmentRequiresLedgerMode() {
+        CustodyAdjustmentService candidate = new CustodyAdjustmentService(null, null, null);
+        ReflectionTestUtils.setField(candidate, "enabledText", "true");
+        ReflectionTestUtils.setField(candidate, "maxSingleAmountText", "1000");
+        ReflectionTestUtils.setField(candidate, "maxDailyAmountText", "1500");
+        ReflectionTestUtils.setField(candidate, "ttlSecondsText", "3600");
+        ReflectionTestUtils.setField(candidate, "ledgerMode", false);
+        assertThrows(IllegalStateException.class, candidate::validateConfiguration);
+    }
+
+    @Test
+    @DisplayName("subject 超过 64 字符：提案拒绝")
+    void oversizedSubjectIsRejected() {
+        assertThrows(IllegalArgumentException.class, () -> service.propose(
+                "ADJ-20", WalletTier.HOT, new BigDecimal("-100"),
+                CustodyAdjustmentProposalEntity.ReasonCode.MANUAL_CORRECTION,
+                "ticket-20", null, null, null, "x".repeat(65)));
+    }
+
+    @Test
+    @DisplayName("拒绝后的业务冲突用专用 409 异常类型")
+    void rejectedProposalUsesConflictException() {
+        service.propose("ADJ-21", WalletTier.HOT, new BigDecimal("-100"),
+                CustodyAdjustmentProposalEntity.ReasonCode.MANUAL_CORRECTION,
+                "ticket-21", null, null, null, OPERATOR);
+        service.reject("ADJ-21", ADMIN_A, "not justified");
+        assertThrows(CustodyAdjustmentConflictException.class,
+                () -> service.approve("ADJ-21", ADMIN_B));
     }
 
     private void setBalance(String tier, BigDecimal amount) {
