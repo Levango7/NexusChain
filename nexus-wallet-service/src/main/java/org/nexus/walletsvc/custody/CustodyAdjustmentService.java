@@ -1,5 +1,6 @@
 package org.nexus.walletsvc.custody;
 
+import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.annotation.PostConstruct;
 import org.nexus.sdk.wallet.NexAmounts;
 import org.nexus.sdk.wallet.WalletTier;
@@ -9,7 +10,9 @@ import org.nexus.walletsvc.entity.CustodyAdjustmentProposalEntity.Status;
 import org.nexus.walletsvc.repository.CustodyAdjustmentProposalRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -66,9 +69,14 @@ public class CustodyAdjustmentService {
     @Value("${nexus.custody.asset:NEX}")
     private String custodyAsset = "NEX";
 
+    @Value("${nexus.custody.ledger-mode:true}")
+    private boolean ledgerMode = true;
+
     private final CustodyAdjustmentProposalRepository proposalRepository;
     private final CustodyLedgerService ledgerService;
     private final org.nexus.walletsvc.repository.CustodyLedgerEntryRepository entryRepository;
+
+    private MeterRegistry meterRegistry;
 
     private BigDecimal maxSingleAmount;
     private BigDecimal maxDailyAmount;
@@ -81,6 +89,11 @@ public class CustodyAdjustmentService {
         this.proposalRepository = proposalRepository;
         this.ledgerService = ledgerService;
         this.entryRepository = entryRepository;
+    }
+
+    @Autowired(required = false)
+    public void setMeterRegistry(MeterRegistry meterRegistry) {
+        this.meterRegistry = meterRegistry;
     }
 
     @PostConstruct
@@ -116,6 +129,14 @@ public class CustodyAdjustmentService {
         if (custodyAsset == null || custodyAsset.isBlank()) {
             throw new IllegalStateException("nexus.custody.asset is required");
         }
+        // ADJUSTMENT 必须走账本投影；ledger-mode=false 时其他资金路径可能直写余额，
+        // 会破坏 balance = sum(POSTED) 不变量。启用 adjustment 时强制要求账本模式。
+        if (!ledgerMode) {
+            throw new IllegalStateException(
+                    "nexus.custody.adjustment.enabled requires nexus.custody.ledger-mode=true");
+        }
+        log.warn("Custody adjustment ENABLED: ADMIN approvals must come from an independent "
+                + "human IdP; shared HS256 JWT subjects alone do not prove two distinct persons");
         log.info("Custody adjustment enabled: maxSingle={}, maxDaily={}, ttlSeconds={}, asset={}",
                 maxSingleAmount, maxDailyAmount, ttlSeconds, custodyAsset);
     }
@@ -177,9 +198,7 @@ public class CustodyAdjustmentService {
         if (blockHeight != null && blockHeight < 0) {
             throw new IllegalArgumentException("blockHeight must not be negative");
         }
-        if (createdBy == null || createdBy.isBlank()) {
-            throw new IllegalArgumentException("createdBy is required");
-        }
+        createdBy = normalizeSubject(createdBy, "createdBy");
         String asset = normalizeAsset(custodyAsset);
 
         // 幂等短路必须在读取当前余额之前：POSTED 后同 requestId 重试时余额已变化，
@@ -200,7 +219,8 @@ public class CustodyAdjustmentService {
                         || (e.getObservedBalance() != null
                             && e.getObservedBalance().compareTo(observedBalance) == 0));
             if (!same) {
-                throw new IllegalStateException("adjustment proposal mismatch for " + requestId);
+                throw new CustodyAdjustmentConflictException(
+                        "adjustment proposal mismatch for " + requestId);
             }
             return View.from(e);
         }
@@ -257,7 +277,15 @@ public class CustodyAdjustmentService {
         proposal.setStatus(Status.PROPOSED);
         proposal.setCreatedBy(createdBy);
         proposal.setExpiresAt(LocalDateTime.now().plusSeconds(ttlSeconds));
-        return View.from(proposalRepository.save(proposal));
+        try {
+            // saveAndFlush 让并发同 requestId 的唯一键冲突在本请求内暴露，
+            // 由 409 handler 返回；客户端按同一 requestId 重试会命中幂等短路。
+            return View.from(proposalRepository.saveAndFlush(proposal));
+        } catch (DataIntegrityViolationException e) {
+            log.warn("Concurrent adjustment propose conflicted: requestId={}", requestId);
+            throw new CustodyAdjustmentConflictException(
+                    "concurrent duplicate requestId; retry with the same requestId");
+        }
     }
 
     /**
@@ -267,9 +295,7 @@ public class CustodyAdjustmentService {
     public View approve(String requestId, String approver) {
         requireEnabled();
         validateRequestId(requestId);
-        if (approver == null || approver.isBlank()) {
-            throw new IllegalArgumentException("approver is required");
-        }
+        approver = normalizeSubject(approver, "approver");
         CustodyAdjustmentProposalEntity proposal = proposalRepository.findForUpdate(requestId)
                 .orElseThrow(() -> new IllegalArgumentException(
                         "adjustment proposal not found: " + requestId));
@@ -279,17 +305,19 @@ public class CustodyAdjustmentService {
         if (proposal.getStatus() == Status.REJECTED
                 || proposal.getStatus() == Status.EXPIRED
                 || proposal.getStatus() == Status.STALE) {
-            throw new IllegalStateException(
+            throw new CustodyAdjustmentConflictException(
                     "adjustment proposal is not approvable: " + proposal.getStatus());
         }
         if (proposal.getExpiresAt() != null
                 && !proposal.getExpiresAt().isAfter(LocalDateTime.now())) {
             proposal.setStatus(Status.EXPIRED);
             proposalRepository.save(proposal);
+            count("expired", "tier", proposal.getTier());
             return View.from(proposal);
         }
         if (approver.equals(proposal.getCreatedBy())) {
-            throw new IllegalStateException("proposer cannot approve their own adjustment");
+            throw new CustodyAdjustmentConflictException(
+                    "proposer cannot approve their own adjustment");
         }
         if (proposal.getApprover1() == null) {
             proposal.setApprover1(approver);
@@ -297,10 +325,11 @@ public class CustodyAdjustmentService {
             return View.from(proposalRepository.save(proposal));
         }
         if (approver.equals(proposal.getApprover1())) {
-            throw new IllegalStateException("second approver must be different from the first");
+            throw new CustodyAdjustmentConflictException(
+                    "second approver must be different from the first");
         }
         if (proposal.getStatus() != Status.APPROVED) {
-            throw new IllegalStateException(
+            throw new CustodyAdjustmentConflictException(
                     "adjustment proposal is not awaiting second approval: " + proposal.getStatus());
         }
 
@@ -317,6 +346,10 @@ public class CustodyAdjustmentService {
                 proposal.setStatus(Status.POSTED);
                 proposal.setLedgerEntryKey("ADJUSTMENT:" + proposal.getRequestId());
                 proposalRepository.save(proposal);
+                if (result == CustodyLedgerService.AdjustmentResult.POSTED) {
+                    count("posted", "tier", proposal.getTier(),
+                            "reason", proposal.getReasonCode().name());
+                }
                 log.warn("Custody adjustment posted: requestId={}, tier={}, amount={},"
                                 + " proposer={}, approvers={},{}",
                         proposal.getRequestId(), proposal.getTier(), proposal.getAmount(),
@@ -325,17 +358,25 @@ public class CustodyAdjustmentService {
             case STALE_BALANCE:
                 proposal.setStatus(Status.STALE);
                 proposalRepository.save(proposal);
+                count("stale", "tier", proposal.getTier());
                 return View.from(proposal);
             case EXPIRED:
                 proposal.setStatus(Status.EXPIRED);
                 proposalRepository.save(proposal);
+                count("expired", "tier", proposal.getTier());
                 return View.from(proposal);
             case SINGLE_LIMIT_EXCEEDED:
-                throw new IllegalStateException("amount exceeds current max-single-amount");
+                count("limit_exceeded", "limit", "single");
+                throw new CustodyAdjustmentConflictException(
+                        "amount exceeds current max-single-amount");
             case DAILY_LIMIT_EXCEEDED:
-                throw new IllegalStateException("daily adjustment limit would be exceeded");
+                count("limit_exceeded", "limit", "daily");
+                throw new CustodyAdjustmentConflictException(
+                        "daily adjustment limit would be exceeded");
             case NEGATIVE_BALANCE:
-                throw new IllegalStateException("adjustment would make tier balance negative");
+                count("limit_exceeded", "limit", "negative_balance");
+                throw new CustodyAdjustmentConflictException(
+                        "adjustment would make tier balance negative");
             default:
                 throw new IllegalStateException("unknown adjustment result: " + result);
         }
@@ -345,21 +386,21 @@ public class CustodyAdjustmentService {
     public View reject(String requestId, String rejecter, String reason) {
         requireEnabled();
         validateRequestId(requestId);
-        if (rejecter == null || rejecter.isBlank()) {
-            throw new IllegalArgumentException("rejecter is required");
-        }
+        rejecter = normalizeSubject(rejecter, "rejecter");
         CustodyAdjustmentProposalEntity proposal = proposalRepository.findForUpdate(requestId)
                 .orElseThrow(() -> new IllegalArgumentException(
                         "adjustment proposal not found: " + requestId));
         if (proposal.getStatus() != Status.PROPOSED
                 && proposal.getStatus() != Status.APPROVED) {
-            throw new IllegalStateException(
+            throw new CustodyAdjustmentConflictException(
                     "adjustment proposal is not rejectable: " + proposal.getStatus());
         }
         proposal.setStatus(Status.REJECTED);
         proposal.setRejectedBy(rejecter);
         proposal.setRejectReason(reason == null ? null : truncate(reason, 512));
-        return View.from(proposalRepository.save(proposal));
+        View view = View.from(proposalRepository.save(proposal));
+        count("rejected", "tier", proposal.getTier());
+        return view;
     }
 
     @Transactional(readOnly = true)
@@ -394,6 +435,7 @@ public class CustodyAdjustmentService {
                 try {
                     proposal.setStatus(Status.EXPIRED);
                     proposalRepository.save(proposal);
+                    count("expired", "tier", proposal.getTier());
                 } catch (OptimisticLockingFailureException e) {
                     // 另一副本已过期它，或 approve 刚把它改成 POSTED；跳过本行，
                     // 不让一行冲突中断整批过期。
@@ -402,6 +444,23 @@ public class CustodyAdjustmentService {
                 }
             }
         }
+    }
+
+    private void count(String outcome, String... tags) {
+        if (meterRegistry != null) {
+            meterRegistry.counter("nexus.custody.adjustment." + outcome, tags).increment();
+        }
+    }
+
+    private static String normalizeSubject(String value, String field) {
+        if (value == null || value.isBlank()) {
+            throw new IllegalArgumentException(field + " is required");
+        }
+        String normalized = value.trim();
+        if (normalized.length() > 64) {
+            throw new IllegalArgumentException(field + " must be at most 64 chars");
+        }
+        return normalized;
     }
 
     private void requireEnabled() {

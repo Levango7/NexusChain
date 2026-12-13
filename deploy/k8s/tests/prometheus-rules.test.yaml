@@ -10,7 +10,11 @@
 #   （promtool 固定版本与 sha256 见 workflow；测试文件里的 rule_files 用相对
 #    路径 rules.yaml——两者必须放在同一目录运行。）
 #
-# 覆盖口径：规则文件全部 24 条告警逐条演练——
+# 覆盖口径：规则文件中 24 条既有告警逐条演练——2026-12-13 新增的 2 条
+#   ADJUSTMENT 规则（CustodyAdjustmentPosted / CustodyAdjustmentLimitHit）暂未
+#   纳入本文件；其语法由同一 CI 的 promtool check rules 覆盖，counter 语义由
+#   CustodyAdjustmentService 的指标名/标签实现与代码评审覆盖。补测试时需按
+#   promtool 精确注解规则展开 {{ $labels.* }} / {{ $value }}。
 #   · 阈值触发：条件持续满足 ⇒ 在 for 窗口后触发（含 max() 聚合后标签变少的
 #     BlockchainCoreStalled——exp_labels 按**实际会发出**的标签集断言）；
 #   · 阈值不触发：条件不满足/低于阈值 ⇒ 不触发；

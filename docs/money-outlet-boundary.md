@@ -302,9 +302,14 @@ UNVERIFIED/EXECUTING 直接返回，绝不二次广播）；新的一次归集�
   string），避免金额/证据在查询串里被中间层篡改。
 - 双人控制只保证 JWT subject 不同；真实身份强度由调用方 IAM 负责。启用前必须保证
   ADMIN 审批使用独立的人类凭证，普通服务 token 不得铸造 ADMIN 角色。
-- 告警：当前实现只有 WARN/INFO 日志，没有内置 Prometheus 告警。**启用前必须**接入
-  「任何 ADJUSTMENT POSTED」与「日限额命中」的实时告警；否则内部人缓慢铸造只能靠
-  人工查库发现。
+- 告警：服务已注册 Micrometer counters `nexus.custody.adjustment.posted`、
+  `.rejected`、`.expired`、`.stale`、`.limit_exceeded`；`deploy/k8s/50-prometheus-rules.yaml`
+  已有 `CustodyAdjustmentPosted`（critical）与 `CustodyAdjustmentLimitHit`（warning）。
+  **启用前仍必须**确认告警路由/值班接收真实生效，否则内部人缓慢铸造只能靠人工查库发现。
+- 错误语义：业务冲突（提案已拒绝/过期、限额、自批、并发改单）返回 **409**
+  `ADJUSTMENT_CONFLICT`，并发唯一键冲突提示用同一 `requestId` 重试；不再落入 500。
+- 启动约束：`enabled=true` 必须同时 `nexus.custody.ledger-mode=true`，否则拒绝启动，
+  防止调整分录与直写余额路径并存破坏 `balance = sum(POSTED)`。
 - 观察器（下一阶段）只生成 `PROPOSED` 提案，绝不自动 POSTED；链上差异必须在
   剔除在途/手续费/未入账充值后仍成立才可提案。
 

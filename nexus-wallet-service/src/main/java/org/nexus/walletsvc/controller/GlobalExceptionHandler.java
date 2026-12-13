@@ -1,9 +1,12 @@
 package org.nexus.walletsvc.controller;
 
+import org.nexus.walletsvc.custody.CustodyAdjustmentConflictException;
 import org.nexus.walletsvc.custody.CustodyTransferAwaitingApprovalException;
 import org.nexus.walletsvc.custody.CustodyTransferUnverifiedException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.AccessDeniedException;
@@ -107,6 +110,34 @@ public class GlobalExceptionHandler {
         payload.put("approvalId", e.getApprovalId());
         payload.put("error", e.getMessage());
         return ResponseEntity.status(HttpStatus.CONFLICT).body(payload);
+    }
+
+    /**
+     * ADJUSTMENT 业务冲突（409）：提案已拒绝/过期、限额命中、自批等。
+     * 这些是调用方可处理的业务状态，不是 500 服务故障。
+     */
+    @ExceptionHandler(CustodyAdjustmentConflictException.class)
+    public ResponseEntity<Object> handleAdjustmentConflict(
+            CustodyAdjustmentConflictException e) {
+        log.warn("Custody adjustment conflict: {}", e.getMessage());
+        Map<String, Object> payload = new HashMap<>();
+        payload.put("status", "ADJUSTMENT_CONFLICT");
+        payload.put("error", e.getMessage());
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(payload);
+    }
+
+    /** 并发改单（409）：调用方应重新读取后决定，不要盲目重试。 */
+    @ExceptionHandler(OptimisticLockingFailureException.class)
+    public ResponseEntity<Object> handleOptimisticLock(OptimisticLockingFailureException e) {
+        log.warn("Concurrent modification: {}", e.getMessage());
+        return error(HttpStatus.CONFLICT, "resource changed concurrently; reload and retry");
+    }
+
+    /** 唯一键/数据完整性冲突（409）：并发重复 requestId 等。 */
+    @ExceptionHandler(DataIntegrityViolationException.class)
+    public ResponseEntity<Object> handleDataIntegrity(DataIntegrityViolationException e) {
+        log.warn("Data integrity conflict: {}", e.getMostSpecificCause().getMessage());
+        return error(HttpStatus.CONFLICT, "data conflict; retry with the same requestId");
     }
 
     /** 兜底（500）：堆栈只进服务端日志。 */
