@@ -11,7 +11,7 @@
 边界（必须如实告知使用方）：
   - 本脚本只产出「组件清单」，不产出漏洞结论。
   - 无 pom.properties 的 jar（本项目自身模块、被裁剪的 starter）退化为文件名解析，
-    group 缺失，`groupIdInferred=false` 标记在 properties 里。
+    group 缺失，该组件 properties 里标记 `groupIdInferred=true`（metadata 另记推断计数）。
 """
 import argparse
 import hashlib
