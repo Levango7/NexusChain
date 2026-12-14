@@ -7,6 +7,7 @@ import org.nexus.gateway.config.RoutingWave16Properties;
 import org.nexus.gateway.orchestration.connector.ConnectorConfigRepository;
 import org.nexus.gateway.orchestration.connector.ConnectorRegistry;
 import org.nexus.gateway.orchestration.connector.PaymentConnector;
+import org.nexus.gateway.orchestration.metrics.ConnectorInflightMetrics;
 import org.nexus.gateway.orchestration.routing.ai.MetricsCollector;
 
 import java.time.Clock;
@@ -78,6 +79,40 @@ class ChannelHealthServiceTest {
         when(connectorConfigRepository.findById("mock")).thenReturn(Optional.empty());
         assertEquals(0.5, service.evaluate("mock").capacityScore());
 
+        org.nexus.gateway.orchestration.connector.ConnectorConfig config =
+                new org.nexus.gateway.orchestration.connector.ConnectorConfig();
+        config.setMaxConcurrent(100);
+        when(connectorConfigRepository.findById("mock")).thenReturn(Optional.of(config));
+        assertEquals(1.0, service.evaluate("mock").capacityScore());
+    }
+
+    @Test
+    @DisplayName("evaluate: capacityScore 接入在途计数（空载→1.0，半载→0.5，满载/超载→0.0）")
+    void capacityScoreFromInflight() {
+        ConnectorInflightMetrics inflight = mock(ConnectorInflightMetrics.class);
+        service.setInflightMetrics(inflight);
+
+        org.nexus.gateway.orchestration.connector.ConnectorConfig config =
+                new org.nexus.gateway.orchestration.connector.ConnectorConfig();
+        config.setMaxConcurrent(100);
+        when(connectorConfigRepository.findById("mock")).thenReturn(Optional.of(config));
+
+        when(inflight.current("mock")).thenReturn(0);
+        assertEquals(1.0, service.evaluate("mock").capacityScore());
+
+        when(inflight.current("mock")).thenReturn(50);
+        assertEquals(0.5, service.evaluate("mock").capacityScore());
+
+        when(inflight.current("mock")).thenReturn(100);
+        assertEquals(0.0, service.evaluate("mock").capacityScore());
+
+        when(inflight.current("mock")).thenReturn(150);
+        assertEquals(0.0, service.evaluate("mock").capacityScore());
+    }
+
+    @Test
+    @DisplayName("evaluate: 在途计数源缺失时退回配置存在性口径（已配置→1.0）")
+    void capacityScoreFallsBackWithoutInflightSource() {
         org.nexus.gateway.orchestration.connector.ConnectorConfig config =
                 new org.nexus.gateway.orchestration.connector.ConnectorConfig();
         config.setMaxConcurrent(100);

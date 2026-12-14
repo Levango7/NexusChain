@@ -4,6 +4,7 @@ import org.nexus.gateway.config.RoutingWave16Properties;
 import org.nexus.gateway.orchestration.connector.ConnectorConfigRepository;
 import org.nexus.gateway.orchestration.connector.ConnectorRegistry;
 import org.nexus.gateway.orchestration.connector.PaymentConnector;
+import org.nexus.gateway.orchestration.metrics.ConnectorInflightMetrics;
 import org.nexus.gateway.orchestration.routing.ai.ConnectorMetrics;
 import org.nexus.gateway.orchestration.routing.ai.MetricsCollector;
 import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
@@ -31,7 +32,9 @@ import java.util.List;
  *   <li><b>errorRateScore</b>：按最近连续失败桶线性衰减（0 桶 → 1.0，
  *       ≥ {@value #CONSECUTIVE_FAILURE_CAP} 桶 → 0.0）；</li>
  *   <li><b>capacityScore</b>：{@code connector_configs.max_concurrent} 未配置 → 0.5（中性，
- *       与 V85 迁移注释一致）；已配置 → 1.0（网关暂未统计在途并发，容量占用追踪为后续项）。</li>
+ *       与 V85 迁移注释一致）；已配置 → {@code clamp01(1 - 在途/maxConcurrent)}，
+ *       在途并发由 {@link ConnectorInflightMetrics} 实时填充（满载 → 0.0，空载 → 1.0）；
+ *       在途计数源缺失时退回「配置存在性」口径（已配置 → 1.0）。</li>
  * </ul>
  *
  * <p>综合分 = {@code nexus.routing.health.*-weight} 加权和（权重和不为 1 时内部归一化）。
@@ -78,6 +81,7 @@ public class ChannelHealthService {
     /** 可选协作方（AI 路由未启用/测试环境可为 null，全部 null 安全）。 */
     private MetricsCollector metricsCollector;
     private ConnectorRegistry connectorRegistry;
+    private ConnectorInflightMetrics inflightMetrics;
 
     @Autowired
     public ChannelHealthService(ChannelHealthHistoryRepository historyRepository,
@@ -96,6 +100,11 @@ public class ChannelHealthService {
     @Autowired(required = false)
     public void setConnectorRegistry(ConnectorRegistry connectorRegistry) {
         this.connectorRegistry = connectorRegistry;
+    }
+
+    @Autowired(required = false)
+    public void setInflightMetrics(ConnectorInflightMetrics inflightMetrics) {
+        this.inflightMetrics = inflightMetrics;
     }
 
     // ==================== 评分 ====================
@@ -219,12 +228,23 @@ public class ChannelHealthService {
         if (!properties.getHealth().isEnabled()) return 0.5;
         try {
             return connectorConfigRepository.findById(connectorId)
-                    .map(config -> config.getMaxConcurrent() != null && config.getMaxConcurrent() > 0 ? 1.0 : 0.5)
+                    .map(config -> capacityFromLoad(config.getMaxConcurrent(), connectorId))
                     .orElse(0.5);
         } catch (RuntimeException e) {
             log.debug("Capacity config unavailable for {}: {}", connectorId, e.getMessage());
             return 0.5;
         }
+    }
+
+    /**
+     * 在途负载口径：满载（utilization ≥ 1）→ 0.0，空载 → 1.0；
+     * 在途计数源缺失时退回「配置存在性」口径（已配置 → 1.0）。
+     */
+    private double capacityFromLoad(Integer maxConcurrent, String connectorId) {
+        if (maxConcurrent == null || maxConcurrent <= 0) return 0.5;
+        if (inflightMetrics == null) return 1.0;
+        double utilization = (double) inflightMetrics.current(connectorId) / (double) maxConcurrent;
+        return clamp01(1.0 - utilization);
     }
 
     private double weightedOverall(double success, double latency, double error, double capacity) {
