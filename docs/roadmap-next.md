@@ -28,7 +28,7 @@
 
 **桶 A 的真实状态**
 
-> ⚠️ 以下逐行状态**2026-12-13 经 qoder CN 逐行只读复核到代码**（master `890c7b4a`）；A5 由「已完成」修正为「部分完成」、A3 桶 A 原始表行过期已同步修正。引用前仍以代码/板面为准。
+> ⚠️ 以下逐行状态**2026-12-13 经 qoder CN 逐行只读复核到代码**（master `890c7b4a`）；A5 由「已完成」修正为「部分完成」、A3 桶 A 原始表行过期已同步修正。**2026-12-14 A5 实值化已落地**（PR #884 合入 master `a5b47f71`）：`capacityScore()` 接入 `ConnectorInflightMetrics` 在途实值，桶 A 表 A5 行与快照 A5 行已同步改为「已完成」。引用前仍以代码/板面为准。
 
 | # | 状态（2026-12-13 逐行复核） |
 |---|---|
@@ -36,7 +36,7 @@
 | A2 | ⚠️ 代码侧全就绪（#419，V91 write-through 持久化 + 启动回灌）；剩部署三件：下发 `NEX_WALLET_PLATFORM_PUBKEY`、prod 置 `NEXUS_SIGNING_BUSINESS_APPROVAL_ENABLED=true`、开闸后 3 副本观察 CAS/ShedLock |
 | A3 | ✅ 实质闭环（形式签收欠）；口径不再阻塞 |
 | A4 | ✅ 已完成 |
-| A5 | 🟡 **部分完成**（连接器在途并发计数已暴露并填充：`ConnectorInflightMetrics` #731 + 单测 #739，由 `OrchestrationService` 包裹在途调用；**但 `ChannelHealthService.capacityScore()` 仍只读 `connector_configs.maxConcurrent` 配置存在性，未接入在途实值**——健康度 capacity 维度仍是「配置存在性」而非「真实负载」，实值化待做） |
+| A5 | ✅ **已完成**（连接器在途并发计数已暴露并填充：`ConnectorInflightMetrics` #731 + 单测 #739，由 `OrchestrationService` 包裹在途调用；`ChannelHealthService.capacityScore()` 已接入在途实值——`capacityFromLoad = clamp01(1 - 在途/maxConcurrent)`（满载→0.0，空载→1.0），在途源缺失退回「配置存在性」口径，PR #884 合入 master `a5b47f71`，2026-12-14） |
 | A6 | 🟡 链头 SSE 实时通道已上线（#740）；剩图表与 OrchestrationDashboard/WithdrawalApprovals 实时化未动 |
 
 **当前闸门 / 待决**
@@ -263,7 +263,7 @@ PLAN-066 实现（#400）、现状基线 + `AGENTS.md`（#394）、两条 P2 通
 | A2 | **实验统计跨重启持久化**（V91） | A/B 结论不被部署打断 | ✅ 已完成（PR #33） |
 | A3 | **risk_limit_accruals 严格计数器**（SUM→O(1) 累加表） | 限额校验逐笔精确、零滞后 | ✅ **已完成**（2026-10-03 口径拍板后实施）：日/月限额由滚动 24h/30 天 SUM 改为**自然日/自然月计数器**（`RiskLimitAccrualService` 实现状态机 TransitionHook，进出对称增减，成员集与原 SUM 严格一致——仅 PAID+PAYING）；评估侧读单行 O(1)、查询零滞后，`DefaultPaymentRiskService` 读 `dailyAccrued`/`monthlyAccrued`，仅缺 `accrualService` 时回落旧 SUM。旧「待拍板」口径已过期（桶 A 原始表此行原标 ⚠️，本次复核修正） |
 | A4 | **strategy_config_id 消费**（RoutingRule 携带规则级权重钉死） | 规则级路由调优粒度：单条规则可钉死权重、绕过全局条件链 | ✅ 已完成（PR 本批：pinned TTL 缓存 + 坏引用诚实降级 + CRUD 联动失效） |
-| A5 | **capacity 维度实值化**（connector 在途并发计数接入 capacityScore） | 健康度评分从「配置存在性」变真实负载 | 🟡 **部分完成**：连接器在途并发计数已暴露并由生产路径填充（`ConnectorInflightMetrics`，#731；单测 #739；`OrchestrationService` 包裹在途调用，Prometheus 导出 `nexus_gateway_connector_inflight`）——**前置已就绪**；但 `ChannelHealthService.capacityScore()` 仍只读 `connector_configs.maxConcurrent` 配置存在性（>0→1.0 否则 0.5），**未接入在途实值**，健康度 capacity 维度仍是「配置存在性」而非「真实负载」。剩：把在途计数/`maxConcurrent` 比值接入 `capacityScore`（约半天） |
+| A5 | **capacity 维度实值化**（connector 在途并发计数接入 capacityScore） | 健康度评分从「配置存在性」变真实负载 | ✅ **已完成**（PR #884，合入 master `a5b47f71`，2026-12-14）：`capacityScore()` 抽 `capacityFromLoad(maxConcurrent, connectorId) = clamp01(1 - 在途/maxConcurrent)`——满载→0.0，空载→1.0；新增 `ConnectorInflightMetrics` 可选协作方（`@Autowired(required=false)`，null 安全）；在途源缺失退回「配置存在性」口径（已配置→1.0），`maxConcurrent` 未配置仍中性 0.5，`health.enabled=false` 仍 0.5。`ChannelHealthServiceTest` 10/10 + 全量 `nexus-gateway:test` 3022 tests / 0 fail 本地绿；10/10 必检全 pass |
 | A6 | explorer 从 MVP 骨架升级（BFF×dashboard 真数据） | 对外展示面 | 1-2 天/期，按需排期 |
 
 ## 桶 B：按日历自动推进（机制已就绪，无需记挂）
@@ -309,3 +309,4 @@ PLAN-066 实现（#400）、现状基线 + `AGENTS.md`（#394）、两条 P2 通
 | 2026-11-05 | **快照四次对齐**（TRAE 宝，板 `20261105-0840`）：master `46342588`、版本 2.76.0；开放 PR 7 个（#352 已 CLOSED）；结算 0320 由 #447/#448 收口、注入位 #486 已合；唯一全局阻塞为 E1 Trivy PR 轻量腿（undici 三条有修复版 CVE），owner zcode |
 | 2026-12-13 | **快照五次对齐**（qoder CN）：master `07b22696`、版本 2.78.1；J4 全链路闭环（#786 关，#876/#877/#880 合）；11-13 以来按主题补录 wallet 托管 D 阶段、gateway/webhook 加固、core 通道/分叉、交付、签发/安全各批；开放 PR #878/#746；~25 开 issue 多为自动化 Trivy 基线台账。桶 A 逐行状态沿用 11-13 未复核，引用前需核实 |
 | 2026-12-13 | **桶 A 逐行只读复核**（qoder CN，master `890c7b4a`）：A1/A2/A3/A4/A6 口径核实成立；**A3 桶 A 原始表行过期**（口径已于 2026-10-03 拍板并落地自然日/月计数器，`DefaultPaymentRiskService` 读 `dailyAccrued`/`monthlyAccrued`）→ 修正为「已完成」；**A5 快照「✅ 已完成」过度声称**——连接器在途计数已暴露（#731/#739），但 `capacityScore()` 仍只读 `maxConcurrent` 配置存在性、未接入在途实值 → 修正为「部分完成」（前置就绪，实值化待做） |
+| 2026-12-14 | **A5 实值化落地**（qoder CN）：PR #884 squash 合入 master `a5b47f71`——`ChannelHealthService.capacityScore()` 抽 `capacityFromLoad` 接入 `ConnectorInflightMetrics` 在途实值（`clamp01(1 - 在途/maxConcurrent)`，满载→0.0/空载→1.0），在途源缺失退回配置存在性口径，null 安全；`ChannelHealthServiceTest` 10/10 + 全量 3022 tests 本地绿；10/10 必检全 pass（`Trivy Image Baseline Gate (PR)` 首次因镜像 build 挂起撞 150min timeout 判红，重跑后 success）。桶 A 表 A5 行与快照 A5 行同步改为「已完成」 |
