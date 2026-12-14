@@ -1,0 +1,33 @@
+# syntax=docker/dockerfile:1
+# ============================================================================
+# CI-only nexus-wallet-service image: consumes a jar built on the runner.
+#
+# The deps-layer Dockerfile still cold-started >150 minutes on master because
+# the BuildKit cache scope had no warm dependency layer. Use the same proven
+# host-build pattern as signing/gateway: setup-java cache builds the boot jar,
+# Docker only selects and packages it.
+#
+# Production/local builds should keep using ./Dockerfile.
+# Keep the runtime stage identical to ./Dockerfile.
+# ============================================================================
+
+# scripts/build-prebuilt-jar.sh stages the boot jar here.
+FROM busybox:1.36.1 AS jar-select
+COPY .ci-artifacts/nexus-wallet-service/app.jar /app.jar
+
+# === directory builder（与 ./Dockerfile 同口径） ===
+FROM busybox:1.36.1 AS dir-builder
+RUN mkdir -p /var/log/nexus && \
+    touch /var/log/nexus/.keep && \
+    chown -R 65532:65532 /var/log/nexus
+
+# === runtime (distroless nonroot) ===
+FROM gcr.io/distroless/java17-debian13:nonroot@sha256:cbbf140705ea2bd2157840d713ba54fe3435e84223aa450c6a8c2fec69fd8409
+WORKDIR /app
+COPY --from=jar-select /app.jar app.jar
+COPY --chown=nonroot:nonroot --from=dir-builder /var/log/nexus /var/log/nexus
+COPY --from=busybox:1.36.1 /bin/busybox /busybox
+
+EXPOSE 8083
+
+ENTRYPOINT ["java", "-XX:+UseContainerSupport", "-XX:MaxRAMPercentage=75.0", "-jar", "app.jar"]
