@@ -21,11 +21,22 @@ if [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
     exit 2
   fi
   CACHE_SCOPE="security-scan-$MODULE"
+  DOCKERFILE="./$MODULE/Dockerfile"
+  # 2026-12-13/14: signing 与 gateway 的 Docker 冷缓存依赖解析在 CI 上 >150 分钟；
+  # 宿主机有 setup-java 的持久 Gradle cache，先构建 fat jar，再用不做 Gradle 的
+  # prebuilt Dockerfile。Security job 必须在调用本脚本前 setup-java(cache: gradle)。
+  case "$MODULE" in
+    nexus-signing-service|nexus-gateway)
+      echo "Building $MODULE bootJar on host (setup-java Gradle cache)"
+      bash scripts/build-prebuilt-jar.sh "$MODULE"
+      DOCKERFILE="./$MODULE/Dockerfile.prebuilt"
+      ;;
+  esac
   for attempt in 1 2 3; do
     if "$DOCKER_BIN" buildx build --load -t "$MODULE:scan" \
         --cache-from "type=gha,scope=$CACHE_SCOPE" \
         --cache-to "type=gha,mode=max,scope=$CACHE_SCOPE,ignore-error=true" \
-        -f "./$MODULE/Dockerfile" .; then
+        -f "$DOCKERFILE" .; then
       echo "Local PR scan image built on attempt $attempt"
       exit 0
     fi

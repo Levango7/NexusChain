@@ -1484,6 +1484,33 @@ jobs:
       - name: Checkout 代码
         uses: actions/checkout@v5
 
+      # 2026-12-13/14：signing 与 gateway 依赖图在临时 runner 的 Docker 冷缓存里
+      # >150 分钟。宿主机有 setup-java 的持久 Gradle cache，先在宿主机产出
+      # bootJar，再用不做 Gradle 的 Dockerfile.prebuilt 打镜像。
+      - name: Setup JDK 17 (prebuilt jar modules)
+        if: matrix.module == 'nexus-signing-service' || matrix.module == 'nexus-gateway'
+        uses: actions/setup-java@v5
+        with:
+          java-version: '17'
+          distribution: 'corretto'
+          cache: gradle
+
+      - name: Build prebuilt bootJar on host
+        if: matrix.module == 'nexus-signing-service' || matrix.module == 'nexus-gateway'
+        run: bash scripts/build-prebuilt-jar.sh "${{ matrix.module }}"
+
+      - name: Select Dockerfile
+        id: dockerfile
+        run: |
+          case "${{ matrix.module }}" in
+            nexus-signing-service|nexus-gateway)
+              echo "file=./${{ matrix.module }}/Dockerfile.prebuilt" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "file=./${{ matrix.module }}/Dockerfile" >> "$GITHUB_OUTPUT"
+              ;;
+          esac
+
       - name: Setup BuildKit for persistent master cache
         uses: docker/setup-buildx-action@v3
 
@@ -1532,7 +1559,7 @@ jobs:
           # settings.gradle/gradle/ 及 project() 依赖模块），故 context 必须为根。
           # file 字段指定各模块 Dockerfile 路径。
           context: .
-          file: ./${{ matrix.module }}/Dockerfile
+          file: ${{ steps.dockerfile.outputs.file }}
           push: true
           # 与 PR 扫描构建同族：mode=max 连同 Gradle cache mount 一起导出。
           # 共享 scope 只影响命中率；缓存服务失败被容忍，但镜像构建/推送绝不跳过。
@@ -1553,7 +1580,7 @@ jobs:
         uses: docker/build-push-action@v7
         with:
           context: .
-          file: ./${{ matrix.module }}/Dockerfile
+          file: ${{ steps.dockerfile.outputs.file }}
           push: true
           # 与 PR 扫描构建同族：mode=max 连同 Gradle cache mount 一起导出。
           # 共享 scope 只影响命中率；缓存服务失败被容忍，但镜像构建/推送绝不跳过。
@@ -1574,7 +1601,7 @@ jobs:
         uses: docker/build-push-action@v7
         with:
           context: .
-          file: ./${{ matrix.module }}/Dockerfile
+          file: ${{ steps.dockerfile.outputs.file }}
           push: true
           # 与 PR 扫描构建同族：mode=max 连同 Gradle cache mount 一起导出。
           # 共享 scope 只影响命中率；缓存服务失败被容忍，但镜像构建/推送绝不跳过。

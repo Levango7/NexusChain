@@ -77,3 +77,8 @@ README.md
 
 # === 测试输出 ===
 test-output.log
+
+# === CI prebuilt jars（Dockerfile.prebuilt）===
+# 上方 `*.jar` 排除了所有 jar；只放行 scripts/build-prebuilt-jar.sh 显式暂存的
+# 那些，避免把宿主机 build/ 产物带进上下文。
+!.ci-artifacts/*/app.jar

@@ -537,6 +537,15 @@ jobs:
           # 同 trivy-fs-scan：门禁的 addedAt 防自续锚点需要全量 git 历史
           fetch-depth: 0
 
+      # 2026-12-13：signing 的镜像扫描改为「宿主机构建 bootJar + 预构建 Dockerfile」。
+      # 宿主机能复用 setup-java 的持久 Gradle cache；Docker 内冷缓存解析 >150min。
+      - name: Setup JDK 17 (host jar build for signing)
+        uses: actions/setup-java@v5
+        with:
+          java-version: '17'
+          distribution: 'corretto'
+          cache: gradle
+
       - name: 探测 Trivy 安装路径的真实端点（只定位失败原因，不改判定口径）
         # 端点以 install.sh 源码为准（见 scripts/security/trivy-fetch-diagnostics.sh 头注释）：
         # github.com 的 release 页（需响应体含 "tag_name":"）+ get.trivy.dev 资产 + github.com 校验和。
