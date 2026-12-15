@@ -9,13 +9,15 @@
 #       CI 步骤见 k8s-sync-check.yml「promtool 规则演练」（PLAN-064，2026-11-01）。
 #
 # 设计原则（避免告警疲劳）：
-#   1. 告警数 27 条（2026-12-13 D Phase 2 托管 ADJUSTMENT 观测 +2：
+#   1. 告警数 30 条（2026-12-15 链上托管余额观察器 v1 +3：链上/账本不一致 /
+#      观察器连续失败 / enabled 但无成功轮次；2026-12-13 D Phase 2 托管 ADJUSTMENT 观测 +2：
 #      POSTED / 限额命中；2026-09-09 "告警真值"整合 11 条 + PLAN-040 区块持久化 4 条
 #      + PLAN-045 最终性 2 条 + PLAN-052 弃权风险 1 条；2026-11-01 PLAN-064
 #      用 promtool 实测逐条计数时发现此处曾停留在 17——原门禁只断言"≥5"，
 #      数量漂移从不触发；2026-11-02 PLAN-066 再 +2 条投票拒绝计数告警：
 #      19 → 20；2026-11-04 PLAN-073 最终性 outbox +4：20 → 24；2026-11-09
-#      20261105-0003 裁决⑤ 调账日上限观测 +1：24 → 25）：
+#      20261105-0003 裁决⑤ 调账日上限观测 +1：24 → 25；2026-12-13 ADJUSTMENT
+#      观测 +2：25 → 27；2026-12-15 链上观察器 +3：27 → 30）：
 #      原 5 条 + 从 legacy deploy/monitoring/alerting-rules.yaml 并入 6 条真实指标告警
 #      （JVM/GC、Pod 资源、ServiceDown、SeataTcDown）+ 2026-10-26 的 4 条区块持久化告警
 #      + 2 条最终性告警；legacy 文件中 11 条引用幽灵指标名（代码从未注册）的告警
@@ -512,4 +514,42 @@ spec:
         runbook_url: "https://github.com/Levango7/NexusChain/blob/master/docs/money-outlet-boundary.md"
         summary: "托管 ADJUSTMENT 限额命中（10min 内 {{ $value }} 次，limit={{ $labels.limit }}）"
         description: "提案/过账阶段命中单笔、日累计或负余额限制（limit=single|daily|negative_balance）。未动账，但持续命中可能是化整为零试探或限额配置漂移；核对提案人与金额分布。"
+
+  # 链上托管余额只读观察器 v1（2026-12-15，默认关闭）：
+  #   wallet_custody_chain_observer_mismatch_total{tier,asset,direction}
+  #   wallet_custody_chain_observer_failure_total{tier,asset}
+  # 观察器只读，不自动修复/不自动提案；告警是「需要人工核对」的信号，不是资金处置。
+  - name: nexuschain.custody-observer
+    interval: 30s
+    rules:
+    - alert: CustodyChainObserverMismatch
+      expr: increase(wallet_custody_chain_observer_mismatch_total[10m]) > 0
+      for: 1m
+      labels:
+        severity: critical
+        component: custody
+      annotations:
+        runbook_url: "https://github.com/Levango7/NexusChain/blob/master/docs/money-outlet-boundary.md"
+        summary: "托管链上/账本余额不一致（10min 内 {{ $value }} 次，tier={{ $labels.tier }}, asset={{ $labels.asset }}, direction={{ $labels.direction }}）"
+        description: "只读观察器发现链上余额与账本投影差异超过 min-diff。它不自动修复、不自动创建提案；先核对该 tier 的在途转出/转入、手续费与未入账充值，确认差异仍成立后由人工双人走 ADJUSTMENT。单轮差异可能来自归集/提现在途，但连续出现必须按资金对账事件处理。"
+    - alert: CustodyChainObserverFailure
+      expr: increase(wallet_custody_chain_observer_failure_total[15m]) > 3
+      for: 5m
+      labels:
+        severity: warning
+        component: custody
+      annotations:
+        runbook_url: "https://github.com/Levango7/NexusChain/blob/master/docs/money-outlet-boundary.md"
+        summary: "托管链上观察器连续失败（15min 内 {{ $value }} 次，tier={{ $labels.tier }}, asset={{ $labels.asset }}）"
+        description: "JSON-RPC 读取或账本投影读取失败，观察器可能失明。检查 nexus-core /rpc 可达性、节点健康、网络策略与账本投影行是否存在；观察器关闭时本告警不会触发，需另行确认它确实在运行。"
+    - alert: CustodyChainObserverStale
+      expr: wallet_custody_chain_observer_enabled == 1 unless on(tier, asset) increase(wallet_custody_chain_observer_run_total[15m]) > 0
+      for: 2m
+      labels:
+        severity: warning
+        component: custody
+      annotations:
+        runbook_url: "https://github.com/Levango7/NexusChain/blob/master/docs/money-outlet-boundary.md"
+        summary: "托管链上观察器启用但 15min 内无成功轮次（tier={{ $labels.tier }}, asset={{ $labels.asset }}）"
+        description: "enabled=1 但 run counter 15 分钟内没有增长：可能是调度线程饿死、Bean 未装配、MeterRegistry 缺失，或 RPC/账本持续失败。它不是余额差异结论；先确认 /actuator/prometheus 有 enabled/run 指标，再查调度池与 RPC。该表达式按默认 60s 间隔设计，若 interval-ms 远大于 5min 需同步调整窗口。"
 

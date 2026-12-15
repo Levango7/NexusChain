@@ -10,9 +10,11 @@
 #   （promtool 固定版本与 sha256 见 workflow；测试文件里的 rule_files 用相对
 #    路径 rules.yaml——两者必须放在同一目录运行。）
 #
-# 覆盖口径：规则文件中 27 条告警逐条演练——含 2026-12-13 新增的
-#   CustodyAdjustmentPosted / CustodyAdjustmentLimitHit（trigger / for 边界 /
-#   不触发三态）；注解按 promtool 精确匹配展开 {{ $labels.* }} / {{ $value }}。
+# 覆盖口径：规则文件中 30 条告警逐条演练——含 2026-12-13 新增的
+#   CustodyAdjustmentPosted / CustodyAdjustmentLimitHit，以及 2026-12-15 新增的
+#   CustodyChainObserverMismatch / CustodyChainObserverFailure /
+#   CustodyChainObserverStale（trigger / for 边界 / 不触发三态）；注解按
+#   promtool 精确匹配展开 {{ $labels.* }} / {{ $value }}。
 #   · 阈值触发：条件持续满足 ⇒ 在 for 窗口后触发（含 max() 聚合后标签变少的
 #     BlockchainCoreStalled——exp_labels 按**实际会发出**的标签集断言）；
 #   · 阈值不触发：条件不满足/低于阈值 ⇒ 不触发；
@@ -930,3 +932,73 @@ tests:
         runbook_url: https://github.com/Levango7/NexusChain/blob/master/docs/money-outlet-boundary.md
         summary: 托管 ADJUSTMENT 限额命中（10min 内 1 次，limit=single）
         description: 提案/过账阶段命中单笔、日累计或负余额限制（limit=single|daily|negative_balance）。未动账，但持续命中可能是化整为零试探或限额配置漂移；核对提案人与金额分布。
+
+# ---- 链上托管余额观察器 v1（只读）----
+# mismatch：counter 0x10 1x30，10min 窗口在 17m 时 increase=1；for: 1m 已满足。
+# failure：16m 起累计到 4，15min 窗口在 22m 时仍为 4；for: 5m ⇒ 21m 起触发。
+- name: custody-observer-mismatch-and-failure
+  interval: 1m
+  input_series:
+  - series: wallet_custody_chain_observer_mismatch_total{tier="COLD",asset="NEX",direction="CHAIN_BELOW_LEDGER"}
+    values: 0x10 1x30
+  - series: wallet_custody_chain_observer_failure_total{tier="COLD",asset="NEX"}
+    values: 0x16 4x30
+  alert_rule_test:
+  - eval_time: 9m
+    alertname: CustodyChainObserverMismatch
+    exp_alerts: []
+  - eval_time: 9m
+    alertname: CustodyChainObserverFailure
+    exp_alerts: []
+  - eval_time: 17m
+    alertname: CustodyChainObserverMismatch
+    exp_alerts:
+    - exp_labels:
+        tier: COLD
+        asset: NEX
+        direction: CHAIN_BELOW_LEDGER
+        severity: critical
+        component: custody
+      exp_annotations:
+        runbook_url: https://github.com/Levango7/NexusChain/blob/master/docs/money-outlet-boundary.md
+        summary: 托管链上/账本余额不一致（10min 内 1 次，tier=COLD, asset=NEX, direction=CHAIN_BELOW_LEDGER）
+        description: 只读观察器发现链上余额与账本投影差异超过 min-diff。它不自动修复、不自动创建提案；先核对该 tier 的在途转出/转入、手续费与未入账充值，确认差异仍成立后由人工双人走 ADJUSTMENT。单轮差异可能来自归集/提现在途，但连续出现必须按资金对账事件处理。
+  - eval_time: 20m
+    alertname: CustodyChainObserverFailure
+    exp_alerts: []
+  - eval_time: 22m
+    alertname: CustodyChainObserverFailure
+    exp_alerts:
+    - exp_labels:
+        tier: COLD
+        asset: NEX
+        severity: warning
+        component: custody
+      exp_annotations:
+        runbook_url: https://github.com/Levango7/NexusChain/blob/master/docs/money-outlet-boundary.md
+        summary: 托管链上观察器连续失败（15min 内 4 次，tier=COLD, asset=NEX）
+        description: JSON-RPC 读取或账本投影读取失败，观察器可能失明。检查 nexus-core /rpc 可达性、节点健康、网络策略与账本投影行是否存在；观察器关闭时本告警不会触发，需另行确认它确实在运行。
+
+# ---- 观察器 enabled 但无成功轮次（stale）----
+# enabled=1、无 run counter：unless 左侧保留；for: 2m ⇒ 3m 触发、1m 不触发。
+- name: custody-observer-stale
+  interval: 1m
+  input_series:
+  - series: wallet_custody_chain_observer_enabled{tier="COLD",asset="NEX"}
+    values: 1x30
+  alert_rule_test:
+  - eval_time: 1m
+    alertname: CustodyChainObserverStale
+    exp_alerts: []
+  - eval_time: 3m
+    alertname: CustodyChainObserverStale
+    exp_alerts:
+    - exp_labels:
+        tier: COLD
+        asset: NEX
+        severity: warning
+        component: custody
+      exp_annotations:
+        runbook_url: https://github.com/Levango7/NexusChain/blob/master/docs/money-outlet-boundary.md
+        summary: 托管链上观察器启用但 15min 内无成功轮次（tier=COLD, asset=NEX）
+        description: enabled=1 但 run counter 15 分钟内没有增长：可能是调度线程饿死、Bean 未装配、MeterRegistry 缺失，或 RPC/账本持续失败。它不是余额差异结论；先确认 /actuator/prometheus 有 enabled/run 指标，再查调度池与 RPC。该表达式按默认 60s 间隔设计，若 interval-ms 远大于 5min 需同步调整窗口。

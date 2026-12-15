@@ -310,10 +310,41 @@ UNVERIFIED/EXECUTING 直接返回，绝不二次广播）；新的一次归集�
   `ADJUSTMENT_CONFLICT`，并发唯一键冲突提示用同一 `requestId` 重试；不再落入 500。
 - 启动约束：`enabled=true` 必须同时 `nexus.custody.ledger-mode=true`，否则拒绝启动，
   防止调整分录与直写余额路径并存破坏 `balance = sum(POSTED)`。
-- 观察器（下一阶段）只生成 `PROPOSED` 提案，绝不自动 POSTED；链上差异必须在
-  剔除在途/手续费/未入账充值后仍成立才可提案。
+- **链上余额只读观察器 v1（2026-12-15，默认关闭）**：
+  `nexus.custody.observer.enabled=true` 才启动调度；启用必须同时配置
+  `rpc-url` 与 `platform-address`，且 `nexus.custody.ledger-mode=true`。
+  每轮调用 nexus-core `POST /rpc` 的 `nexus_getBalance`（`params=["<address>"]`，
+  结果为 satoshi 字符串），与账本 **COLD** 投影比较；差异绝对值 ≥ `min-diff`
+  时记 CRITICAL 并递增 `wallet.custody.chain.observer.mismatch`
+  （tag `direction=CHAIN_ABOVE_LEDGER|CHAIN_BELOW_LEDGER`），成功轮次递增 `.run`，
+  异常递增 `.failure`。**不写账本、不建 ADJUSTMENT 提案、不广播交易**。
+  启动校验：`rpc-url` 默认必须 https（仅 `allow-private-network=true` 的集群内
+  RPC 允许 http）、拒绝 userinfo 与 localhost/loopback/私网/保留目标。
+  IP 字面量直接判定；主机名在 observer 启动期与 client 每次发包前解析后判定，
+  解析失败 fail-closed。部署侧仍应加 wallet-service egress NetworkPolicy 白名单：
+  JDK HttpClient 连接时会重新解析 DNS，应用层校验与真正连接之间存在 TOCTOU 窗口。
+  集群内 RPC 必须显式设 `allow-private-network=true`；该开关会放行私网目标，
+  只允许用于受信任的 `nexus-core`。连接/读取超时上限分别为 10s/30s；扫描间隔 ≥10s；
+  `tier` 只允许 `COLD`（HOT 的在途/充值口径未实现，观察 HOT 会假告警）。
+  RPC 响应体上限 64KiB；远端 error 文本去控制字符并截断后才会进日志。
+  不要在 `rpc-url` 内嵌 API key：畸形 URL 的异常不会带原始 URI，但配置本身仍应只放
+  无凭据地址；如需鉴权请在网络层/网关做。
+  已知边界：只支持 NEX 原生资产、单一 RPC 来源、单地址；不是多源共识或资金证明。
+  COLD 投影行必须已初始化（缺失会按 failure 计，不会当成 0 余额）；真实部署前
+  必须用真实 RPC 与真实 COLD 地址演练并确认账本期初口径，否则差异数字没有业务含义。
+  观察器 v1 **不自动提案/不自动修复**；链上差异必须在剔除
+  在途/手续费/未入账充值后仍成立，再由人工双人走 ADJUSTMENT 流程。
+  单源 RPC 读数只是线索：ADJUSTMENT 前必须用第二 RPC、区块高度/哈希或 explorer
+  独立复核，不能只凭本观察器的一条 critical 告警就正向调账。
+  `deploy/k8s/50-prometheus-rules.yaml` 已注册 `CustodyChainObserverMismatch`
+  （critical，10min 内出现即告警）、`CustodyChainObserverFailure`
+  （warning，15min 内 >3 次失败持续 5min）与 `CustodyChainObserverStale`
+  （warning，enabled=1 但 15min 内无成功轮次持续 2min）；**启用前仍必须**确认
+  告警路由/值班接收真实生效，否则观察器失明或差异都只能靠人工查日志发现。
+  观察器随 wallet-service 每个副本各自调度：多副本会重复轮询与重复告警，
+  RPC 负载按副本数线性增长；v1 没有 leader 选举，若要去重需在部署层只开一个副本。
 
-**第二期剩余**：链上余额只读观察器、多资产投影重建、signing 冷签名/adapter。
+**第二期剩余**：多资产投影重建、signing 冷签名/adapter。
 
 **已知边界与 2026-12-06 收口（提现执行改为本地状态机）**：`executeApprovedWithdrawal`
 不再使用 `@GlobalTransactional`。原全局事务对这条链没有提供跨服务原子性——阶段2 的

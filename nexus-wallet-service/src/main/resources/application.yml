@@ -184,6 +184,26 @@ nexus:
       expiry-interval-ms: ${NEX_CUSTODY_ADJUSTMENT_EXPIRY_INTERVAL_MS:300000}
       expiry-initial-delay-ms: ${NEX_CUSTODY_ADJUSTMENT_EXPIRY_INITIAL_DELAY_MS:120000}
 
+    # 链上托管余额观察器 v1（2026-12-15）：只读，默认关闭。
+    # 通过 nexus-core 的 POST /rpc（nexus_getBalance）读取平台托管地址原生 NEX 余额，
+    # 与账本 COLD 投影比较；差异超阈值只记 CRITICAL + metric，不写账本、不建提案、
+    # 不广播交易。启用时必须同时配置 rpc-url 与 platform-address；rpc-url 仅允许
+    # http/https，拒绝 userinfo 与 localhost/loopback/private/reserved 目标
+    # （含启动期 DNS 解析结果）。集群内 RPC（如 http://nexus-core:19585/rpc）
+    # 必须显式把 allow-private-network 置 true；默认 false 是 SSRF 防守。
+    # v1 只支持 tier=COLD：HOT 的在途/充值口径未实现，观察 HOT 会假告警。
+    # v1 只覆盖 NEX 原生资产与单一 RPC 来源，不能替代人工对账。
+    observer:
+      enabled: ${NEX_CUSTODY_OBSERVER_ENABLED:false}
+      tier: ${NEX_CUSTODY_OBSERVER_TIER:COLD}
+      rpc-url: ${NEX_CUSTODY_OBSERVER_RPC_URL:}
+      allow-private-network: ${NEX_CUSTODY_OBSERVER_ALLOW_PRIVATE_NETWORK:false}
+      platform-address: ${NEX_CUSTODY_OBSERVER_PLATFORM_ADDRESS:}
+      min-diff: ${NEX_CUSTODY_OBSERVER_MIN_DIFF:0.00000001}
+      interval-ms: ${NEX_CUSTODY_OBSERVER_INTERVAL_MS:60000}
+      initial-delay-ms: ${NEX_CUSTODY_OBSERVER_INITIAL_DELAY_MS:30000}
+      connect-timeout-ms: ${NEX_CUSTODY_OBSERVER_CONNECT_TIMEOUT_MS:3000}
+      read-timeout-ms: ${NEX_CUSTODY_OBSERVER_READ_TIMEOUT_MS:5000}
 
     # 账本完整性只读监控（2026-12-06）：校验 balance = sum(POSTED entries)。
     # 漂移只记 CRITICAL + metric，绝不自动改余额（修复走人工核对 + ADJUSTMENT）。
