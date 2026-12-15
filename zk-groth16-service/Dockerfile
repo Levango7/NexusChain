@@ -14,7 +14,13 @@ RUN apt-get update -qq && apt-get install -y -qq protobuf-compiler
 COPY . .
 # CI 构建上下文为 repo 根目录，Cargo.toml 在 zk-groth16-service/ 子目录。
 WORKDIR /src/zk-groth16-service
-RUN cargo build --release
+# 2026-12-14：清华 TUNA 的 rustup stable channel 偶发超时/“no release found for
+# 'stable'”。首次失败后回退官方 static.rust-lang.org（GitHub runner 可达）；
+# 本地若官方也不可达则仍失败，行为不变。
+RUN cargo build --release \
+    || { echo "[retry] TUNA rustup 失败，回退官方 static.rust-lang.org"; \
+         unset RUSTUP_DIST_SERVER RUSTUP_UPDATE_ROOT; \
+         cargo build --release; }
 # distroless 运行阶段没有 shell/RUN：/setup 在构建阶段造好（0700）再 COPY，
 # 以保持迁移前的权限位。见运行阶段的属主说明。
 RUN mkdir -p -m 0700 /src/runtime-dirs/setup
