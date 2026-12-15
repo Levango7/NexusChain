@@ -38,7 +38,11 @@ COPY . .
 # feature 的二进制直接拒启（main.rs:301）。此前无 --features 构建的镜像
 # 是"能构建不能跑"的缺陷镜像（kind 冒烟 5dce903 轮 CrashLoop 实证）。
 WORKDIR /app/mpc-engine
-RUN cargo build --release --features tls
+# 2026-12-14：同 zk-groth16-service——TUNA rustup stable 元数据偶发失败时回退官方源。
+RUN cargo build --release --features tls \
+    || { echo "[retry] TUNA rustup 失败，回退官方 static.rust-lang.org"; \
+         unset RUSTUP_DIST_SERVER RUSTUP_UPDATE_ROOT; \
+         cargo build --release --features tls; }
 # distroless 运行阶段没有 shell，也没有 RUN：挂载约定目录必须在本阶段造好再 COPY。
 # 见运行阶段的权限注释。
 RUN mkdir -p /app/runtime-dirs/app/data/sessions \

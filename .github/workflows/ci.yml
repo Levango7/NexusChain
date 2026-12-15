@@ -483,7 +483,35 @@ jobs:
         run: bash scripts/check-license-headers.sh
 
       - name: 编译 (compileJava + compileTestJava)
-        run: ./gradlew compileJava compileTestJava --no-daemon
+        # 2026-12-14：本步骤在临时 runner 上多次出现「零输出跑满 60 分钟 job 超时」
+        # （#878/#886 实测；同命令正常 4–7 分钟）。给每次尝试封顶 12 分钟：
+        # 超时只重试一次，真实编译错误不重试、原样判红。
+        timeout-minutes: 30
+        run: |
+          ATTEMPTS=2
+          OUT=/tmp/compile.log
+          i=0
+          while [ "$i" -lt "$ATTEMPTS" ]; do
+            i=$((i + 1))
+            rc=0
+            timeout 720 ./gradlew compileJava compileTestJava --no-daemon >"$OUT" 2>&1 || rc=$?
+            if [ "$rc" -eq 0 ]; then
+              tail -20 "$OUT"
+              exit 0
+            fi
+            if [ "$rc" -eq 124 ]; then
+              echo "::warning::编译在 720s 内未完成（第 ${i}/${ATTEMPTS} 次尝试）"
+              tail -60 "$OUT"
+              if [ "$i" -lt "$ATTEMPTS" ]; then
+                sleep 30
+              fi
+            else
+              tail -100 "$OUT"
+              exit "$rc"
+            fi
+          done
+          echo "::error::编译连续两次在 720s 内未完成——按基础设施挂起处理，保留日志供归因"
+          exit 1
 
       # 测试体系中期建设（2026-08-30）：test → check（含覆盖率门禁）。
       # check 隐含 test + jacocoTestCoverageVerification（根 build.gradle 已全局
