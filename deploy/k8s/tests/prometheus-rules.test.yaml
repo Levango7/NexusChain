@@ -10,11 +10,9 @@
 #   （promtool 固定版本与 sha256 见 workflow；测试文件里的 rule_files 用相对
 #    路径 rules.yaml——两者必须放在同一目录运行。）
 #
-# 覆盖口径：规则文件中 24 条既有告警逐条演练——2026-12-13 新增的 2 条
-#   ADJUSTMENT 规则（CustodyAdjustmentPosted / CustodyAdjustmentLimitHit）暂未
-#   纳入本文件；其语法由同一 CI 的 promtool check rules 覆盖，counter 语义由
-#   CustodyAdjustmentService 的指标名/标签实现与代码评审覆盖。补测试时需按
-#   promtool 精确注解规则展开 {{ $labels.* }} / {{ $value }}。
+# 覆盖口径：规则文件中 27 条告警逐条演练——含 2026-12-13 新增的
+#   CustodyAdjustmentPosted / CustodyAdjustmentLimitHit（trigger / for 边界 /
+#   不触发三态）；注解按 promtool 精确匹配展开 {{ $labels.* }} / {{ $value }}。
 #   · 阈值触发：条件持续满足 ⇒ 在 for 窗口后触发（含 max() 聚合后标签变少的
 #     BlockchainCoreStalled——exp_labels 按**实际会发出**的标签集断言）；
 #   · 阈值不触发：条件不满足/低于阈值 ⇒ 不触发；
@@ -892,3 +890,43 @@ tests:
   - eval_time: 20m
     alertname: ReconciliationAdjustmentOverLimit
     exp_alerts: []
+# ---- 托管账本 ADJUSTMENT（D Phase 2 v1）----
+# counter 用 `0x10 1x30`：第 11 分钟起事件累加；for: 1m 在 11m+ 满足，
+# 17m 取 10min 窗口（[7m,17m]）余量，increase=1（与 reconciliation 用例同型）。
+- name: custody-adjustment-posted-and-limit
+  interval: 1m
+  input_series:
+  - series: nexus_custody_adjustment_posted_total{tier="HOT",reason="CHAIN_RECON"}
+    values: 0x10 1x30
+  - series: nexus_custody_adjustment_limit_exceeded_total{limit="single"}
+    values: 0x10 1x30
+  alert_rule_test:
+  - eval_time: 9m
+    alertname: CustodyAdjustmentPosted
+    exp_alerts: []
+  - eval_time: 9m
+    alertname: CustodyAdjustmentLimitHit
+    exp_alerts: []
+  - eval_time: 17m
+    alertname: CustodyAdjustmentPosted
+    exp_alerts:
+    - exp_labels:
+        tier: HOT
+        reason: CHAIN_RECON
+        severity: critical
+        component: custody
+      exp_annotations:
+        runbook_url: https://github.com/Levango7/NexusChain/blob/master/docs/money-outlet-boundary.md
+        summary: 托管账本 ADJUSTMENT 已过账（10min 内 1 笔，tier=HOT, reason=CHAIN_RECON）
+        description: CustodyAdjustmentService 在 10 分钟内写入了 ADJUSTMENT 分录并更新了投影余额。这是可凭空增加/减少托管账面资金的路径（正向仅 CHAIN_RECON + 双 ADMIN 双签）。立即核对提案 requestId、evidenceRef、双签审批人与链上/对账证据；若无法解释，按资金安全事件处置。
+  - eval_time: 17m
+    alertname: CustodyAdjustmentLimitHit
+    exp_alerts:
+    - exp_labels:
+        limit: single
+        severity: warning
+        component: custody
+      exp_annotations:
+        runbook_url: https://github.com/Levango7/NexusChain/blob/master/docs/money-outlet-boundary.md
+        summary: 托管 ADJUSTMENT 限额命中（10min 内 1 次，limit=single）
+        description: 提案/过账阶段命中单笔、日累计或负余额限制（limit=single|daily|negative_balance）。未动账，但持续命中可能是化整为零试探或限额配置漂移；核对提案人与金额分布。
