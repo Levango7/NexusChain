@@ -3,8 +3,11 @@ package org.nexus.gateway.event.sourcing;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import org.nexus.gateway.event.outbox.OutboxEventWriter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.kafka.core.KafkaTemplate;
@@ -58,14 +61,34 @@ public class KafkaEventStore implements EventStore {
     /** 等待 Kafka ack 的上限（毫秒），超时即取消发送并失败返回。 */
     private final long ackTimeoutMs;
 
+    /** outbox 补偿写入器；不启用补偿时为 {@code null}。 */
+    private final ObjectProvider<OutboxEventWriter> outboxWriterProvider;
+
+    /** {@code nexus.event-sourcing.outbox.enabled}（默认 true）：发布失败时落 outbox 而非抛异常。 */
+    private final boolean outboxEnabled;
+
+    @Autowired
     public KafkaEventStore(KafkaTemplate<String, String> kafkaTemplate,
                            @Value("${nexus.event-sourcing.kafka.wait-for-ack:true}") boolean waitForAck,
-                           @Value("${nexus.event-sourcing.kafka.ack-timeout-ms:5000}") long ackTimeoutMs) {
+                           @Value("${nexus.event-sourcing.kafka.ack-timeout-ms:5000}") long ackTimeoutMs,
+                           ObjectProvider<OutboxEventWriter> outboxWriterProvider,
+                           @Value("${nexus.event-sourcing.outbox.enabled:true}") boolean outboxEnabled) {
         this.kafkaTemplate = kafkaTemplate;
         this.waitForAck = waitForAck;
         this.ackTimeoutMs = ackTimeoutMs;
+        this.outboxWriterProvider = outboxWriterProvider;
+        this.outboxEnabled = outboxEnabled;
         this.objectMapper = new ObjectMapper();
         this.objectMapper.registerModule(new JavaTimeModule());
+    }
+
+    /**
+     * 兼容构造器：不启用 outbox 补偿，发布失败直接抛 {@link EventStoreException}。
+     */
+    public KafkaEventStore(KafkaTemplate<String, String> kafkaTemplate,
+                           boolean waitForAck,
+                           long ackTimeoutMs) {
+        this(kafkaTemplate, waitForAck, ackTimeoutMs, null, false);
     }
 
     @Override
@@ -74,11 +97,15 @@ public class KafkaEventStore implements EventStore {
             throw new IllegalArgumentException("event must not be null");
         }
         String payload = serialize(event);
-        send(event.getAggregateId(), payload);
+        try {
+            send(event.getAggregateId(), payload);
+        } catch (RuntimeException publishFailure) {
+            compensate(event, publishFailure);
+        }
     }
 
     /**
-     * 单条事件的 Kafka 发送路径。
+     * 单条事件的 Kafka 发送路径（{@link #append} 与 outbox 重发共用）。
      *
      * @param aggregateId 分区键，保证同一聚合根事件落同一分区、有序
      * @param payload     事件 JSON 载荷
@@ -114,6 +141,32 @@ public class KafkaEventStore implements EventStore {
         } catch (RuntimeException e) {
             throw new EventStoreException("Failed to append event to Kafka: " + e.getMessage(), e);
         }
+    }
+
+    /**
+     * 发布失败补偿：开关开启且 writer 可用时落 outbox 并正常返回，否则维持抛异常语义。
+     */
+    private void compensate(PaymentEvent event, RuntimeException publishFailure) {
+        OutboxEventWriter writer = outboxWriterProvider == null ? null : outboxWriterProvider.getIfAvailable();
+        if (outboxEnabled && writer != null) {
+            try {
+                writer.write(event);
+                log.warn("Kafka 发布失败，事件已落入 outbox 待补偿重发: eventId={}, aggregateId={}, version={}, "
+                                + "eventType={}, cause={}",
+                        event.getEventId(), event.getAggregateId(), event.getVersion(), event.getEventType(),
+                        publishFailure.getMessage());
+                return;
+            } catch (RuntimeException outboxFailure) {
+                log.error("Kafka 发布失败且 outbox 补偿写入失败: eventId={}, aggregateId={}, version={}",
+                        event.getEventId(), event.getAggregateId(), event.getVersion(), outboxFailure);
+                throw new EventStoreException("Failed to append event to Kafka and to outbox: "
+                        + publishFailure.getMessage(), publishFailure);
+            }
+        }
+        if (publishFailure instanceof EventStoreException) {
+            throw (EventStoreException) publishFailure;
+        }
+        throw new EventStoreException("Failed to append event to Kafka: " + publishFailure.getMessage(), publishFailure);
     }
 
     @Override

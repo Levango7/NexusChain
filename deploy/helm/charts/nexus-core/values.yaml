@@ -55,6 +55,13 @@ resources:
     memory: "2Gi"
     cpu: "2000m"
 
+# -- PodDisruptionBudget（默认关闭：非 prod 环境副本少，强制预算会阻塞节点维护）
+#    形状与 nexus-gateway 一致；minAvailable / maxUnavailable 二选一，优先 minAvailable。
+pdb:
+  enabled: false
+  minAvailable: ""
+  maxUnavailable: ""
+
 # -- Prometheus 抓取（PLAN-002 后续 2026-09-07）：
 # 应用侧已暴露 /actuator/prometheus（actuator + micrometer，同 19585 端口）；
 # 启用条件 = 本开关 AND global.serviceMonitor.enabled（与 gateway 等 6 chart 一致）。
