@@ -22,7 +22,7 @@ RUN mkdir -p /var/log/nexus && \
     chown -R 65532:65532 /var/log/nexus
 
 # === runtime (distroless nonroot) ===
-FROM gcr.io/distroless/java17-debian13:nonroot@sha256:cbbf140705ea2bd2157840d713ba54fe3435e84223aa450c6a8c2fec69fd8409
+FROM gcr.io/distroless/java17-debian13:nonroot@sha256:fa16142bae7480e63a51927637acfcdc33d4c6fc6357a9db3de13feeec9fc0ac
 WORKDIR /app
 COPY --from=jar-select /app.jar app.jar
 COPY --chown=nonroot:nonroot --from=dir-builder /var/log/nexus /var/log/nexus
