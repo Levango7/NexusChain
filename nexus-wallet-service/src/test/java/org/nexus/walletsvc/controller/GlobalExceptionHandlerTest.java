@@ -1,0 +1,90 @@
+package org.nexus.walletsvc.controller;
+
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.security.authorization.AuthorizationDeniedException;
+import org.springframework.web.bind.MissingServletRequestParameterException;
+
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+
+/**
+ * 全局异常处理器单测。
+ *
+ * <p>背景（2026-12-17 真实服务契约测试发现）：</p>
+ * <ul>
+ *   <li>人工核对不存在/不可核对的提现单抛 {@link IllegalStateException}，
+ *       此前被兜底吞成 500「Internal error」；</li>
+ *   <li>方法级 {@code @PreAuthorize} 拒绝后抛的 {@code AuthorizationDeniedException}
+ *       同样被吞成 500，导致「没权限」与「服务故障」无法区分。</li>
+ * </ul>
+ * <p>这里锁定状态码映射，避免将来新增 handler 时又退回 500。</p>
+ */
+class GlobalExceptionHandlerTest {
+
+    private final GlobalExceptionHandler handler = new GlobalExceptionHandler();
+
+    /** 取出响应体里的 error 文案（形状为 {"error": "..."}）。 */
+    private String bodyOf(ResponseEntity<Object> response) {
+        Object body = response.getBody();
+        assertNotNull(body, "错误响应必须有 body");
+        return String.valueOf(((Map<?, ?>) body).get("error"));
+    }
+
+    @Test
+    @DisplayName("IllegalStateException → 409，且保留可读原因（不再吞成 500）")
+    void illegalState_mapsTo409() {
+        ResponseEntity<Object> response = handler.handleIllegalState(
+                new IllegalStateException("withdrawal is not reconcilable: status=EXECUTED"));
+
+        assertEquals(HttpStatus.CONFLICT, response.getStatusCode());
+        assertEquals("withdrawal is not reconcilable: status=EXECUTED", bodyOf(response));
+    }
+
+    @Test
+    @DisplayName("AuthorizationDeniedException（@PreAuthorize 拒绝）→ 403")
+    void authorizationDenied_mapsTo403() {
+        ResponseEntity<Object> response = handler.handleAccessDenied(
+                new AuthorizationDeniedException("Access Denied"));
+
+        assertEquals(HttpStatus.FORBIDDEN, response.getStatusCode());
+        assertEquals("权限不足：当前身份无权执行该操作", bodyOf(response));
+    }
+
+    @Test
+    @DisplayName("IllegalArgumentException → 400，保留原因")
+    void illegalArgument_mapsTo400() {
+        ResponseEntity<Object> response = handler.handleIllegalArg(
+                new IllegalArgumentException("approvalId is required"));
+
+        assertEquals(HttpStatus.BAD_REQUEST, response.getStatusCode());
+        assertEquals("approvalId is required", bodyOf(response));
+    }
+
+    @Test
+    @DisplayName("缺少请求参数 → 400，并指出参数名")
+    void missingParam_mapsTo400() {
+        ResponseEntity<Object> response = handler.handleMissingParam(
+                new MissingServletRequestParameterException("approvalId", "String"));
+
+        assertEquals(HttpStatus.BAD_REQUEST, response.getStatusCode());
+        assertEquals("Missing parameter: approvalId", bodyOf(response));
+    }
+
+    @Test
+    @DisplayName("未知异常 → 500，且不把堆栈/内部信息泄漏给调用方")
+    void generic_mapsTo500WithoutLeak() {
+        ResponseEntity<Object> response = handler.handleGeneric(
+                new RuntimeException("jdbc connection refused: password=secret"));
+
+        assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, response.getStatusCode());
+        String message = bodyOf(response);
+        assertEquals("Internal error", message);
+        assertFalse(message.contains("password"), "兜底响应不得泄漏内部信息");
+    }
+}

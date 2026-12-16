@@ -104,6 +104,12 @@ liveDescribe(
         // 200 说明不存在的单号也被「裁决成功」，属于资金安全的严重缺陷
         expect(res.status, "reconcile 对不存在的单号返回了 200").not.toBe(200);
         expect(res.status).toBeGreaterThanOrEqual(400);
+        // 500 说明异常没被映射（2026-12-17 实测曾把所有情况吞成 500「Internal error」）：
+        // 4xx 才代表「参数/状态/权限」被正确分类
+        expect(
+          res.status,
+          `reconcile 失败被吞成 500（异常未映射）：${text.slice(0, 200)}`,
+        ).toBeLessThan(500);
 
         // 必须是结构化错误体：含 code 或 message（证明不是被网关吞掉/改写成 HTML）
         const body = (parsed ?? {}) as { code?: unknown; message?: unknown; error?: unknown };

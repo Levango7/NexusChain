@@ -4,6 +4,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -60,6 +61,34 @@ public class GlobalExceptionHandler {
     public ResponseEntity<Object> handleIllegalArg(IllegalArgumentException e) {
         log.warn("Illegal argument: {}", e.getMessage());
         return error(HttpStatus.BAD_REQUEST, e.getMessage());
+    }
+
+    /**
+     * 状态冲突（409）。
+     *
+     * <p>2026-12-17 实测发现：人工核对一个不存在/不可核对的提现单时抛
+     * {@link IllegalStateException}，被兜底处理器吞成 500「Internal error」，
+     * 运营无法区分「单号状态不对」与「服务故障」（且 500 会污染错误率告警）。
+     * 语义上属于「当前资源状态不允许该操作」，用 409 更准确。</p>
+     */
+    @ExceptionHandler(IllegalStateException.class)
+    public ResponseEntity<Object> handleIllegalState(IllegalStateException e) {
+        log.warn("Illegal state: {}", e.getMessage());
+        return error(HttpStatus.CONFLICT, e.getMessage());
+    }
+
+    /**
+     * 权限不足（403）。
+     *
+     * <p>2026-12-17 实测发现：方法级 {@code @PreAuthorize} 拒绝后抛出的
+     * {@code AuthorizationDeniedException}（继承自 {@link AccessDeniedException}）
+     * 被兜底处理器接住，返回 500「Internal error」——客户端无法区分「没权限」和
+     * 「服务故障」，BFF/前端也只能按系统错误处理。</p>
+     */
+    @ExceptionHandler(AccessDeniedException.class)
+    public ResponseEntity<Object> handleAccessDenied(AccessDeniedException e) {
+        log.warn("Access denied: {}", e.getMessage());
+        return error(HttpStatus.FORBIDDEN, "权限不足：当前身份无权执行该操作");
     }
 
     /** 兜底（500）：堆栈只进服务端日志。 */
