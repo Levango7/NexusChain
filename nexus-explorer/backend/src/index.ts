@@ -299,14 +299,17 @@ const WALLET_SERVICE_JWT = process.env.WALLET_SERVICE_JWT ?? "";
  * 审批会话配置（受控审批方案）。
  *
  * <ul>
- *   <li>`WALLET_OPERATOR_TOKEN`：运维在受控终端持有的引导令牌，只用于换取短期审批会话；</li>
- *   <li>`WALLET_JWT_SECRET`：与 wallet-service 共享的 HS256 密钥，仅用于给已校验的
- *       审批人签发 2 分钟短期 JWT（sub=审批人），让审计记录指向真实的人而不是服务账号。</li>
+ *   <li>`WALLET_OPERATOR_TOKEN`：运维在受控终端持有的引导令牌。生产必须显式配置；
+ *       非生产环境回落固定的 dev 值，便于本地联调（与 docker-compose 的 dev 密钥同风格）；</li>
+ *   <li>`WALLET_JWT_SECRET`：与 wallet-service 共享的 HS256 密钥。默认复用部署里已有的
+ *       `JWT_SECRET`（gateway/signing/wallet 共用同一把），无需新增变量；</li>
  * </ul>
  * 两者缺失时审批会话返回 503，页面保持只读。
  */
-const WALLET_OPERATOR_TOKEN = process.env.WALLET_OPERATOR_TOKEN ?? "";
-const WALLET_JWT_SECRET = process.env.WALLET_JWT_SECRET ?? "";
+const WALLET_OPERATOR_TOKEN =
+  process.env.WALLET_OPERATOR_TOKEN ??
+  (process.env.NODE_ENV === "production" ? "" : "nexus-dev-operator-token");
+const WALLET_JWT_SECRET = process.env.WALLET_JWT_SECRET ?? process.env.JWT_SECRET ?? "";
 
 /** 只读端点白名单（路径相对 `/api/v1/wallet`）。 */
 const WALLET_READ_ROUTES: ReadonlyArray<{ method: string; path: string }> = [
