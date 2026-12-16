@@ -17,6 +17,9 @@ case "$MODULE" in
   nexus-wallet-service)
     GRADLE_TASK=":nexus-wallet-service:bootJar"
     ;;
+  nexus-bridge)
+    GRADLE_TASK=":nexus-bridge:bootJar"
+    ;;
   *)
     echo "unsupported prebuilt module: $MODULE" >&2
     exit 2

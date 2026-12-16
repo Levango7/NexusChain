@@ -22,11 +22,12 @@ if [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
   fi
   CACHE_SCOPE="security-scan-$MODULE"
   DOCKERFILE="./$MODULE/Dockerfile"
-  # 2026-12-13/14: signing/gateway/wallet 的 Docker 冷缓存依赖解析在 CI 上 >150 分钟；
-  # 宿主机有 setup-java 的持久 Gradle cache，先构建 fat jar，再用不做 Gradle 的
-  # prebuilt Dockerfile。Security job 必须在调用本脚本前 setup-java(cache: gradle)。
+  # 2026-12-13/14/16: signing/gateway/wallet/bridge 的 Docker 冷缓存依赖解析在 CI 上
+  # >90–150 分钟；宿主机有 setup-java 的持久 Gradle cache，先构建 fat jar，再用
+  # 不做 Gradle 的 prebuilt Dockerfile。Security job 必须在调用本脚本前
+  # setup-java(cache: gradle)。
   case "$MODULE" in
-    nexus-signing-service|nexus-gateway|nexus-wallet-service)
+    nexus-signing-service|nexus-gateway|nexus-wallet-service|nexus-bridge)
       echo "Building $MODULE bootJar on host (setup-java Gradle cache)"
       bash scripts/build-prebuilt-jar.sh "$MODULE"
       DOCKERFILE="./$MODULE/Dockerfile.prebuilt"

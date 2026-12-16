@@ -1,0 +1,33 @@
+# syntax=docker/dockerfile:1
+# ============================================================================
+# CI-only nexus-bridge image: consumes a jar built on the runner.
+#
+# The Gradle-in-Docker deps layer hit the 90-minute job timeout on the
+# 2026-12-16 master run after a cold cache. Use the same proven host-build
+# pattern as signing/gateway/wallet: setup-java's Gradle cache builds the
+# boot jar, Docker only selects and packages it.
+#
+# Production/local builds should keep using ./Dockerfile.
+# Keep the runtime stage identical to ./Dockerfile.
+# ============================================================================
+
+# scripts/build-prebuilt-jar.sh stages the boot jar here.
+FROM busybox:1.36.1 AS jar-select
+COPY .ci-artifacts/nexus-bridge/app.jar /app.jar
+
+# === directory builder（与 ./Dockerfile 同口径） ===
+FROM busybox:1.36.1 AS dir-builder
+RUN mkdir -p /var/log/nexus && \
+    touch /var/log/nexus/.keep && \
+    chown -R 65532:65532 /var/log/nexus
+
+# === runtime (distroless nonroot) ===
+FROM gcr.io/distroless/java17-debian13:nonroot@sha256:fa16142bae7480e63a51927637acfcdc33d4c6fc6357a9db3de13feeec9fc0ac
+WORKDIR /app
+COPY --from=jar-select /app.jar app.jar
+COPY --chown=nonroot:nonroot --from=dir-builder /var/log/nexus /var/log/nexus
+COPY --from=busybox:1.36.1 /bin/busybox /busybox
+
+EXPOSE 8084
+
+ENTRYPOINT ["java", "-XX:+UseContainerSupport", "-XX:MaxRAMPercentage=75.0", "-jar", "app.jar"]
