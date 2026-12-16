@@ -102,6 +102,15 @@ public class BridgeServiceImpl implements BridgeService {
     /** 幂等键有效期：24 小时。 */
     private static final long IDEMPOTENCY_TTL_SECONDS = 86_400L;
 
+    /**
+     * 源链入账验证器（P0 修复：桥不验源链）。
+     *
+     * <p>{@code required = false}：单测/嵌入式装配不注入时保持历史行为；
+     * Spring 运行时恒装配，lock/burn 落库前强制校验源链回执。</p>
+     */
+    @Autowired(required = false)
+    private org.nexus.bridge.verification.SourceChainVerifier sourceChainVerifier;
+
     /** 幂等操作类型常量。 */
     private static final String OP_LOCK = "LOCK";
     private static final String OP_MINT = "MINT";
@@ -247,6 +256,11 @@ public class BridgeServiceImpl implements BridgeService {
 
                 requireState(BridgeState.ACTIVE, "LOCK requires ACTIVE bridge");
                 validateAmount(request.getAmount());
+
+                // P0：入账前校验源链回执（交易成功 / 桥合约 / 确认数 / Locked 事件参数）
+                if (sourceChainVerifier != null) {
+                    sourceChainVerifier.verifyLock(request);
+                }
 
                 // P1-F2：sourceTxHash 去重，防止中继者重放同一笔源链 lock 导致双倍 mint
                 if (txRepository.findBySourceTxHash(request.getSourceTxHash()).isPresent()) {
@@ -422,6 +436,11 @@ public class BridgeServiceImpl implements BridgeService {
                 if (bridgeState.get() == BridgeState.EMERGENCY_STOP)
                     throw new BridgeException("Bridge is EMERGENCY_STOP, all operations forbidden");
                 validateAmount(request.getAmount());
+
+                // P0：入账前校验销毁链回执（交易成功 / 桥合约 / 确认数 / Burned 事件参数）
+                if (sourceChainVerifier != null) {
+                    sourceChainVerifier.verifyBurn(request);
+                }
 
                 // P1-F2：sourceTxHash 去重，防止中继者重放同一笔源链 burn 导致双倍 unlock
                 if (txRepository.findBySourceTxHash(request.getSourceTxHash()).isPresent()) {

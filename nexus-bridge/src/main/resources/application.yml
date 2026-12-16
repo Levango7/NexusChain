@@ -155,6 +155,12 @@ nexus:
     large-amount-threshold: 10000000000
     source-chain-id: nexus
     target-chain-id: ethereum
+    # P0：源链入账验证。lock/burn 落库前按 sourceTxHash 拉取源链回执，校验
+    # 交易成功、目标为桥合约、确认数达标、事件（Locked/Burned）参数与请求一致。
+    # 生产必须保持 true（默认）；仅无真实链的本地/沙箱环境允许关闭。
+    source-verification:
+      enabled: ${BRIDGE_SOURCE_VERIFICATION_ENABLED:true}
+      min-confirmations: ${BRIDGE_SOURCE_MIN_CONFIRMATIONS:12}
     # 验证者公钥白名单（Ed25519 X.509 DER 十六进制，条目即签名者 ID）。
     # 2026-08-06 起 MINT/UNLOCK 强制逐签验签：签名者 ID 必须在白名单中，
     # 且签名必须为该公钥对确定性载荷（chainId|txId|amount|targetAddress|timestamp

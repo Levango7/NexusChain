@@ -140,7 +140,9 @@ const CrossChainPage: React.FC = () => {
             {transfers.map((tx) => (
               <div key={tx.txId} className="bg-surface border border-border rounded-lg px-4 py-3">
                 <div className="flex items-center justify-between gap-3">
-                  <span className="text-accent font-mono text-sm truncate">{orDash(tx.txId)}</span>
+                  <span className="text-accent font-mono text-sm truncate min-w-0">
+                    {orDash(tx.txId)}
+                  </span>
                   <Badge tone={STATUS_TONE[tx.status] ?? "neutral"}>
                     {t(`crosschain.status.${tx.status}`, { defaultValue: tx.status })}
                   </Badge>
@@ -154,7 +156,7 @@ const CrossChainPage: React.FC = () => {
                   </span>
                 </div>
                 <div className="flex items-center justify-between gap-3 mt-1">
-                  <span className="text-xs text-muted truncate">
+                  <span className="text-xs text-muted truncate min-w-0">
                     {orDash(tx.from)} → {orDash(tx.to)}
                   </span>
                   <span className="text-xs font-medium text-success shrink-0">

@@ -130,6 +130,11 @@ nexus:
       # HS256 共享密钥（≥32 字节）。生产环境必须通过 JWT_SECRET 环境变量注入。
       # 未配置时 SecurityConfig 会以 fail-closed 模式启动（所有 /api/** 端点拒绝请求）。
       secret: ${JWT_SECRET:}
+  # === P0：生产禁止 FROZEN 伪签名回退 ===
+  # true 仅用于无 MPC 集群的本地/沙箱演示：真实引擎不可用时回退 skeleton 记账。
+  # 生产必须 false（默认）：引擎不可用即拒绝签名，而不是产出无法上链的伪签名。
+  mpc:
+    allow-skeleton: ${NEX_MPC_ALLOW_SKELETON:false}
   # === P2-F1：私钥操作审计日志配置 ===
   # AuditLogService 将所有涉及私钥访问、签名、MPC 操作的安全事件
   # 写入专用 logger nexus.audit（logback-spring.xml 配置独立 appender

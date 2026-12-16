@@ -153,6 +153,18 @@ const OrchestrationDashboard: React.FC = () => {
     rules: t("orchestration.tabRules"),
   };
 
+  /** WAI-ARIA Tabs 键盘交互：左右方向键循环切换并移动焦点。 */
+  const handleTabKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+    e.preventDefault();
+    const idx = TABS.indexOf(tab as (typeof TABS)[number]);
+    const nextIdx =
+      e.key === "ArrowRight" ? (idx + 1) % TABS.length : (idx - 1 + TABS.length) % TABS.length;
+    const next = TABS[nextIdx];
+    setTab(next);
+    document.getElementById(`tab-${next}`)?.focus();
+  };
+
   return (
     <div className="min-h-screen bg-bg text-fg">
       <PageHeader maxWidth="max-w-6xl" innerClassName="justify-between gap-4">
@@ -168,13 +180,20 @@ const OrchestrationDashboard: React.FC = () => {
             {t("orchestration.title")}
           </span>
         </div>
-        <div className="flex gap-1 shrink-0" role="tablist" aria-label={t("orchestration.title")}>
+        <div
+          className="flex gap-1 shrink-0"
+          role="tablist"
+          aria-label={t("orchestration.title")}
+          onKeyDown={handleTabKeyDown}
+        >
           {TABS.map((tabName) => (
             <button
               key={tabName}
+              id={`tab-${tabName}`}
               type="button"
               role="tab"
               aria-selected={tab === tabName}
+              aria-controls={`tabpanel-${tabName}`}
               onClick={() => setTab(tabName)}
               className={`px-3 py-1.5 rounded-sm text-xs font-medium transition-colors duration-base ease-standard focus:outline-none focus-visible:shadow-focus ${
                 tab === tabName
@@ -191,7 +210,10 @@ const OrchestrationDashboard: React.FC = () => {
       <main className="max-w-6xl mx-auto px-4 py-6">
         {/* Explicit auth-required banner (replaces silent .catch(() => ({ data: [] }))). */}
         {error.kind === "auth" && (
-          <div className="mb-6 px-4 py-3 rounded-md border border-warn/60 bg-warn/10 text-warn text-sm flex items-center justify-between gap-3">
+          <div
+            role="alert"
+            className="mb-6 px-4 py-3 rounded-md border border-warn/60 bg-warn/10 text-warn text-sm flex items-center justify-between gap-3"
+          >
             <span className="flex items-center gap-2">
               <ShieldAlert size={16} strokeWidth={2} aria-hidden="true" />
               {error.message}
@@ -207,7 +229,10 @@ const OrchestrationDashboard: React.FC = () => {
 
         {/* Generic network/transport error banner. */}
         {error.kind === "network" && (
-          <div className="mb-6 px-4 py-3 rounded-md border border-danger/60 bg-danger/10 text-danger text-sm flex items-center gap-2">
+          <div
+            role="alert"
+            className="mb-6 px-4 py-3 rounded-md border border-danger/60 bg-danger/10 text-danger text-sm flex items-center gap-2"
+          >
             <AlertTriangle size={16} strokeWidth={2} aria-hidden="true" />
             {error.message}
           </div>
@@ -220,7 +245,12 @@ const OrchestrationDashboard: React.FC = () => {
         )}
 
         {!loading && tab === "payments" && (
-          <div className="space-y-2">
+          <div
+            role="tabpanel"
+            id="tabpanel-payments"
+            aria-labelledby="tab-payments"
+            className="space-y-2"
+          >
             <h2 className="text-sm font-semibold text-fg-2 uppercase tracking-caps mb-3">
               {t("orchestration.recentPayments")}
             </h2>
@@ -253,7 +283,12 @@ const OrchestrationDashboard: React.FC = () => {
         )}
 
         {!loading && tab === "connectors" && (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div
+            role="tabpanel"
+            id="tabpanel-connectors"
+            aria-labelledby="tab-connectors"
+            className="grid grid-cols-1 md:grid-cols-2 gap-4"
+          >
             <h2 className="text-sm font-semibold text-fg-2 uppercase tracking-caps col-span-full mb-1">
               {t("orchestration.connectors")}
             </h2>
@@ -263,7 +298,9 @@ const OrchestrationDashboard: React.FC = () => {
             {connectors.map((c) => (
               <div key={c.id} className="bg-surface border border-border rounded-lg p-4">
                 <div className="flex items-center justify-between gap-3">
-                  <span className="font-medium text-sm text-fg truncate">{c.display_name}</span>
+                  <span className="font-medium text-sm text-fg truncate min-w-0">
+                    {c.display_name}
+                  </span>
                   <Badge tone={c.active ? "success" : "neutral"} icon={null}>
                     {c.active
                       ? t("orchestration.connectorStateActive")
@@ -289,7 +326,12 @@ const OrchestrationDashboard: React.FC = () => {
         )}
 
         {!loading && tab === "rules" && (
-          <div className="space-y-2">
+          <div
+            role="tabpanel"
+            id="tabpanel-rules"
+            aria-labelledby="tab-rules"
+            className="space-y-2"
+          >
             <h2 className="text-sm font-semibold text-fg-2 uppercase tracking-caps mb-3">
               {t("orchestration.routingRules")}
             </h2>
@@ -299,7 +341,7 @@ const OrchestrationDashboard: React.FC = () => {
             {rules.map((r) => (
               <div key={r.id} className="bg-surface border border-border rounded-lg px-4 py-3">
                 <div className="flex items-center justify-between gap-3">
-                  <span className="text-sm font-medium text-fg truncate">{r.name}</span>
+                  <span className="text-sm font-medium text-fg truncate min-w-0">{r.name}</span>
                   <Badge tone="primary" icon={null}>
                     {r.strategy}
                   </Badge>

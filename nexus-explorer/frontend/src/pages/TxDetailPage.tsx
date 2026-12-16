@@ -64,6 +64,16 @@ const TxDetailPage: React.FC = () => {
   const statusTone: BadgeTone =
     tx.status === "success" ? "success" : tx.status === "failed" ? "danger" : "warning";
 
+  // 状态枚举走 i18n，避免中文界面直接暴露 success/failed 等后端枚举。
+  const statusLabel =
+    tx.status === "success"
+      ? t("tx.statusSuccess")
+      : tx.status === "failed"
+        ? t("tx.statusFailed")
+        : tx.status === "pending"
+          ? t("tx.statusPending")
+          : t("tx.statusUnknown", { status: orDash(tx.status) });
+
   // 字段与后端 toRpcTransaction 严格对齐（2026-09-16 审查 P0/P1 修复）：
   // 已移除 type / typeName / fee / nonce —— core 的 JSON-RPC 桥接不返回这些字段。
   // 此前 `{tx.fee} NEX` 因 React 把 undefined 渲染为空串，页面显示为
@@ -73,7 +83,7 @@ const TxDetailPage: React.FC = () => {
     [
       t("tx.status"),
       <Badge tone={statusTone} outlined>
-        {String(orDash(tx.status)).toUpperCase()}
+        {statusLabel}
       </Badge>,
     ],
     [

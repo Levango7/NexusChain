@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { Link } from "react-router-dom";
 import { ArrowLeft, Eye, EyeOff, CheckCircle2, AlertCircle, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -48,6 +48,17 @@ const Settings: React.FC = () => {
   // 清除凭证是破坏性操作（清空后需重新输入 API Key/Secret），故加二次确认。
   const [confirmClearOpen, setConfirmClearOpen] = useState<boolean>(false);
 
+  /** "已保存"提示的定时器；卸载时必须清理，避免对已卸载组件 setState。 */
+  const savedTimerRef = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (savedTimerRef.current !== null) {
+        window.clearTimeout(savedTimerRef.current);
+      }
+    },
+    [],
+  );
+
   // 初始化输入框：显示当前已存储的凭证（apiKey 明文，secret 用占位符）
   useEffect(() => {
     setKeyInput(apiKey);
@@ -86,8 +97,14 @@ const Settings: React.FC = () => {
       try {
         setCredentials(trimmedKey, finalSecret);
         setSaved(true);
-        // 3 秒后清除成功提示
-        window.setTimeout(() => setSaved(false), 3000);
+        // 3 秒后清除成功提示（先清旧 timer，卸载时由上面的 effect 清理）
+        if (savedTimerRef.current !== null) {
+          window.clearTimeout(savedTimerRef.current);
+        }
+        savedTimerRef.current = window.setTimeout(() => {
+          setSaved(false);
+          savedTimerRef.current = null;
+        }, 3000);
       } catch (err) {
         setError(err instanceof Error ? err.message : t("settings.errSaveFailed"));
       }
@@ -168,6 +185,7 @@ const Settings: React.FC = () => {
               type="button"
               variant={theme === "dark" ? "primary" : "ghost"}
               size="md"
+              aria-pressed={theme === "dark"}
               onClick={() => setTheme("dark")}
             >
               {t("settings.themeDark")}
@@ -176,6 +194,7 @@ const Settings: React.FC = () => {
               type="button"
               variant={theme === "light" ? "primary" : "ghost"}
               size="md"
+              aria-pressed={theme === "light"}
               onClick={() => setTheme("light")}
             >
               {t("settings.themeLight")}
@@ -202,7 +221,7 @@ const Settings: React.FC = () => {
                 placeholder={t("settings.apiKeyPlaceholder")}
                 autoComplete="off"
                 spellCheck={false}
-                className="w-full bg-surface border border-border rounded-md px-3 py-2 text-sm text-fg placeholder-muted focus:outline-none focus:border-accent focus:ring-1 focus:ring-accent/30 transition-colors duration-base ease-standard font-mono"
+                className="w-full bg-surface border border-border-strong rounded-md px-3 py-2 text-sm text-fg placeholder-muted focus:outline-none focus:border-accent focus:ring-1 focus:ring-accent/30 transition-colors duration-base ease-standard font-mono"
               />
               <p className="text-xs text-muted mt-1">{t("settings.apiKeyHeader")}</p>
             </div>
@@ -226,7 +245,7 @@ const Settings: React.FC = () => {
                   placeholder={t("settings.apiSecretPlaceholder")}
                   autoComplete="off"
                   spellCheck={false}
-                  className="w-full bg-surface border border-border rounded-md px-3 py-2 pr-10 text-sm text-fg placeholder-muted focus:outline-none focus:border-accent focus:ring-1 focus:ring-accent/30 transition-colors duration-base ease-standard font-mono"
+                  className="w-full bg-surface border border-border-strong rounded-md px-3 py-2 pr-10 text-sm text-fg placeholder-muted focus:outline-none focus:border-accent focus:ring-1 focus:ring-accent/30 transition-colors duration-base ease-standard font-mono"
                 />
                 <button
                   type="button"

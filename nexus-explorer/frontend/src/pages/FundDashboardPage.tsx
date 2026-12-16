@@ -172,7 +172,10 @@ const FundDashboardPage: React.FC = () => {
 
         {/* === 错误横幅 === */}
         {error && (
-          <div className="mb-6 px-4 py-3 rounded-md border border-danger/60 bg-danger/10 text-danger text-sm flex items-center gap-2">
+          <div
+            role="alert"
+            className="mb-6 px-4 py-3 rounded-md border border-danger/60 bg-danger/10 text-danger text-sm flex items-center gap-2"
+          >
             <AlertTriangle size={16} strokeWidth={2} aria-hidden="true" />
             {error}
           </div>
@@ -190,7 +193,7 @@ const FundDashboardPage: React.FC = () => {
             <h2 className="text-sm font-semibold text-fg-2 uppercase tracking-caps mb-3">
               {t("fund.overview")}
             </h2>
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
               {[
                 { key: "balance", label: t("fund.balance"), value: overview.balance },
                 { key: "frozen", label: t("fund.frozen"), value: overview.frozen },
@@ -199,7 +202,10 @@ const FundDashboardPage: React.FC = () => {
               ].map((c) => (
                 <div key={c.key} className="bg-surface border border-border rounded-lg px-4 py-3">
                   <div className="text-xs text-muted uppercase tracking-caps">{c.label}</div>
-                  <div className="text-lg font-medium text-fg mt-1 font-mono">
+                  <div
+                    className="text-lg font-medium text-fg mt-1 font-mono truncate"
+                    title={fmtAmount(c.value)}
+                  >
                     {fmtAmount(c.value)}
                   </div>
                 </div>

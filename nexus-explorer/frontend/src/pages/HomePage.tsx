@@ -220,7 +220,7 @@ const HomePage: React.FC = () => {
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder={t("home.searchPlaceholder")}
             aria-label={t("home.searchAriaLabel")}
-            className="w-full bg-surface border border-border rounded-md px-4 py-3 text-sm text-fg placeholder-muted focus:outline-none focus:border-accent focus:ring-1 focus:ring-accent/30 transition-colors duration-base ease-standard"
+            className="w-full bg-surface border border-border-strong rounded-md px-4 py-3 text-sm text-fg placeholder-muted focus:outline-none focus:border-accent focus:ring-1 focus:ring-accent/30 transition-colors duration-base ease-standard"
           />
           <button
             type="submit"

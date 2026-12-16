@@ -26,6 +26,8 @@ spring:
 # MPC 密钥份额存储 KEK（base64 编码的 32 字节全零密钥，仅测试用）
 nexus:
   mpc:
+    # 测试环境无 MPC 集群：允许 skeleton 路径（专项单测另行验证生产 fail-closed）
+    allow-skeleton: true
     keyshare:
       kek: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
       min-shares: 0

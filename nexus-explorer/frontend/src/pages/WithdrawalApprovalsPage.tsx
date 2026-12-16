@@ -312,7 +312,7 @@ const WithdrawalApprovalsPage: React.FC = () => {
                   value={draftBase}
                   onChange={(e) => setDraftBase(e.target.value)}
                   placeholder={DEFAULT_WALLET_BASE}
-                  className="w-full bg-surface-2 border border-border rounded-md px-3 py-2 text-sm font-mono text-fg placeholder:text-muted focus:outline-none focus-visible:shadow-focus"
+                  className="w-full bg-surface-2 border border-border-strong rounded-md px-3 py-2 text-sm font-mono text-fg placeholder:text-muted focus:outline-none focus-visible:shadow-focus"
                 />
               </div>
               <div>
@@ -325,7 +325,7 @@ const WithdrawalApprovalsPage: React.FC = () => {
                   onChange={(e) => setDraftJwt(e.target.value)}
                   rows={4}
                   placeholder={t("approvals.jwtPlaceholder")}
-                  className="w-full bg-surface-2 border border-border rounded-md px-3 py-2 text-xs font-mono text-fg placeholder:text-muted focus:outline-none focus-visible:shadow-focus resize-y"
+                  className="w-full bg-surface-2 border border-border-strong rounded-md px-3 py-2 text-xs font-mono text-fg placeholder:text-muted focus:outline-none focus-visible:shadow-focus resize-y"
                 />
                 <p className="text-xs text-muted mt-1">{t("approvals.jwtHint")}</p>
               </div>
@@ -341,7 +341,10 @@ const WithdrawalApprovalsPage: React.FC = () => {
 
         {/* === 错误横幅 === */}
         {error.kind === "auth" && (
-          <div className="mb-6 px-4 py-3 rounded-md border border-warn/60 bg-warn/10 text-warn text-sm flex items-center justify-between gap-3">
+          <div
+            role="alert"
+            className="mb-6 px-4 py-3 rounded-md border border-warn/60 bg-warn/10 text-warn text-sm flex items-center justify-between gap-3"
+          >
             <span className="flex items-center gap-2">
               <ShieldAlert size={16} strokeWidth={2} aria-hidden="true" />
               {error.message}
@@ -352,13 +355,19 @@ const WithdrawalApprovalsPage: React.FC = () => {
           </div>
         )}
         {error.kind === "network" && (
-          <div className="mb-6 px-4 py-3 rounded-md border border-danger/60 bg-danger/10 text-danger text-sm flex items-center gap-2">
+          <div
+            role="alert"
+            className="mb-6 px-4 py-3 rounded-md border border-danger/60 bg-danger/10 text-danger text-sm flex items-center gap-2"
+          >
             <AlertTriangle size={16} strokeWidth={2} aria-hidden="true" />
             {error.message}
           </div>
         )}
         {actionError && (
-          <div className="mb-6 px-4 py-3 rounded-md border border-danger/60 bg-danger/10 text-danger text-sm flex items-center gap-2">
+          <div
+            role="alert"
+            className="mb-6 px-4 py-3 rounded-md border border-danger/60 bg-danger/10 text-danger text-sm flex items-center gap-2"
+          >
             <AlertTriangle size={16} strokeWidth={2} aria-hidden="true" />
             {actionError}
           </div>
