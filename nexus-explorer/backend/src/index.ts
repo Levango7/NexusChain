@@ -282,6 +282,87 @@ app.get("/api/events/head", (req: Request, res: Response) => {
   });
 });
 
+// ---- 路由：托管钱包只读代理（FE-017） ----
+
+/**
+ * wallet-service 地址与服务身份 JWT。
+ *
+ * <p>JWT 只存在于 BFF 进程环境变量（`WALLET_SERVICE_JWT`），不进入浏览器；
+ * 缺失时只读接口返回 503，而不是退回"前端手填 JWT"的旧形态。</p>
+ */
+const WALLET_SERVICE_URL = (process.env.WALLET_SERVICE_URL ?? "http://localhost:8083").replace(
+  /\/+$/,
+  "",
+);
+const WALLET_SERVICE_JWT = process.env.WALLET_SERVICE_JWT ?? "";
+
+/** 只读端点白名单（路径相对 `/api/v1/wallet`）。 */
+const WALLET_READ_ROUTES: ReadonlyArray<{ method: string; path: string }> = [
+  { method: "GET", path: "/withdrawal/pending" },
+  { method: "GET", path: "/custody/balance" },
+  { method: "GET", path: "/whitelist/check" },
+];
+
+/**
+ * 写端点：批准/拒绝/执行需要可审计的**真实审批人身份**。
+ * BFF 只有一个服务身份，代签会让审批流形同虚设，故一律拒绝；
+ * 待统一登录（BE-016）提供用户级凭证后再开放。
+ */
+const WALLET_WRITE_ROUTES = new Set([
+  "/withdrawal/approve",
+  "/withdrawal/reject",
+  "/withdrawal/execute",
+]);
+
+app.use("/api/wallet", async (req: Request, res: Response) => {
+  const path = req.path.replace(/\/+$/, "") || "/";
+
+  if (WALLET_WRITE_ROUTES.has(path)) {
+    return res.status(403).json({
+      code: "WALLET_APPROVAL_REQUIRES_USER_IDENTITY",
+      message:
+        "审批/执行需要可审计的审批人身份；请在受控终端操作，或等待统一登录（BE-016）落地",
+    });
+  }
+
+  if (!WALLET_READ_ROUTES.some((r) => r.method === req.method && r.path === path)) {
+    return res.status(404).json({
+      code: "WALLET_ROUTE_NOT_FOUND",
+      message: `不支持的 wallet 代理路径: ${req.method} ${path}`,
+    });
+  }
+
+  if (!WALLET_SERVICE_JWT) {
+    return res.status(503).json({
+      code: "WALLET_SERVICE_NOT_CONFIGURED",
+      message: "BFF 未配置 WALLET_SERVICE_JWT，wallet 只读接口不可用",
+    });
+  }
+
+  const queryIndex = req.originalUrl.indexOf("?");
+  const query = queryIndex >= 0 ? req.originalUrl.slice(queryIndex) : "";
+  try {
+    const upstream = await fetch(`${WALLET_SERVICE_URL}/api/v1/wallet${path}${query}`, {
+      headers: {
+        Accept: "application/json",
+        Authorization: `Bearer ${WALLET_SERVICE_JWT}`,
+      },
+      // 与前端 30s 兜底配合：BFF 先一步超时，避免请求悬挂
+      signal: AbortSignal.timeout(10_000),
+    });
+    const body = await upstream.text();
+    res.status(upstream.status);
+    res.setHeader("Content-Type", upstream.headers.get("content-type") ?? "application/json");
+    return res.send(body);
+  } catch (err) {
+    console.error("wallet 代理失败:", err);
+    return res.status(502).json({
+      code: "WALLET_SERVICE_UNAVAILABLE",
+      message: "wallet-service 不可达",
+    });
+  }
+});
+
 // ---- 路由：跨链交易 ----
 
 /**

@@ -218,6 +218,9 @@
   "approvals": {
     "title": "Withdrawal approvals",
     "back": "Back",
+    "readOnlyTitle": "Read-only mode",
+    "readOnlyHint": "Approve and execute require an auditable approver identity. Use a controlled terminal; this page becomes interactive once unified login is available.",
+    "serviceUnavailable": "Custody service is not ready or access is denied (check BFF WALLET_SERVICE_JWT and service health)",
     "disconnect": "Disconnect",
     "connectTitle": "Connect to custody wallet service",
     "connectSubtitle": "Approvals live in nexus-wallet-service (JWT auth), which does not accept the gateway's HMAC credentials.",

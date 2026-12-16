@@ -218,6 +218,9 @@
   "approvals": {
     "title": "提现审批",
     "back": "返回",
+    "readOnlyTitle": "只读模式",
+    "readOnlyHint": "审批与执行需要可审计的审批人身份，请在受控终端操作；统一登录上线后此处恢复可操作。",
+    "serviceUnavailable": "托管钱包服务未就绪或无访问权限（请检查 BFF 的 WALLET_SERVICE_JWT 与服务状态）",
     "disconnect": "断开连接",
     "connectTitle": "连接托管钱包服务",
     "connectSubtitle": "提现审批在 nexus-wallet-service（JWT 鉴权），与网关的 HMAC 凭证不通用。",

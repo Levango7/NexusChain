@@ -8,44 +8,31 @@ import {
   XCircle,
   PlayCircle,
   RefreshCw,
-  KeyRound,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { Button, Card, Modal, Badge, Loading, type BadgeTone } from "../components/ui";
+import { Button, Badge, Loading, type BadgeTone } from "../components/ui";
 import { PageHeader } from "../components/layout/PageHeader";
 import {
-  loadWalletConnection,
-  saveWalletConnection,
-  isWalletConfigured,
   listPendingWithdrawals,
   getCustodyBalance,
   checkWhitelist,
-  approveWithdrawal,
-  rejectWithdrawal,
-  executeWithdrawal,
   WalletApiError,
-  DEFAULT_WALLET_BASE,
-  type WalletConnection,
   type WithdrawalRequestDto,
   type CustodyBalanceDto,
 } from "../api/wallet";
 
 /**
- * WithdrawalApprovalsPage — 托管钱包提现审批台。
+ * WithdrawalApprovalsPage — 托管钱包提现审批台（只读）。
  *
- * <h3>为什么这个页面需要单独说明鉴权</h3>
- * 本仓存在两套互不相通的鉴权：网关用四路 HMAC（`api/client.ts`），
- * wallet-service 用 JWT Bearer（`JwtAuthenticationFilter`）。
- * 而**前端此前没有任何 JWT 通道**——所以本页首次引入
- * 「wallet 连接配置」（base URL + JWT），存 sessionStorage。
+ * <h3>鉴权形态（FE-017）</h3>
+ * <p>浏览器不再直连 wallet-service，也不再手填/保存 JWT：请求统一走同源
+ * BFF <code>/api/wallet/*</code>，服务身份 JWT 由 BFF 注入。BFF 只放行只读端点
+ * （待办/余额/白名单）；批准、拒绝、执行需要可审计的审批人身份，在统一登录
+ * （BE-016）落地前返回 403，页面把该状态显式呈现给用户。</p>
  *
- * <p><b>这是已知的临时形态，不是终态。</b> 终态应由统一登录签发 JWT；
- * 在那之前，页面把"需要什么凭证"显式摆在用户面前，而不是假装能连。</p>
- *
- * <h3>为什么审批不经网关代理</h3>
- * 网关的 `FeignJwtRequestInterceptor` 会自签 `subject=nexus-gateway` 的服务 JWT。
- * 若由网关代理审批，网关就会以 APPROVER 身份代所有人批准——审批流形同虚设。
- * 故本页直连 wallet-service，JWT 由人（运维/审批人）提供。
+ * <h3>为什么不让 BFF 代批</h3>
+ * <p>网关/BFF 自签服务 JWT 只会得到 <code>subject=nexus-gateway</code> 的服务身份。
+ * 若由它代所有人批准，审批流形同虚设，且审计记录无法指向真实审批人。</p>
  *
  * <h3>页面做四件事</h3>
  * <ol>
@@ -53,15 +40,11 @@ import {
  *   <li>对每笔**自动核对收款地址是否在白名单**（`GET /whitelist/check`）——
  *       未加白的提现是高风险信号，必须在批准前看到；</li>
  *   <li>显示托管余额（`GET /custody/balance`）作为上下文；</li>
- *   <li>批准 / 拒绝（必填原因）/ 执行（仅 APPROVED 可用）。</li>
+ *   <li>写操作按钮保留但禁用，并提示受控终端 / 统一登录路径。</li>
  * </ol>
  */
 const WithdrawalApprovalsPage: React.FC = () => {
   const { t, i18n } = useTranslation();
-
-  const [conn, setConn] = useState<WalletConnection>(() => loadWalletConnection());
-  const [draftBase, setDraftBase] = useState<string>(() => loadWalletConnection().baseUrl);
-  const [draftJwt, setDraftJwt] = useState<string>("");
 
   const [items, setItems] = useState<WithdrawalRequestDto[]>([]);
   const [balance, setBalance] = useState<CustodyBalanceDto | null>(null);
@@ -72,27 +55,19 @@ const WithdrawalApprovalsPage: React.FC = () => {
   /** 手动刷新中的独立态：避免与"首轮整页 loading"耦合（首轮只允许一次整页 Spinner）。 */
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<ErrorState>({ kind: null, message: "" });
-  const [busyId, setBusyId] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<string>("");
-
-  const [rejectTarget, setRejectTarget] = useState<WithdrawalRequestDto | null>(null);
-  const [rejectReason, setRejectReason] = useState<string>("");
 
   // 请求竞态守卫：只有最新一轮响应才允许写入 state（与 OrchestrationDashboard 同构）
   const fetchSeq = useRef(0);
   const isFirstLoad = useRef(true);
 
-  const configured = isWalletConfigured(conn);
-
   /** 把 WalletApiError 翻译成用户能理解的三类错误。 */
   const describeError = useCallback(
     (err: unknown): ErrorState => {
       if (err instanceof WalletApiError) {
-        if (err.status === 401) {
-          return { kind: "auth", message: t("approvals.authInvalid") };
-        }
-        if (err.status === 403) {
-          return { kind: "auth", message: t("approvals.forbidden") };
+        // 401 = BFF 未配置服务凭证；403 = 写操作未开放。
+        // 两者都不是"用户重新粘贴 JWT"能解决的，统一指向服务端配置。
+        if (err.status === 401 || err.status === 403) {
+          return { kind: "auth", message: t("approvals.serviceUnavailable") };
         }
         return {
           kind: "network",
@@ -109,16 +84,6 @@ const WithdrawalApprovalsPage: React.FC = () => {
 
   const fetchData = useCallback(
     async (opts: { manual?: boolean } = {}) => {
-      if (!configured) {
-        setItems([]);
-        setBalance(null);
-        setWhitelist({});
-        setLoading(false);
-        setRefreshing(false);
-        isFirstLoad.current = false;
-        return;
-      }
-
       const seq = ++fetchSeq.current;
       if (isFirstLoad.current) setLoading(true);
       if (opts.manual) setRefreshing(true);
@@ -126,8 +91,8 @@ const WithdrawalApprovalsPage: React.FC = () => {
 
       try {
         // 顺序 await：首个 401 立即短路，避免被 Promise.all 掩盖
-        const pending = await listPendingWithdrawals(conn);
-        const bal = await getCustodyBalance(conn);
+        const pending = await listPendingWithdrawals();
+        const bal = await getCustodyBalance();
 
         if (seq !== fetchSeq.current) return;
 
@@ -140,7 +105,7 @@ const WithdrawalApprovalsPage: React.FC = () => {
         const results = await Promise.all(
           addresses.map(async (addr) => {
             try {
-              const r = await checkWhitelist(conn, addr);
+              const r = await checkWhitelist(addr);
               return [addr, Boolean(r?.whitelisted)] as const;
             } catch {
               return [addr, null] as const;
@@ -163,7 +128,7 @@ const WithdrawalApprovalsPage: React.FC = () => {
         }
       }
     },
-    [configured, conn, describeError],
+    [describeError],
   );
 
   useEffect(() => {
@@ -174,41 +139,6 @@ const WithdrawalApprovalsPage: React.FC = () => {
     }, 30_000);
     return () => clearInterval(iv);
   }, [fetchData]);
-
-  /** 保存连接并立即拉一次。 */
-  const handleConnect = (e: React.FormEvent) => {
-    e.preventDefault();
-    const next: WalletConnection = { baseUrl: draftBase || DEFAULT_WALLET_BASE, jwt: draftJwt };
-    saveWalletConnection(next);
-    setConn(next);
-    setDraftJwt("");
-    isFirstLoad.current = true;
-  };
-
-  /** 断开（清 JWT）。 */
-  const handleDisconnect = () => {
-    const next: WalletConnection = { baseUrl: conn.baseUrl, jwt: "" };
-    saveWalletConnection(next);
-    setConn(next);
-    setItems([]);
-    setBalance(null);
-    setWhitelist({});
-  };
-
-  /** 统一的动作执行器：置 busy、调接口、刷新、错误归一。 */
-  const runAction = async (id: string, fn: () => Promise<unknown>) => {
-    setBusyId(id);
-    setActionError("");
-    try {
-      await fn();
-      await fetchData();
-    } catch (err) {
-      const d = describeError(err);
-      setActionError(d.message);
-    } finally {
-      setBusyId(null);
-    }
-  };
 
   const statusTone = (s: WithdrawalRequestDto["status"]): BadgeTone => {
     switch (s) {
@@ -269,89 +199,36 @@ const WithdrawalApprovalsPage: React.FC = () => {
           </span>
         </div>
         <div className="flex items-center gap-2 shrink-0">
-          {configured && (
-            <>
-              <Button
-                variant="ghost"
-                size="sm"
-                leadingIcon={<RefreshCw size={14} />}
-                onClick={() => fetchData({ manual: true })}
-                loading={refreshing}
-              >
-                {t("common.refresh")}
-              </Button>
-              <Button variant="ghost" size="sm" onClick={handleDisconnect}>
-                {t("approvals.disconnect")}
-              </Button>
-            </>
-          )}
+          <Button
+            variant="ghost"
+            size="sm"
+            leadingIcon={<RefreshCw size={14} />}
+            onClick={() => fetchData({ manual: true })}
+            loading={refreshing}
+          >
+            {t("common.refresh")}
+          </Button>
         </div>
       </PageHeader>
 
       <main className="max-w-6xl mx-auto px-4 py-6">
-        {/* === 连接配置（未配置或需要重配时显示）=== */}
-        {!configured && (
-          <Card
-            title={
-              <span className="flex items-center gap-2">
-                <KeyRound size={16} aria-hidden="true" />
-                {t("approvals.connectTitle")}
-              </span>
-            }
-            subtitle={t("approvals.connectSubtitle")}
-            className="max-w-2xl"
-          >
-            <form onSubmit={handleConnect} className="space-y-4">
-              <div>
-                <label htmlFor="wallet-base" className="block text-xs font-medium text-fg-2 mb-1">
-                  {t("approvals.baseUrl")}
-                </label>
-                <input
-                  id="wallet-base"
-                  type="url"
-                  value={draftBase}
-                  onChange={(e) => setDraftBase(e.target.value)}
-                  placeholder={DEFAULT_WALLET_BASE}
-                  className="w-full bg-surface-2 border border-border-strong rounded-md px-3 py-2 text-sm font-mono text-fg placeholder:text-muted focus:outline-none focus-visible:shadow-focus"
-                />
-              </div>
-              <div>
-                <label htmlFor="wallet-jwt" className="block text-xs font-medium text-fg-2 mb-1">
-                  {t("approvals.jwt")}
-                </label>
-                <textarea
-                  id="wallet-jwt"
-                  value={draftJwt}
-                  onChange={(e) => setDraftJwt(e.target.value)}
-                  rows={4}
-                  placeholder={t("approvals.jwtPlaceholder")}
-                  className="w-full bg-surface-2 border border-border-strong rounded-md px-3 py-2 text-xs font-mono text-fg placeholder:text-muted focus:outline-none focus-visible:shadow-focus resize-y"
-                />
-                <p className="text-xs text-muted mt-1">{t("approvals.jwtHint")}</p>
-              </div>
-              <div className="flex items-center gap-3">
-                <Button type="submit" variant="primary" size="sm" disabled={!draftJwt.trim()}>
-                  {t("approvals.connect")}
-                </Button>
-                <span className="text-xs text-muted">{t("approvals.sessionOnly")}</span>
-              </div>
-            </form>
-          </Card>
-        )}
+        {/* === 只读提示（写操作需真实审批人身份，BE-016 落地后开放）=== */}
+        <div className="mb-6 px-4 py-3 rounded-md border border-warn/60 bg-warn/10 text-warn text-sm flex items-start gap-2">
+          <ShieldAlert size={16} strokeWidth={2} aria-hidden="true" className="mt-0.5 shrink-0" />
+          <span>
+            <strong className="font-medium">{t("approvals.readOnlyTitle")}</strong>
+            <span className="block mt-0.5">{t("approvals.readOnlyHint")}</span>
+          </span>
+        </div>
 
         {/* === 错误横幅 === */}
         {error.kind === "auth" && (
           <div
             role="alert"
-            className="mb-6 px-4 py-3 rounded-md border border-warn/60 bg-warn/10 text-warn text-sm flex items-center justify-between gap-3"
+            className="mb-6 px-4 py-3 rounded-md border border-warn/60 bg-warn/10 text-warn text-sm flex items-center gap-2"
           >
-            <span className="flex items-center gap-2">
-              <ShieldAlert size={16} strokeWidth={2} aria-hidden="true" />
-              {error.message}
-            </span>
-            <Button variant="ghost" size="sm" onClick={handleDisconnect}>
-              {t("approvals.reconfigure")}
-            </Button>
+            <ShieldAlert size={16} strokeWidth={2} aria-hidden="true" />
+            {error.message}
           </div>
         )}
         {error.kind === "network" && (
@@ -363,23 +240,13 @@ const WithdrawalApprovalsPage: React.FC = () => {
             {error.message}
           </div>
         )}
-        {actionError && (
-          <div
-            role="alert"
-            className="mb-6 px-4 py-3 rounded-md border border-danger/60 bg-danger/10 text-danger text-sm flex items-center gap-2"
-          >
-            <AlertTriangle size={16} strokeWidth={2} aria-hidden="true" />
-            {actionError}
-          </div>
-        )}
-
         {loading && (
           <div className="py-12 flex justify-center">
             <Loading label={t("common.loading")} />
           </div>
         )}
 
-        {configured && !loading && (
+        {!loading && (
           <>
             {/* === 托管余额上下文 === */}
             {balance && (
@@ -413,7 +280,6 @@ const WithdrawalApprovalsPage: React.FC = () => {
             <div className="space-y-3">
               {items.map((it) => {
                 const notWhitelisted = whitelist[it.toAddress] === false;
-                const busy = busyId === it.requestId;
                 return (
                   <div
                     key={it.requestId}
@@ -453,10 +319,8 @@ const WithdrawalApprovalsPage: React.FC = () => {
                           variant="primary"
                           size="sm"
                           leadingIcon={<CheckCircle2 size={14} />}
-                          loading={busy}
-                          onClick={() =>
-                            runAction(it.requestId, () => approveWithdrawal(conn, it.requestId))
-                          }
+                          disabled
+                          title={t("approvals.readOnlyHint")}
                         >
                           {t("approvals.approve")}
                         </Button>
@@ -464,11 +328,8 @@ const WithdrawalApprovalsPage: React.FC = () => {
                           variant="danger"
                           size="sm"
                           leadingIcon={<XCircle size={14} />}
-                          disabled={busy}
-                          onClick={() => {
-                            setRejectTarget(it);
-                            setRejectReason("");
-                          }}
+                          disabled
+                          title={t("approvals.readOnlyHint")}
                         >
                           {t("approvals.reject")}
                         </Button>
@@ -483,10 +344,8 @@ const WithdrawalApprovalsPage: React.FC = () => {
                           variant="secondary"
                           size="sm"
                           leadingIcon={<PlayCircle size={14} />}
-                          loading={busy}
-                          onClick={() =>
-                            runAction(it.requestId, () => executeWithdrawal(conn, it.requestId))
-                          }
+                          disabled
+                          title={t("approvals.readOnlyHint")}
                         >
                           {t("approvals.execute")}
                         </Button>
@@ -506,53 +365,7 @@ const WithdrawalApprovalsPage: React.FC = () => {
         )}
       </main>
 
-      {/* === 拒绝原因弹窗（wallet-service 的 reject 要求 reason）=== */}
-      <Modal
-        open={rejectTarget !== null}
-        onClose={() => setRejectTarget(null)}
-        title={t("approvals.rejectTitle")}
-        footer={
-          <div className="flex justify-end gap-2">
-            <Button variant="ghost" size="sm" onClick={() => setRejectTarget(null)}>
-              {t("common.cancel")}
-            </Button>
-            <Button
-              variant="danger"
-              size="sm"
-              disabled={!rejectReason.trim()}
-              onClick={() => {
-                const target = rejectTarget;
-                if (!target) return;
-                const reason = rejectReason.trim();
-                setRejectTarget(null);
-                setRejectReason("");
-                runAction(target.requestId, () => rejectWithdrawal(conn, target.requestId, reason));
-              }}
-            >
-              {t("approvals.reject")}
-            </Button>
-          </div>
-        }
-      >
-        {rejectTarget && (
-          <div className="space-y-3">
-            <p className="text-sm text-fg-2">
-              {t("approvals.rejectFor", {
-                amount: String(rejectTarget.amount),
-                currency: rejectTarget.currency,
-              })}
-            </p>
-            <textarea
-              value={rejectReason}
-              onChange={(e) => setRejectReason(e.target.value)}
-              rows={3}
-              placeholder={t("approvals.rejectReasonPlaceholder")}
-              className="w-full bg-surface-2 border border-border rounded-md px-3 py-2 text-sm text-fg placeholder:text-muted focus:outline-none focus-visible:shadow-focus resize-y"
-            />
-            <p className="text-xs text-muted">{t("approvals.rejectReasonHint")}</p>
-          </div>
-        )}
-      </Modal>
+      {/* 写操作（批准/拒绝/执行）在统一登录落地前不开放，故不渲染拒绝弹窗 */}
     </div>
   );
 };
