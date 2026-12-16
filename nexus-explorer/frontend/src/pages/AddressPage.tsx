@@ -77,7 +77,7 @@ const AddressPage: React.FC = () => {
             <div>
               <div className="text-xs text-muted">{t("address.balance")}</div>
               <div className="text-lg font-semibold text-success mt-1">
-                {orDash(account.balance)}
+                {account.balance != null ? `${account.balance} NEX` : "—"}
               </div>
             </div>
             <div>

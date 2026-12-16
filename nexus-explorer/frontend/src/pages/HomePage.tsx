@@ -156,8 +156,12 @@ const HomePage: React.FC = () => {
                 <span className="text-fg font-mono">{status.latestHeight.toLocaleString()}</span>
               </span>
               <span className="flex items-center gap-1">
-                <span className="w-1.5 h-1.5 rounded-full bg-success animate-pulse" />
-                {t("home.live")}
+                <span
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    sseHealthy ? "bg-success animate-pulse" : "bg-muted"
+                  }`}
+                />
+                {sseHealthy ? t("home.live") : t("home.liveFallback")}
               </span>
             </div>
           )}
@@ -258,6 +262,9 @@ const HomePage: React.FC = () => {
                 <Loading label={t("common.loading")} />
               </div>
             )}
+            {!loading && blocks.length === 0 && !error && (
+              <p className="py-6 text-center text-sm text-muted">{t("home.emptyBlocks")}</p>
+            )}
             {blocks.map((block) => (
               <div
                 key={block.height}
@@ -301,6 +308,9 @@ const HomePage: React.FC = () => {
               <div className="py-8 flex justify-center">
                 <Loading label={t("common.loading")} />
               </div>
+            )}
+            {!loading && transactions.length === 0 && !error && (
+              <p className="py-6 text-center text-sm text-muted">{t("home.emptyTxs")}</p>
             )}
             {transactions.map((tx) => (
               <div

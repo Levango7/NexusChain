@@ -138,7 +138,8 @@ describe("AddressPage", () => {
       </MemoryRouter>,
     );
     await waitFor(() => {
-      expect(screen.getByText("1000")).toBeInTheDocument();
+      // 余额展示含单位（与首页/交易页一致），避免出现无单位的裸数字
+      expect(screen.getByText("1000 NEX")).toBeInTheDocument();
     });
     const text = document.body.textContent ?? "";
     expect(text).toContain("NEXaddress");
