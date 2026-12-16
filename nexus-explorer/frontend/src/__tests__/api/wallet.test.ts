@@ -4,6 +4,7 @@ import {
   listPendingWithdrawals,
   getCustodyBalance,
   checkWhitelist,
+  openApprovalSession,
   approveWithdrawal,
   rejectWithdrawal,
   executeWithdrawal,
@@ -56,7 +57,7 @@ describe("api/wallet (BFF 代理)", () => {
       ),
     );
 
-    await expect(approveWithdrawal("req-1")).rejects.toMatchObject({
+    await expect(approveWithdrawal("req-1", "sess-1")).rejects.toMatchObject({
       name: "WalletApiError",
       status: 403,
       code: "WALLET_APPROVAL_REQUIRES_USER_IDENTITY",
@@ -104,12 +105,12 @@ describe("api/wallet (BFF 代理)", () => {
     expect(url).toBe("/api/wallet/whitelist/check?address=0x12%2034%26x%3D1");
   });
 
-  it("写操作使用 POST（由 BFF 决定是否放行）", async () => {
+  it("写操作使用 POST 且携带审批会话", async () => {
     fetchMock.mockImplementation(async () => jsonResponse({ requestId: "req-1" }));
 
-    await approveWithdrawal("req-1");
-    await rejectWithdrawal("req-2", "金额异常");
-    await executeWithdrawal("req-3");
+    await approveWithdrawal("req-1", "sess-1");
+    await rejectWithdrawal("req-2", "金额异常", "sess-1");
+    await executeWithdrawal("req-3", "sess-1");
 
     const calls = fetchMock.mock.calls as Array<[string, RequestInit]>;
     expect(calls.map(([url]) => url)).toEqual([
@@ -118,5 +119,27 @@ describe("api/wallet (BFF 代理)", () => {
       "/api/wallet/withdrawal/execute?approvalId=req-3",
     ]);
     expect(calls.every(([, init]) => init.method === "POST")).toBe(true);
+    expect(
+      calls.every(
+        ([, init]) => (init.headers as Record<string, string>)["X-Approval-Session"] === "sess-1",
+      ),
+    ).toBe(true);
+  });
+
+  it("审批会话：POST /session，携带 operator token 与审批人", async () => {
+    fetchMock.mockImplementation(async () =>
+      jsonResponse({ sessionId: "sess-1", approver: "alice", expiresAt: 1 }, 201),
+    );
+
+    const session = await openApprovalSession("op-token", "alice");
+
+    expect(session.sessionId).toBe("sess-1");
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("/api/wallet/session");
+    expect(init.method).toBe("POST");
+    const headers = init.headers as Record<string, string>;
+    expect(headers["X-Operator-Token"]).toBe("op-token");
+    expect(headers["Content-Type"]).toBe("application/json");
+    expect(init.body).toBe(JSON.stringify({ approver: "alice" }));
   });
 });

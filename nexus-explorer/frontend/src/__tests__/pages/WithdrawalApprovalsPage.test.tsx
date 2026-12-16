@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, waitFor, cleanup, act } from "@testing-library/react";
 import "@testing-library/jest-dom";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import "../../i18n";
 import type { WithdrawalRequestDto } from "../../api/wallet";
@@ -33,6 +34,7 @@ vi.mock("../../api/wallet", () => {
     listPendingWithdrawals: vi.fn(),
     getCustodyBalance: vi.fn(),
     checkWhitelist: vi.fn(),
+    openApprovalSession: vi.fn(),
     approveWithdrawal: vi.fn(),
     rejectWithdrawal: vi.fn(),
     executeWithdrawal: vi.fn(),
@@ -95,17 +97,8 @@ afterEach(() => {
   cleanup();
 });
 
-describe("只读模式（FE-017）", () => {
-  it("展示只读提示，且不再渲染连接表单/JWT 输入", async () => {
-    stubReads();
-    await renderPage();
-
-    expect(screen.getByText("只读模式")).toBeInTheDocument();
-    expect(screen.queryByLabelText("访问令牌（JWT）")).not.toBeInTheDocument();
-    expect(screen.queryByText("连接托管钱包服务")).not.toBeInTheDocument();
-  });
-
-  it("批准/拒绝/执行按钮全部禁用，避免误以为审批已生效", async () => {
+describe("审批会话（受控审批）", () => {
+  it("未开启会话：写操作禁用，且不渲染 JWT 输入", async () => {
     stubReads([req()]);
     await renderPage();
 
@@ -113,15 +106,38 @@ describe("只读模式（FE-017）", () => {
       expect(screen.getByRole("button", { name: /批准/ })).toBeDisabled();
     });
     expect(screen.getByRole("button", { name: /拒绝/ })).toBeDisabled();
+    expect(screen.queryByLabelText("访问令牌（JWT）")).not.toBeInTheDocument();
+    expect(screen.getByText("只读模式")).toBeInTheDocument();
+  });
 
-    // PENDING 不渲染执行入口；APPROVED 才渲染（并且同样禁用）
-    expect(screen.queryByRole("button", { name: /执行/ })).not.toBeInTheDocument();
+  it("开启会话后按钮启用，批准携带 sessionId", async () => {
+    const user = userEvent.setup();
+    stubReads([req()]);
+    m.openApprovalSession.mockResolvedValue({
+      sessionId: "sess-1",
+      approver: "alice",
+      expiresAt: Date.now() + 600_000,
+    });
+    m.approveWithdrawal.mockResolvedValue(req({ status: "APPROVED" }));
 
-    cleanup();
-    stubReads([req({ status: "APPROVED" })]);
     await renderPage();
+
+    await user.click(screen.getByRole("button", { name: "开启审批会话" }));
+    await user.type(screen.getByLabelText("审批人"), "alice");
+    await user.type(screen.getByLabelText("操作令牌"), "op-token");
+    const submitButtons = screen.getAllByRole("button", { name: "开启审批会话" });
+    await user.click(submitButtons[submitButtons.length - 1]);
+
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: /执行/ })).toBeDisabled();
+      expect(m.openApprovalSession).toHaveBeenCalledWith("op-token", "alice");
+    });
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /批准/ })).toBeEnabled();
+    });
+
+    await user.click(screen.getByRole("button", { name: /批准/ }));
+    await waitFor(() => {
+      expect(m.approveWithdrawal).toHaveBeenCalledWith("req-1", "sess-1");
     });
   });
 });

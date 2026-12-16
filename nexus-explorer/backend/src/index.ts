@@ -18,6 +18,7 @@
  * 本服务同时托管该目录（单容器部署形态，见 nexus-explorer/Dockerfile）。
  */
 
+import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import express, { Request, Response } from "express";
 import cors from "cors";
 import { existsSync } from "node:fs";
@@ -65,10 +66,8 @@ const rpcClient = new NexusChainRpcClient(RPC_URL);
  * 也掩盖了真实调用方。改为显式白名单：由 `CORS_ALLOWED_ORIGINS`
  * （逗号分隔）提供，默认仅本地前端开发源。
  */
-const CORS_ALLOWED_ORIGINS = (
-  process.env.CORS_ALLOWED_ORIGINS ?? 'http://localhost:5173'
-)
-  .split(',')
+const CORS_ALLOWED_ORIGINS = (process.env.CORS_ALLOWED_ORIGINS ?? "http://localhost:5173")
+  .split(",")
   .map((s) => s.trim())
   .filter(Boolean);
 
@@ -296,6 +295,19 @@ const WALLET_SERVICE_URL = (process.env.WALLET_SERVICE_URL ?? "http://localhost:
 );
 const WALLET_SERVICE_JWT = process.env.WALLET_SERVICE_JWT ?? "";
 
+/**
+ * 审批会话配置（受控审批方案）。
+ *
+ * <ul>
+ *   <li>`WALLET_OPERATOR_TOKEN`：运维在受控终端持有的引导令牌，只用于换取短期审批会话；</li>
+ *   <li>`WALLET_JWT_SECRET`：与 wallet-service 共享的 HS256 密钥，仅用于给已校验的
+ *       审批人签发 2 分钟短期 JWT（sub=审批人），让审计记录指向真实的人而不是服务账号。</li>
+ * </ul>
+ * 两者缺失时审批会话返回 503，页面保持只读。
+ */
+const WALLET_OPERATOR_TOKEN = process.env.WALLET_OPERATOR_TOKEN ?? "";
+const WALLET_JWT_SECRET = process.env.WALLET_JWT_SECRET ?? "";
+
 /** 只读端点白名单（路径相对 `/api/v1/wallet`）。 */
 const WALLET_READ_ROUTES: ReadonlyArray<{ method: string; path: string }> = [
   { method: "GET", path: "/withdrawal/pending" },
@@ -303,26 +315,136 @@ const WALLET_READ_ROUTES: ReadonlyArray<{ method: string; path: string }> = [
   { method: "GET", path: "/whitelist/check" },
 ];
 
-/**
- * 写端点：批准/拒绝/执行需要可审计的**真实审批人身份**。
- * BFF 只有一个服务身份，代签会让审批流形同虚设，故一律拒绝；
- * 待统一登录（BE-016）提供用户级凭证后再开放。
- */
+/** 写端点：必须携带有效审批会话，BFF 用审批人身份签发短期 JWT 转发。 */
 const WALLET_WRITE_ROUTES = new Set([
   "/withdrawal/approve",
   "/withdrawal/reject",
   "/withdrawal/execute",
 ]);
 
+/** 审批会话有效期 10 分钟；到期后需重新用 operator token 开启。 */
+const APPROVAL_SESSION_TTL_MS = 10 * 60 * 1000;
+/** sessionId → { approver, expiresAt }；仅存内存，进程重启即失效。 */
+const approvalSessions = new Map<string, { approver: string; expiresAt: number }>();
+
+/** 定长比较，避免 operator token 被逐字节探测。 */
+function safeEqual(a: string, b: string): boolean {
+  const left = Buffer.from(a);
+  const right = Buffer.from(b);
+  if (left.length !== right.length) return false;
+  return timingSafeEqual(left, right);
+}
+
+/** 给审批人签发 2 分钟 HS256 JWT（sub=审批人，roles=APPROVER）。 */
+function signApproverJwt(secret: string, approver: string): string {
+  const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
+  const now = Math.floor(Date.now() / 1000);
+  const header = encode({ alg: "HS256", typ: "JWT" });
+  const payload = encode({ sub: approver, roles: "APPROVER", iat: now, exp: now + 120 });
+  const signature = createHmac("sha256", secret).update(`${header}.${payload}`).digest("base64url");
+  return `${header}.${payload}.${signature}`;
+}
+
+/** 统一转发到 wallet-service，透传状态与响应体。 */
+async function forwardToWallet(
+  req: Request,
+  res: Response,
+  authorization: string,
+  path: string,
+): Promise<Response> {
+  const queryIndex = req.originalUrl.indexOf("?");
+  const query = queryIndex >= 0 ? req.originalUrl.slice(queryIndex) : "";
+  try {
+    const upstream = await fetch(`${WALLET_SERVICE_URL}/api/v1/wallet${path}${query}`, {
+      headers: { Accept: "application/json", Authorization: authorization },
+      // 与前端 30s 兜底配合：BFF 先一步超时，避免请求悬挂
+      signal: AbortSignal.timeout(10_000),
+    });
+    const body = await upstream.text();
+    res.status(upstream.status);
+    res.setHeader("Content-Type", upstream.headers.get("content-type") ?? "application/json");
+    return res.send(body);
+  } catch (err) {
+    console.error("wallet 代理失败:", err);
+    return res.status(502).json({
+      code: "WALLET_SERVICE_UNAVAILABLE",
+      message: "wallet-service 不可达",
+    });
+  }
+}
+
+// 审批会话开启：必须放在 app.use("/api/wallet") 之前，否则会被通用代理捕获。
+app.post("/api/wallet/session", (req: Request, res: Response) => {
+  if (!WALLET_OPERATOR_TOKEN || !WALLET_JWT_SECRET) {
+    return res.status(503).json({
+      code: "WALLET_APPROVAL_NOT_CONFIGURED",
+      message: "BFF 未配置 WALLET_OPERATOR_TOKEN / WALLET_JWT_SECRET，审批会话不可用",
+    });
+  }
+  const provided = req.header("x-operator-token") ?? "";
+  if (!safeEqual(provided, WALLET_OPERATOR_TOKEN)) {
+    return res.status(401).json({
+      code: "WALLET_OPERATOR_TOKEN_INVALID",
+      message: "操作令牌无效",
+    });
+  }
+  const approver = typeof req.body?.approver === "string" ? req.body.approver.trim() : "";
+  // 审批人标识会写入审计，限制字符集避免日志注入
+  if (!/^[\w\u4e00-\u9fa5.@-]{1,64}$/.test(approver)) {
+    return res.status(400).json({
+      code: "WALLET_APPROVER_INVALID",
+      message: "审批人标识不合法（1-64 位字母/数字/中文/._@-）",
+    });
+  }
+  const sessionId = randomUUID();
+  const expiresAt = Date.now() + APPROVAL_SESSION_TTL_MS;
+  approvalSessions.set(sessionId, { approver, expiresAt });
+  console.info(
+    JSON.stringify({
+      event: "wallet.approval_session_opened",
+      approver,
+      expiresAt: new Date(expiresAt).toISOString(),
+      ts: new Date().toISOString(),
+    }),
+  );
+  return res.status(201).json({ sessionId, approver, expiresAt });
+});
+
 app.use("/api/wallet", async (req: Request, res: Response) => {
   const path = req.path.replace(/\/+$/, "") || "/";
 
   if (WALLET_WRITE_ROUTES.has(path)) {
-    return res.status(403).json({
-      code: "WALLET_APPROVAL_REQUIRES_USER_IDENTITY",
-      message:
-        "审批/执行需要可审计的审批人身份；请在受控终端操作，或等待统一登录（BE-016）落地",
-    });
+    if (!WALLET_JWT_SECRET || !WALLET_OPERATOR_TOKEN) {
+      return res.status(503).json({
+        code: "WALLET_APPROVAL_NOT_CONFIGURED",
+        message: "BFF 未配置审批会话所需凭证，审批功能不可用",
+      });
+    }
+    const sessionId = req.header("x-approval-session") ?? "";
+    const session = approvalSessions.get(sessionId);
+    if (!session || session.expiresAt <= Date.now()) {
+      approvalSessions.delete(sessionId);
+      return res.status(401).json({
+        code: "WALLET_APPROVAL_SESSION_REQUIRED",
+        message: "审批会话不存在或已过期，请重新开启",
+      });
+    }
+    // 审计：真实审批人 + 动作 + 审批单号（query 原样记录）
+    console.info(
+      JSON.stringify({
+        event: "wallet.approval",
+        approver: session.approver,
+        action: `${req.method} ${path}`,
+        query: req.originalUrl,
+        ts: new Date().toISOString(),
+      }),
+    );
+    return forwardToWallet(
+      req,
+      res,
+      `Bearer ${signApproverJwt(WALLET_JWT_SECRET, session.approver)}`,
+      path,
+    );
   }
 
   if (!WALLET_READ_ROUTES.some((r) => r.method === req.method && r.path === path)) {
@@ -339,28 +461,7 @@ app.use("/api/wallet", async (req: Request, res: Response) => {
     });
   }
 
-  const queryIndex = req.originalUrl.indexOf("?");
-  const query = queryIndex >= 0 ? req.originalUrl.slice(queryIndex) : "";
-  try {
-    const upstream = await fetch(`${WALLET_SERVICE_URL}/api/v1/wallet${path}${query}`, {
-      headers: {
-        Accept: "application/json",
-        Authorization: `Bearer ${WALLET_SERVICE_JWT}`,
-      },
-      // 与前端 30s 兜底配合：BFF 先一步超时，避免请求悬挂
-      signal: AbortSignal.timeout(10_000),
-    });
-    const body = await upstream.text();
-    res.status(upstream.status);
-    res.setHeader("Content-Type", upstream.headers.get("content-type") ?? "application/json");
-    return res.send(body);
-  } catch (err) {
-    console.error("wallet 代理失败:", err);
-    return res.status(502).json({
-      code: "WALLET_SERVICE_UNAVAILABLE",
-      message: "wallet-service 不可达",
-    });
-  }
+  return forwardToWallet(req, res, `Bearer ${WALLET_SERVICE_JWT}`, path);
 });
 
 // ---- 路由：跨链交易 ----

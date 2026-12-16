@@ -81,12 +81,18 @@ const WALLET_PROXY_PREFIX = "/api/wallet";
  */
 export async function walletRequest<T>(
   path: string,
-  init: { method?: string; signal?: AbortSignal } = {},
+  init: {
+    method?: string;
+    signal?: AbortSignal;
+    headers?: Record<string, string>;
+    body?: string;
+  } = {},
 ): Promise<T> {
-  const { method = "GET", signal } = init;
+  const { method = "GET", signal, headers = {}, body } = init;
   const res = await fetch(`${WALLET_PROXY_PREFIX}${path}`, {
     method,
-    headers: { Accept: "application/json" },
+    headers: { Accept: "application/json", ...headers },
+    body,
     // 与 gateway 客户端对齐的 30s 兜底；审批动作不应无限等待
     signal: signal ?? AbortSignal.timeout(30_000),
   });
@@ -130,16 +136,50 @@ export function checkWhitelist(address: string, signal?: AbortSignal): Promise<W
   );
 }
 
+// === 审批会话（受控审批方案） ===
+
+/** 审批会话：BFF 用 operator token 换取，写操作凭它转发并记录真实审批人。 */
+export interface ApprovalSession {
+  sessionId: string;
+  approver: string;
+  /** epoch millis */
+  expiresAt: number;
+}
+
+/**
+ * 开启审批会话。
+ *
+ * <p>operator token 由运维在受控终端持有，只发给 BFF；BFF 校验后返回 10 分钟会话。
+ * 该 token 不进入 wallet-service，也不会被长期存储（页面仅保存在内存）。</p>
+ */
+export function openApprovalSession(
+  operatorToken: string,
+  approver: string,
+): Promise<ApprovalSession> {
+  return walletRequest<ApprovalSession>("/session", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Operator-Token": operatorToken },
+    body: JSON.stringify({ approver }),
+  });
+}
+
+/** 写操作统一携带审批会话。 */
+function approvalHeaders(sessionId: string): Record<string, string> {
+  return { "X-Approval-Session": sessionId };
+}
+
 /**
  * 批准一笔提现。
  *
- * <p>统一登录落地前 BFF 会返回 403（WALLET_APPROVAL_REQUIRES_USER_IDENTITY），
- * 调用方应把该错误原样呈现给用户，而不是重试。</p>
+ * @param sessionId 由 {@link openApprovalSession} 获得；BFF 用它签发短期审批人 JWT
  */
-export function approveWithdrawal(approvalId: string): Promise<WithdrawalRequestDto> {
+export function approveWithdrawal(
+  approvalId: string,
+  sessionId: string,
+): Promise<WithdrawalRequestDto> {
   return walletRequest<WithdrawalRequestDto>(
     `/withdrawal/approve?approvalId=${encodeURIComponent(approvalId)}`,
-    { method: "POST" },
+    { method: "POST", headers: approvalHeaders(sessionId) },
   );
 }
 
@@ -147,18 +187,22 @@ export function approveWithdrawal(approvalId: string): Promise<WithdrawalRequest
 export function rejectWithdrawal(
   approvalId: string,
   reason: string,
+  sessionId: string,
 ): Promise<WithdrawalRequestDto> {
   return walletRequest<WithdrawalRequestDto>(
     `/withdrawal/reject?approvalId=${encodeURIComponent(approvalId)}` +
       `&reason=${encodeURIComponent(reason)}`,
-    { method: "POST" },
+    { method: "POST", headers: approvalHeaders(sessionId) },
   );
 }
 
 /** 执行一笔已获批的提现（链上广播）。 */
-export function executeWithdrawal(approvalId: string): Promise<WithdrawalRequestDto> {
+export function executeWithdrawal(
+  approvalId: string,
+  sessionId: string,
+): Promise<WithdrawalRequestDto> {
   return walletRequest<WithdrawalRequestDto>(
     `/withdrawal/execute?approvalId=${encodeURIComponent(approvalId)}`,
-    { method: "POST" },
+    { method: "POST", headers: approvalHeaders(sessionId) },
   );
 }

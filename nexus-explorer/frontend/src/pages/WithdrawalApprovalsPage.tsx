@@ -10,15 +10,20 @@ import {
   RefreshCw,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { Button, Badge, Loading, type BadgeTone } from "../components/ui";
+import { Button, Badge, Loading, Modal, type BadgeTone } from "../components/ui";
 import { PageHeader } from "../components/layout/PageHeader";
 import {
   listPendingWithdrawals,
   getCustodyBalance,
   checkWhitelist,
+  openApprovalSession,
+  approveWithdrawal,
+  rejectWithdrawal,
+  executeWithdrawal,
   WalletApiError,
   type WithdrawalRequestDto,
   type CustodyBalanceDto,
+  type ApprovalSession,
 } from "../api/wallet";
 
 /**
@@ -56,6 +61,17 @@ const WithdrawalApprovalsPage: React.FC = () => {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<ErrorState>({ kind: null, message: "" });
 
+  // === 审批会话（受控审批）：operator token 只发 BFF，页面仅保留 10 分钟会话 ===
+  const [session, setSession] = useState<ApprovalSession | null>(null);
+  const [sessionFormOpen, setSessionFormOpen] = useState(false);
+  const [approverInput, setApproverInput] = useState("");
+  const [operatorToken, setOperatorToken] = useState("");
+  const [sessionError, setSessionError] = useState("");
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState("");
+  const [rejectTarget, setRejectTarget] = useState<WithdrawalRequestDto | null>(null);
+  const [rejectReason, setRejectReason] = useState("");
+
   // 请求竞态守卫：只有最新一轮响应才允许写入 state（与 OrchestrationDashboard 同构）
   const fetchSeq = useRef(0);
   const isFirstLoad = useRef(true);
@@ -64,8 +80,11 @@ const WithdrawalApprovalsPage: React.FC = () => {
   const describeError = useCallback(
     (err: unknown): ErrorState => {
       if (err instanceof WalletApiError) {
-        // 401 = BFF 未配置服务凭证；403 = 写操作未开放。
-        // 两者都不是"用户重新粘贴 JWT"能解决的，统一指向服务端配置。
+        // 会话过期：提示重新开启（这是唯一由用户可恢复的 401）
+        if (err.code === "WALLET_APPROVAL_SESSION_REQUIRED") {
+          return { kind: "auth", message: t("approvals.sessionExpired") };
+        }
+        // 401/403 其余情况：BFF 未配置凭证或钱包角色不足，用户侧无法自救
         if (err.status === 401 || err.status === 403) {
           return { kind: "auth", message: t("approvals.serviceUnavailable") };
         }
@@ -140,6 +159,37 @@ const WithdrawalApprovalsPage: React.FC = () => {
     return () => clearInterval(iv);
   }, [fetchData]);
 
+  /** 会话是否仍有效（10 分钟 TTL，由 BFF 判定；这里只做 UI 提前禁用）。 */
+  const sessionValid = session !== null && session.expiresAt > Date.now();
+
+  const handleOpenSession = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSessionError("");
+    try {
+      const opened = await openApprovalSession(operatorToken.trim(), approverInput.trim());
+      setSession(opened);
+      setSessionFormOpen(false);
+      setOperatorToken("");
+    } catch (err) {
+      setSessionError(describeError(err).message);
+    }
+  };
+
+  /** 统一的动作执行器：置 busy、调接口（携带审批会话）、刷新、错误归一。 */
+  const runAction = async (id: string, fn: () => Promise<unknown>) => {
+    if (!session) return;
+    setBusyId(id);
+    setActionError("");
+    try {
+      await fn();
+      await fetchData();
+    } catch (err) {
+      setActionError(describeError(err).message);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const statusTone = (s: WithdrawalRequestDto["status"]): BadgeTone => {
     switch (s) {
       case "EXECUTED":
@@ -212,14 +262,96 @@ const WithdrawalApprovalsPage: React.FC = () => {
       </PageHeader>
 
       <main className="max-w-6xl mx-auto px-4 py-6">
-        {/* === 只读提示（写操作需真实审批人身份，BE-016 落地后开放）=== */}
-        <div className="mb-6 px-4 py-3 rounded-md border border-warn/60 bg-warn/10 text-warn text-sm flex items-start gap-2">
-          <ShieldAlert size={16} strokeWidth={2} aria-hidden="true" className="mt-0.5 shrink-0" />
-          <span>
-            <strong className="font-medium">{t("approvals.readOnlyTitle")}</strong>
-            <span className="block mt-0.5">{t("approvals.readOnlyHint")}</span>
-          </span>
+        {/* === 审批会话（受控审批）：有会话才允许写操作 === */}
+        <div className="mb-6 px-4 py-3 rounded-md border border-warn/60 bg-warn/10 text-warn text-sm">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <span className="flex items-start gap-2">
+              <ShieldAlert
+                size={16}
+                strokeWidth={2}
+                aria-hidden="true"
+                className="mt-0.5 shrink-0"
+              />
+              <span>
+                <strong className="font-medium">
+                  {sessionValid
+                    ? t("approvals.sessionActive", { approver: session?.approver ?? "" })
+                    : t("approvals.readOnlyTitle")}
+                </strong>
+                <span className="block mt-0.5">
+                  {sessionValid
+                    ? t("approvals.sessionExpires", {
+                        time: new Date(session?.expiresAt ?? 0).toLocaleTimeString(i18n.language),
+                      })
+                    : t("approvals.readOnlyHint")}
+                </span>
+              </span>
+            </span>
+            {sessionValid ? (
+              <Button variant="ghost" size="sm" onClick={() => setSession(null)}>
+                {t("approvals.closeSession")}
+              </Button>
+            ) : (
+              <Button variant="primary" size="sm" onClick={() => setSessionFormOpen((v) => !v)}>
+                {t("approvals.openSession")}
+              </Button>
+            )}
+          </div>
+          {!sessionValid && sessionFormOpen && (
+            <form
+              onSubmit={handleOpenSession}
+              className="mt-3 grid grid-cols-1 sm:grid-cols-[1fr,1.5fr,auto] gap-2 items-end"
+            >
+              <div>
+                <label htmlFor="approver-name" className="block text-xs mb-1">
+                  {t("approvals.approverName")}
+                </label>
+                <input
+                  id="approver-name"
+                  value={approverInput}
+                  onChange={(e) => setApproverInput(e.target.value)}
+                  placeholder={t("approvals.approverNamePlaceholder")}
+                  className="w-full bg-surface-2 border border-border-strong rounded-md px-3 py-2 text-sm text-fg placeholder:text-muted focus:outline-none focus-visible:shadow-focus"
+                />
+              </div>
+              <div>
+                <label htmlFor="operator-token" className="block text-xs mb-1">
+                  {t("approvals.operatorToken")}
+                </label>
+                <input
+                  id="operator-token"
+                  type="password"
+                  value={operatorToken}
+                  onChange={(e) => setOperatorToken(e.target.value)}
+                  placeholder={t("approvals.operatorTokenPlaceholder")}
+                  className="w-full bg-surface-2 border border-border-strong rounded-md px-3 py-2 text-sm font-mono text-fg placeholder:text-muted focus:outline-none focus-visible:shadow-focus"
+                />
+              </div>
+              <Button
+                type="submit"
+                size="sm"
+                disabled={!approverInput.trim() || !operatorToken.trim()}
+              >
+                {t("approvals.openSession")}
+              </Button>
+            </form>
+          )}
+          {sessionError && (
+            <p role="alert" className="mt-2 text-danger text-xs">
+              {sessionError}
+            </p>
+          )}
         </div>
+
+        {actionError && (
+          <div
+            role="alert"
+            className="mb-6 px-4 py-3 rounded-md border border-danger/60 bg-danger/10 text-danger text-sm flex items-center gap-2"
+          >
+            <AlertTriangle size={16} strokeWidth={2} aria-hidden="true" />
+            {actionError}
+          </div>
+        )}
 
         {/* === 错误横幅 === */}
         {error.kind === "auth" && (
@@ -280,6 +412,7 @@ const WithdrawalApprovalsPage: React.FC = () => {
             <div className="space-y-3">
               {items.map((it) => {
                 const notWhitelisted = whitelist[it.toAddress] === false;
+                const busy = busyId === it.requestId;
                 return (
                   <div
                     key={it.requestId}
@@ -319,8 +452,14 @@ const WithdrawalApprovalsPage: React.FC = () => {
                           variant="primary"
                           size="sm"
                           leadingIcon={<CheckCircle2 size={14} />}
-                          disabled
-                          title={t("approvals.readOnlyHint")}
+                          loading={busy}
+                          disabled={!sessionValid}
+                          title={!sessionValid ? t("approvals.sessionRequired") : undefined}
+                          onClick={() =>
+                            runAction(it.requestId, () =>
+                              approveWithdrawal(it.requestId, session?.sessionId ?? ""),
+                            )
+                          }
                         >
                           {t("approvals.approve")}
                         </Button>
@@ -328,8 +467,12 @@ const WithdrawalApprovalsPage: React.FC = () => {
                           variant="danger"
                           size="sm"
                           leadingIcon={<XCircle size={14} />}
-                          disabled
-                          title={t("approvals.readOnlyHint")}
+                          disabled={!sessionValid || busy}
+                          title={!sessionValid ? t("approvals.sessionRequired") : undefined}
+                          onClick={() => {
+                            setRejectTarget(it);
+                            setRejectReason("");
+                          }}
                         >
                           {t("approvals.reject")}
                         </Button>
@@ -344,8 +487,14 @@ const WithdrawalApprovalsPage: React.FC = () => {
                           variant="secondary"
                           size="sm"
                           leadingIcon={<PlayCircle size={14} />}
-                          disabled
-                          title={t("approvals.readOnlyHint")}
+                          loading={busy}
+                          disabled={!sessionValid}
+                          title={!sessionValid ? t("approvals.sessionRequired") : undefined}
+                          onClick={() =>
+                            runAction(it.requestId, () =>
+                              executeWithdrawal(it.requestId, session?.sessionId ?? ""),
+                            )
+                          }
                         >
                           {t("approvals.execute")}
                         </Button>
@@ -365,7 +514,55 @@ const WithdrawalApprovalsPage: React.FC = () => {
         )}
       </main>
 
-      {/* 写操作（批准/拒绝/执行）在统一登录落地前不开放，故不渲染拒绝弹窗 */}
+      {/* === 拒绝原因弹窗（wallet-service 的 reject 要求 reason）=== */}
+      <Modal
+        open={rejectTarget !== null}
+        onClose={() => setRejectTarget(null)}
+        title={t("approvals.rejectTitle")}
+        footer={
+          <div className="flex justify-end gap-2">
+            <Button variant="ghost" size="sm" onClick={() => setRejectTarget(null)}>
+              {t("common.cancel")}
+            </Button>
+            <Button
+              variant="danger"
+              size="sm"
+              disabled={!rejectReason.trim() || !sessionValid}
+              onClick={() => {
+                const target = rejectTarget;
+                if (!target) return;
+                const reason = rejectReason.trim();
+                setRejectTarget(null);
+                setRejectReason("");
+                runAction(target.requestId, () =>
+                  rejectWithdrawal(target.requestId, reason, session?.sessionId ?? ""),
+                );
+              }}
+            >
+              {t("approvals.reject")}
+            </Button>
+          </div>
+        }
+      >
+        {rejectTarget && (
+          <div className="space-y-3">
+            <p className="text-sm text-fg-2">
+              {t("approvals.rejectFor", {
+                amount: String(rejectTarget.amount),
+                currency: rejectTarget.currency,
+              })}
+            </p>
+            <textarea
+              value={rejectReason}
+              onChange={(e) => setRejectReason(e.target.value)}
+              rows={3}
+              placeholder={t("approvals.rejectReasonPlaceholder")}
+              className="w-full bg-surface-2 border border-border-strong rounded-md px-3 py-2 text-sm text-fg placeholder:text-muted focus:outline-none focus-visible:shadow-focus resize-y"
+            />
+            <p className="text-xs text-muted">{t("approvals.rejectReasonHint")}</p>
+          </div>
+        )}
+      </Modal>
     </div>
   );
 };
