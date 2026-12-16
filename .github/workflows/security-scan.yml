@@ -537,9 +537,10 @@ jobs:
           # 同 trivy-fs-scan：门禁的 addedAt 防自续锚点需要全量 git 历史
           fetch-depth: 0
 
-      # 2026-12-13：signing 的镜像扫描改为「宿主机构建 bootJar + 预构建 Dockerfile」。
-      # 宿主机能复用 setup-java 的持久 Gradle cache；Docker 内冷缓存解析 >150min。
-      - name: Setup JDK 17 (host jar build for signing)
+      # 2026-12-13/16：signing/gateway/wallet/bridge 的镜像扫描改为「宿主机构建
+      # bootJar + 预构建 Dockerfile」。宿主机能复用 setup-java 的持久 Gradle cache；
+      # Docker 内冷缓存解析 >90–150min。
+      - name: Setup JDK 17 (host jar build for prebuilt modules)
         uses: actions/setup-java@v5
         with:
           java-version: '17'

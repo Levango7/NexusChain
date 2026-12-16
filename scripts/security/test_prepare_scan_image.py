@@ -40,11 +40,22 @@ class PrepareScanImageTest(unittest.TestCase):
         self.docker = root / "docker"
         self.docker.write_text(FAKE_DOCKER, encoding="utf-8")
         self.docker.chmod(0o755)
+        self.fakebin = root / "fakebin"
+        self.fakebin.mkdir()
+        fake_bash = self.fakebin / "bash"
+        fake_bash.write_text(
+            "#!/usr/bin/env bash\n"
+            "printf 'prebuilt %s\\n' \"$*\" >> \"$CALLS\"\n"
+            "exit 0\n",
+            encoding="utf-8",
+        )
+        fake_bash.chmod(0o755)
 
     def tearDown(self):
         self.temp.cleanup()
 
-    def run_helper(self, event="push", outcomes="0", sha=SHA, module="nexus-bridge", attempts="3"):
+    def run_helper(self, event="push", outcomes="0", sha=SHA, module="nexus-core",
+                   attempts="3", prepend_path=None):
         env = os.environ.copy()
         env.update({
             "GITHUB_REPOSITORY": "owner/repository",
@@ -58,6 +69,8 @@ class PrepareScanImageTest(unittest.TestCase):
             "SCAN_WAIT_SECONDS": "0",
             "SCAN_BUILD_WAIT_SECONDS": "0",
         })
+        if prepend_path is not None:
+            env["PATH"] = str(prepend_path) + os.pathsep + env.get("PATH", "")
         result = subprocess.run(
             [BASH, SCRIPT.as_posix(), module], shell=False, env=env,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -70,9 +83,9 @@ class PrepareScanImageTest(unittest.TestCase):
         result, calls, _ = self.run_helper(outcomes="0,0,0")
 
         self.assertEqual(result, 0)
-        self.assertEqual(calls[0], f"pull ghcr.io/owner/repository/nexus-bridge:{SHA}")
+        self.assertEqual(calls[0], f"pull ghcr.io/owner/repository/nexus-core:{SHA}")
         self.assertTrue(calls[1].startswith("tag ghcr.io/"))
-        self.assertEqual(calls[2], "image inspect nexus-bridge:scan")
+        self.assertEqual(calls[2], "image inspect nexus-core:scan")
         self.assertFalse(any(call.startswith("build ") for call in calls))
 
     def test_push_waits_without_falling_back_to_build(self):
@@ -108,8 +121,19 @@ class PrepareScanImageTest(unittest.TestCase):
         result, calls, _ = self.run_helper(event="pull_request")
 
         self.assertEqual(result, 0)
-        self.assertTrue(calls[0].startswith("buildx build --load -t nexus-bridge:scan"))
+        self.assertTrue(calls[0].startswith("buildx build --load -t nexus-core:scan"))
         self.assertIn("type=gha", calls[0])
+
+    @unittest.skipIf(os.name == "nt", "PATH bash shim is POSIX-only")
+    def test_bridge_pr_builds_host_jar_then_prebuilt_dockerfile(self):
+        result, calls, _ = self.run_helper(
+            event="pull_request", module="nexus-bridge", prepend_path=self.fakebin,
+        )
+
+        self.assertEqual(result, 0)
+        self.assertEqual(calls[0], "prebuilt scripts/build-prebuilt-jar.sh nexus-bridge")
+        self.assertTrue(calls[1].startswith("buildx build --load -t nexus-bridge:scan"))
+        self.assertIn("-f ./nexus-bridge/Dockerfile.prebuilt", calls[1])
 
     def test_invalid_inputs_do_not_invoke_docker(self):
         for kwargs in (
