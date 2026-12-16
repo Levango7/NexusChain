@@ -74,4 +74,40 @@ public interface WithdrawalApprovalService {
      * @return PENDING withdrawal requests ordered by creation time, newest first
      */
     List<WithdrawalRequest> listPending();
+
+    /**
+     * List withdrawal requests awaiting manual reconciliation
+     * ({@code EXECUTED_UNVERIFIED}), newest first.
+     *
+     * <p>Added 2026-12-17: {@code EXECUTED_UNVERIFIED} deliberately is a
+     * non-terminal state (broadcast may already have taken effect on chain), so
+     * it must be surfaced to a human instead of being retried or squashed into
+     * FAILED.</p>
+     *
+     * @return EXECUTED_UNVERIFIED withdrawal requests, newest first
+     */
+    List<WithdrawalRequest> listUnverified();
+
+    /**
+     * Record the manual reconciliation verdict for an {@code EXECUTED_UNVERIFIED}
+     * withdrawal.
+     *
+     * <p>Only {@code EXECUTED_UNVERIFIED} may be reconciled, and only once
+     * (state transition is claimed atomically):</p>
+     * <ul>
+     *   <li>{@code executed=true} → {@code EXECUTED}; {@code txHash} is mandatory
+     *       (the on-chain proof the operator verified).</li>
+     *   <li>{@code executed=false} → {@code FAILED}; {@code note} is mandatory
+     *       (why it is safe to consider the transfer as not sent).</li>
+     * </ul>
+     *
+     * @param approvalId withdrawal request ID
+     * @param executed   true if the transfer did reach the chain
+     * @param txHash     on-chain transaction hash (required when executed)
+     * @param note       reconciliation note (required when not executed)
+     * @param operatorId operator identity from the authenticated context
+     * @return the reconciled withdrawal request
+     */
+    WithdrawalRequest reconcileUnverified(String approvalId, boolean executed,
+                                          String txHash, String note, String operatorId);
 }

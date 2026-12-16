@@ -899,9 +899,85 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
      *
      * @return PENDING 状态的提现请求列表（最新优先），不含审批人列表时返回空列表
      */
+    @Override
     public List<WithdrawalRequest> listPending() {
         List<WithdrawalRequestEntity> entities = withdrawalRequestRepository
                 .findByStatusOrderByCreatedAtDesc(WithdrawalRequest.WithdrawalStatus.PENDING);
+        return entities.stream()
+                .map(entity -> WithdrawalRequestMapper.toDto(
+                        entity, withdrawalApproverRepository.findByRequestId(entity.getRequestId())))
+                .collect(Collectors.toList());
+    }
+
+    /**
+     * 人工核对 {@code EXECUTED_UNVERIFIED}（可能已动账）并落最终结论。
+     *
+     * <p>该状态是刻意保留的非终态：签名/广播超时无法证明「没出账」，若压成 FAILED
+     * 会让运营重提一笔，与可能已上链的那笔构成二次出款。因此只允许人工带证据裁决：</p>
+     * <ul>
+     *   <li>{@code executed=true} → {@code EXECUTED}，必须提供 {@code txHash}（核对凭据）；</li>
+     *   <li>{@code executed=false} → {@code FAILED}，必须提供 {@code note}（判定未出账的依据）。</li>
+     * </ul>
+     *
+     * <p>流转用条件 UPDATE 抢占（{@code EXECUTED_UNVERIFIED → 目标态}），并发/重复核对
+     * 只有一个能成功，其余直接拒绝，避免同一条记录被两次裁决。</p>
+     */
+    @Override
+    @Transactional
+    public WithdrawalRequest reconcileUnverified(String approvalId, boolean executed,
+                                                 String txHash, String note, String operatorId) {
+        if (approvalId == null || approvalId.isBlank()) {
+            throw new IllegalArgumentException("approvalId is required");
+        }
+        if (executed && (txHash == null || txHash.isBlank())) {
+            throw new IllegalArgumentException("确认已出账必须提供链上交易哈希（txHash）");
+        }
+        if (!executed && (note == null || note.isBlank())) {
+            throw new IllegalArgumentException("确认未出账必须填写核对说明（note）");
+        }
+
+        WithdrawalRequest.WithdrawalStatus target = executed
+                ? WithdrawalRequest.WithdrawalStatus.EXECUTED
+                : WithdrawalRequest.WithdrawalStatus.FAILED;
+        int claimed = withdrawalRequestRepository.compareAndSetStatus(
+                approvalId, WithdrawalRequest.WithdrawalStatus.EXECUTED_UNVERIFIED, target);
+        if (claimed != 1) {
+            WithdrawalRequest.WithdrawalStatus current = withdrawalRequestRepository
+                    .findByRequestId(approvalId)
+                    .map(WithdrawalRequestEntity::getStatus)
+                    .orElse(null);
+            throw new IllegalStateException(
+                    "withdrawal is not reconcilable (only EXECUTED_UNVERIFIED): status=" + current);
+        }
+
+        WithdrawalRequestEntity entity = withdrawalRequestRepository.findByRequestId(approvalId)
+                .orElseThrow(() -> new IllegalArgumentException(
+                        "withdrawal request not found: " + approvalId));
+        if (executed) {
+            entity.setChainTxHash(txHash.trim());
+            entity.setExecutedAt(LocalDateTime.now());
+            // 核对通过：原「结果不明」的失败原因不再成立，历史仍留在 WITHDRAWAL_UNVERIFIED 审计里
+            entity.setRejectionReason(null);
+        } else {
+            entity.setRejectionReason(note);
+        }
+        withdrawalRequestRepository.save(entity);
+        audit(executed ? "WITHDRAWAL_RECONCILED_EXECUTED" : "WITHDRAWAL_RECONCILED_FAILED", entity,
+                "operator=" + operatorId + ", note=" + (note == null ? "" : note));
+        log.info("Withdrawal manually reconciled: requestId={}, outcome={}, operator={}",
+                approvalId, executed ? "EXECUTED" : "FAILED", operatorId);
+
+        return WithdrawalRequestMapper.toDto(entity,
+                withdrawalApproverRepository.findByRequestId(approvalId));
+    }
+
+    /**
+     * 列出待人工核对（{@code EXECUTED_UNVERIFIED}）的提现请求，最新优先。
+     */
+    @Override
+    public List<WithdrawalRequest> listUnverified() {
+        List<WithdrawalRequestEntity> entities = withdrawalRequestRepository
+                .findByStatusOrderByCreatedAtDesc(WithdrawalRequest.WithdrawalStatus.EXECUTED_UNVERIFIED);
         return entities.stream()
                 .map(entity -> WithdrawalRequestMapper.toDto(
                         entity, withdrawalApproverRepository.findByRequestId(entity.getRequestId())))
