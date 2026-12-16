@@ -508,10 +508,30 @@ if (servingFrontend) {
 
 // ---- 启动服务器 ----
 
-app.listen(PORT, () => {
-  console.log(`NexusChain Explorer 后端已启动: http://localhost:${PORT}`);
-  console.log(`RPC 节点地址: ${RPC_URL}`);
-  if (servingFrontend) {
-    console.log(`前端产物目录: ${FRONTEND_DIR}`);
+/**
+ * 导出 app 供 HTTP 级集成测试使用（supertest）。
+ *
+ * <p>测试 import 本模块时**不能**真的监听端口，否则端口冲突且进程不退出，
+ * 因此只在「直接运行本文件」时才 `listen`。</p>
+ */
+export { app };
+
+const isDirectRun = (() => {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  try {
+    return resolve(entry) === fileURLToPath(import.meta.url);
+  } catch {
+    return false;
   }
-});
+})();
+
+if (isDirectRun) {
+  app.listen(PORT, () => {
+    console.log(`NexusChain Explorer 后端已启动: http://localhost:${PORT}`);
+    console.log(`RPC 节点地址: ${RPC_URL}`);
+    if (servingFrontend) {
+      console.log(`前端产物目录: ${FRONTEND_DIR}`);
+    }
+  });
+}
