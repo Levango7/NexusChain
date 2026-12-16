@@ -508,6 +508,20 @@ if (project.hasProperty('owaspScan')) {
 }
 
 // === 顶层聚合任务 ===
+
+// composite build 可能未参与当前构建（受限网络下的最小化 settings、单模块调试等）。
+// 直接 gradle.includedBuild('x') 会在配置阶段抛 "Included build not found"，
+// 使所有任务（包括与聚合无关的单模块 test）都无法执行。
+// 统一走条件接线：composite 存在时依赖其任务，缺失时跳过。
+def wireIncludedBuildTasks = { Task target, Map<String, String> includedTasks ->
+    includedTasks.each { buildName, taskPath ->
+        def included = gradle.includedBuilds.find { it.name == buildName }
+        if (included != null) {
+            target.dependsOn included.task(taskPath)
+        }
+    }
+}
+
 task buildAll {
     description = '构建所有 Java 子模块'
     dependsOn subprojects.findAll { it.plugins.hasPlugin('java') }.collect { it.tasks.getByName('build') }
@@ -520,14 +534,16 @@ task testAll {
     // testAll 与 CI 对 composite 模块的口径有差（README 已是"不含"诚实表述，
     // 但聚合任务与 CI 不一致）；现按 CI 同集接线：四个单模块构建 + consortium
     // 三子项目均以其 check 任务（测试 + 覆盖率验证）纳入。
-    dependsOn gradle.includedBuild('nexus-settlement').task(':check')
-    dependsOn gradle.includedBuild('nexus-compliance').task(':check')
-    dependsOn gradle.includedBuild('nexus-analytics').task(':check')
-    dependsOn gradle.includedBuild('nexus-oracle').task(':check')
-    dependsOn gradle.includedBuild('nexus-consortium').task(':consortium:check')
-    dependsOn gradle.includedBuild('nexus-consortium').task(':common:check')
-    dependsOn gradle.includedBuild('nexus-consortium').task(':crypto:check')
-    dependsOn gradle.includedBuild('nexus-api-gateway').task(':check')
+    wireIncludedBuildTasks(delegate, [
+            'nexus-settlement' : ':check',
+            'nexus-compliance' : ':check',
+            'nexus-analytics'  : ':check',
+            'nexus-oracle'     : ':check',
+            'nexus-api-gateway': ':check'
+    ])
+    wireIncludedBuildTasks(delegate, ['nexus-consortium': ':consortium:check'])
+    wireIncludedBuildTasks(delegate, ['nexus-consortium': ':common:check'])
+    wireIncludedBuildTasks(delegate, ['nexus-consortium': ':crypto:check'])
 }
 
 task cleanAll {
@@ -546,12 +562,14 @@ task spotbugsAll {
     description = '运行所有 Java 子模块的 SpotBugs + FindSecBugs 静态安全扫描（含 composite build 模块）'
     group = 'verification'
     dependsOn subprojects.findAll { it.plugins.hasPlugin('java') }.collect { it.tasks.findByName('spotbugsMain') }
-    dependsOn gradle.includedBuild('nexus-settlement').task(':spotbugsMain')
-    dependsOn gradle.includedBuild('nexus-compliance').task(':spotbugsMain')
-    dependsOn gradle.includedBuild('nexus-analytics').task(':spotbugsMain')
-    dependsOn gradle.includedBuild('nexus-oracle').task(':spotbugsMain')
-    dependsOn gradle.includedBuild('nexus-consortium').task(':consortium:spotbugsMain')
-    dependsOn gradle.includedBuild('nexus-consortium').task(':common:spotbugsMain')
-    dependsOn gradle.includedBuild('nexus-consortium').task(':crypto:spotbugsMain')
-    dependsOn gradle.includedBuild('nexus-api-gateway').task(':spotbugsMain')
+    wireIncludedBuildTasks(delegate, [
+            'nexus-settlement' : ':spotbugsMain',
+            'nexus-compliance' : ':spotbugsMain',
+            'nexus-analytics'  : ':spotbugsMain',
+            'nexus-oracle'     : ':spotbugsMain',
+            'nexus-api-gateway': ':spotbugsMain'
+    ])
+    wireIncludedBuildTasks(delegate, ['nexus-consortium': ':consortium:spotbugsMain'])
+    wireIncludedBuildTasks(delegate, ['nexus-consortium': ':common:spotbugsMain'])
+    wireIncludedBuildTasks(delegate, ['nexus-consortium': ':crypto:spotbugsMain'])
 }
