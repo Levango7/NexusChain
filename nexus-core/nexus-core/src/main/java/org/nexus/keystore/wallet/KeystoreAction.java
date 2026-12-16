@@ -59,7 +59,9 @@ public class KeystoreAction {
 
     public static Keystore unmarshal(String in) throws com.google.gson.JsonSyntaxException {
         Gson gson = new Gson();
-        return gson.fromJson(in, Keystore.class);
+        // 历史文件把 crypto / cipherparams 写成字符串化 JSON，直接反序列化会抛
+        // 「Expected BEGIN_OBJECT but was STRING」⇒ 先规范化再解析（写侧格式不变）。
+        return gson.fromJson(KeystoreJson.normalize(in), Keystore.class);
     }
     public static String marshal(Keystore keystore){
         Gson gson = new Gson();
