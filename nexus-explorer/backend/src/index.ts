@@ -343,7 +343,14 @@ function signApproverJwt(secret: string, approver: string): string {
   const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
   const now = Math.floor(Date.now() / 1000);
   const header = encode({ alg: "HS256", typ: "JWT" });
-  const payload = encode({ sub: approver, roles: "APPROVER", iat: now, exp: now + 120 });
+  // 值班小团队模型：审批会话同时授予 APPROVER 与 OPERATOR（执行提现需要 OPERATOR）。
+  // 多级审批仍由 wallet 的 requiredApprovers 约束，不会因角色合并而绕过。
+  const payload = encode({
+    sub: approver,
+    roles: "APPROVER,OPERATOR",
+    iat: now,
+    exp: now + 120,
+  });
   const signature = createHmac("sha256", secret).update(`${header}.${payload}`).digest("base64url");
   return `${header}.${payload}.${signature}`;
 }
@@ -358,8 +365,16 @@ async function forwardToWallet(
   const queryIndex = req.originalUrl.indexOf("?");
   const query = queryIndex >= 0 ? req.originalUrl.slice(queryIndex) : "";
   try {
+    const hasBody = req.body && typeof req.body === "object" && Object.keys(req.body).length > 0;
     const upstream = await fetch(`${WALLET_SERVICE_URL}/api/v1/wallet${path}${query}`, {
-      headers: { Accept: "application/json", Authorization: authorization },
+      // 必须透传 method：写操作（approve/reject/execute）是 POST，丢失后会变成 GET 被上游拒绝
+      method: req.method,
+      headers: {
+        Accept: "application/json",
+        Authorization: authorization,
+        ...(hasBody ? { "Content-Type": "application/json" } : {}),
+      },
+      body: hasBody ? JSON.stringify(req.body) : undefined,
       // 与前端 30s 兜底配合：BFF 先一步超时，避免请求悬挂
       signal: AbortSignal.timeout(10_000),
     });
