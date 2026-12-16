@@ -18,7 +18,6 @@
  * 本服务同时托管该目录（单容器部署形态，见 nexus-explorer/Dockerfile）。
  */
 
-import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import express, { Request, Response } from "express";
 import cors from "cors";
 import { existsSync } from "node:fs";
@@ -26,6 +25,14 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { NexusChainRpcClient } from "./rpc.js";
 import { HeadBroadcaster, type HeadEvent } from "./headStream.js";
+import {
+  buildWalletUpstreamRequest,
+  classifyWalletRoute,
+  openApprovalSession,
+  resolveApprovalSession,
+  safeEqual,
+  signApproverJwt,
+} from "./walletProxy.js";
 
 /** 服务监听端口 */
 const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
@@ -311,99 +318,6 @@ const WALLET_OPERATOR_TOKEN =
   (process.env.NODE_ENV === "production" ? "" : "nexus-dev-operator-token");
 const WALLET_JWT_SECRET = process.env.WALLET_JWT_SECRET ?? process.env.JWT_SECRET ?? "";
 
-/** 只读端点白名单（路径相对 `/api/v1/wallet`）。 */
-const WALLET_READ_ROUTES: ReadonlyArray<{ method: string; path: string }> = [
-  { method: "GET", path: "/withdrawal/pending" },
-  // 待人工核对队列（EXECUTED_UNVERIFIED）：执行腿结果不明时唯一的人工入口
-  { method: "GET", path: "/withdrawal/unverified" },
-  { method: "GET", path: "/custody/balance" },
-  { method: "GET", path: "/whitelist/check" },
-];
-
-/** 写端点：必须携带有效审批会话，BFF 用审批人身份签发短期 JWT 转发。 */
-const WALLET_WRITE_ROUTES = new Set([
-  "/withdrawal/approve",
-  "/withdrawal/reject",
-  "/withdrawal/execute",
-]);
-
-/**
- * 特权写端点（人工核对裁决）：wallet 侧要求 ROLE_ADMIN。
- *
- * <p>与审批写端点同样要求已开启的审批会话，区别只在签发的短期 JWT 额外带
- * `ADMIN`。这是「值班小团队」模型的显式选择：持有 operator token 的人本就是
- * 资金操作的最终责任人，再单独维护一把 admin token 只会变成共享口令。</p>
- *
- * <p>若后续要做职责分离（核对称账人与审批人分开），把这里改成校验独立的
- * `WALLET_ADMIN_TOKEN` 即可，wallet 侧无需改动。</p>
- */
-const WALLET_ADMIN_ROUTES = new Set(["/withdrawal/reconcile"]);
-
-/** 审批会话有效期 10 分钟；到期后需重新用 operator token 开启。 */
-const APPROVAL_SESSION_TTL_MS = 10 * 60 * 1000;
-/** sessionId → { approver, expiresAt }；仅存内存，进程重启即失效。 */
-const approvalSessions = new Map<string, { approver: string; expiresAt: number }>();
-
-/** 定长比较，避免 operator token 被逐字节探测。 */
-function safeEqual(a: string, b: string): boolean {
-  const left = Buffer.from(a);
-  const right = Buffer.from(b);
-  if (left.length !== right.length) return false;
-  return timingSafeEqual(left, right);
-}
-
-/**
- * 给审批人签发 2 分钟 HS256 JWT（sub=审批人，roles 默认 APPROVER+OPERATOR）。
- *
- * <p>人工核对裁决 `/withdrawal/reconcile` 在 wallet 侧要求 ROLE_ADMIN，
- * 该路由传入 `roles="ADMIN,APPROVER,OPERATOR"`。</p>
- */
-function signApproverJwt(secret: string, approver: string, roles = "APPROVER,OPERATOR"): string {
-  const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
-  const now = Math.floor(Date.now() / 1000);
-  const header = encode({ alg: "HS256", typ: "JWT" });
-  // 值班小团队模型：审批会话同时授予 APPROVER 与 OPERATOR（执行提现需要 OPERATOR）。
-  // 多级审批仍由 wallet 的 requiredApprovers 约束，不会因角色合并而绕过。
-  const payload = encode({
-    sub: approver,
-    roles,
-    iat: now,
-    exp: now + 120,
-  });
-  const signature = createHmac("sha256", secret).update(`${header}.${payload}`).digest("base64url");
-  return `${header}.${payload}.${signature}`;
-}
-
-/**
- * 校验审批会话（所有 wallet 写端点共用）。
- *
- * <p>失败时直接写响应（503 未配置 / 401 会话缺失或过期）并返回 null，
- * 调用方 `return` 即可，避免每个路由重复同一段判断。</p>
- */
-function resolveApprovalSession(
-  req: Request,
-  res: Response,
-): { approver: string; expiresAt: number } | null {
-  if (!WALLET_JWT_SECRET || !WALLET_OPERATOR_TOKEN) {
-    res.status(503).json({
-      code: "WALLET_APPROVAL_NOT_CONFIGURED",
-      message: "BFF 未配置审批会话所需凭证，审批功能不可用",
-    });
-    return null;
-  }
-  const sessionId = req.header("x-approval-session") ?? "";
-  const session = approvalSessions.get(sessionId);
-  if (!session || session.expiresAt <= Date.now()) {
-    approvalSessions.delete(sessionId);
-    res.status(401).json({
-      code: "WALLET_APPROVAL_SESSION_REQUIRED",
-      message: "审批会话不存在或已过期，请重新开启",
-    });
-    return null;
-  }
-  return session;
-}
-
 /** 统一转发到 wallet-service，透传状态与响应体。 */
 async function forwardToWallet(
   req: Request,
@@ -411,19 +325,15 @@ async function forwardToWallet(
   authorization: string,
   path: string,
 ): Promise<Response> {
-  const queryIndex = req.originalUrl.indexOf("?");
-  const query = queryIndex >= 0 ? req.originalUrl.slice(queryIndex) : "";
   try {
-    const hasBody = req.body && typeof req.body === "object" && Object.keys(req.body).length > 0;
-    const upstream = await fetch(`${WALLET_SERVICE_URL}/api/v1/wallet${path}${query}`, {
-      // 必须透传 method：写操作（approve/reject/execute）是 POST，丢失后会变成 GET 被上游拒绝
-      method: req.method,
-      headers: {
-        Accept: "application/json",
-        Authorization: authorization,
-        ...(hasBody ? { "Content-Type": "application/json" } : {}),
-      },
-      body: hasBody ? JSON.stringify(req.body) : undefined,
+    const upstreamRequest = buildWalletUpstreamRequest(
+      WALLET_SERVICE_URL,
+      req,
+      authorization,
+      path,
+    );
+    const upstream = await fetch(upstreamRequest.url, {
+      ...upstreamRequest,
       // 与前端 30s 兜底配合：BFF 先一步超时，避免请求悬挂
       signal: AbortSignal.timeout(10_000),
     });
@@ -463,9 +373,7 @@ app.post("/api/wallet/session", (req: Request, res: Response) => {
       message: "审批人标识不合法（1-64 位字母/数字/中文/._@-）",
     });
   }
-  const sessionId = randomUUID();
-  const expiresAt = Date.now() + APPROVAL_SESSION_TTL_MS;
-  approvalSessions.set(sessionId, { approver, expiresAt });
+  const { sessionId, expiresAt } = openApprovalSession(approver);
   console.info(
     JSON.stringify({
       event: "wallet.approval_session_opened",
@@ -480,8 +388,10 @@ app.post("/api/wallet/session", (req: Request, res: Response) => {
 app.use("/api/wallet", async (req: Request, res: Response) => {
   const path = req.path.replace(/\/+$/, "") || "/";
 
-  if (WALLET_ADMIN_ROUTES.has(path)) {
-    const session = resolveApprovalSession(req, res);
+  const routeKind = classifyWalletRoute(req.method, path);
+
+  if (routeKind === "admin") {
+    const session = resolveApprovalSession(req, res, WALLET_JWT_SECRET, WALLET_OPERATOR_TOKEN);
     if (!session) return;
     console.info(
       JSON.stringify({
@@ -500,8 +410,8 @@ app.use("/api/wallet", async (req: Request, res: Response) => {
     );
   }
 
-  if (WALLET_WRITE_ROUTES.has(path)) {
-    const session = resolveApprovalSession(req, res);
+  if (routeKind === "write") {
+    const session = resolveApprovalSession(req, res, WALLET_JWT_SECRET, WALLET_OPERATOR_TOKEN);
     if (!session) return;
     // 审计：真实审批人 + 动作 + 审批单号（query 原样记录）
     console.info(
@@ -521,7 +431,7 @@ app.use("/api/wallet", async (req: Request, res: Response) => {
     );
   }
 
-  if (!WALLET_READ_ROUTES.some((r) => r.method === req.method && r.path === path)) {
+  if (routeKind !== "read") {
     return res.status(404).json({
       code: "WALLET_ROUTE_NOT_FOUND",
       message: `不支持的 wallet 代理路径: ${req.method} ${path}`,
