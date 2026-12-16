@@ -341,6 +341,65 @@ describe("BFF HTTP：地址 / 合约路由", () => {
     ]);
   });
 
+  /**
+   * 并行性回归（2026-12-17）：原实现串行 await，第二次 RPC 必须等第一次返回才发出，
+   * 地址页总延迟 ≈ 两次 RTT 之和。改为 Promise.all 后，两次请求应在第一笔完成前都已发出。
+   */
+  it("GET /api/address/:addr 并行发起两次 RPC（不等待余额返回）", async () => {
+    const app = await loadApp();
+    const issued: string[] = [];
+    let resolveBalance!: (response: Response) => void;
+    const balanceResponse = new Promise<Response>((resolve) => {
+      resolveBalance = resolve;
+    });
+
+    stubRpcTransport((method) => {
+      issued.push(method);
+      if (method === "nexus_getBalance") return balanceResponse;
+      return jsonResponse({ jsonrpc: "2.0", id: 1, result: { count: 7 } });
+    });
+
+    // supertest 的 Test 是惰性的：必须挂上 then 才会真正发请求
+    const pending = request(app)
+      .get("/api/address/0xabc")
+      .then((response) => response);
+
+    // 余额请求仍挂起时，交易数请求就应该已经发出；串行实现会在这里超时
+    let parallel = true;
+    try {
+      await vi.waitFor(
+        () => {
+          expect(issued).toContain("nexus_getTransactionCount");
+        },
+        { timeout: 500, interval: 20 },
+      );
+    } catch {
+      parallel = false;
+    }
+
+    resolveBalance(jsonResponse({ jsonrpc: "2.0", id: 1, result: { balance: "1000" } }));
+    const res = await pending;
+
+    expect(parallel, "两次 RPC 未并行：交易数请求在余额返回前没有发出").toBe(true);
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ address: "0xabc", balance: "1000", txCount: 7 });
+  });
+
+  it("GET /api/address/:addr 任一 RPC 失败仍整体 500（语义未变）", async () => {
+    const app = await loadApp();
+    stubRpc({
+      nexus_getBalance: () => ({ balance: "123" }),
+      nexus_getTransactionCount: () => {
+        throw new Error("node down");
+      },
+    });
+
+    const res = await request(app).get("/api/address/0xabc");
+
+    expect(res.status).toBe(500);
+    expect(res.body).toEqual({ error: "获取地址信息失败" });
+  });
+
   it("GET /api/contracts 返回已部署合约列表", async () => {
     const app = await loadApp();
     const fetchMock = stubRpc({ nexus_getContractList: () => [CONTRACT] });

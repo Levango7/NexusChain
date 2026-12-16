@@ -179,8 +179,13 @@ app.get("/api/tx/:hash", async (req: Request, res: Response) => {
 app.get("/api/address/:addr", async (req: Request, res: Response) => {
   try {
     const address = req.params.addr;
-    const balance = await rpcClient.getBalance(address);
-    const txCount = await rpcClient.getTransactionCount(address);
+    // 余额与交易数互不依赖：并行发起，总耗时取两者的较大值而不是相加
+    // （2026-12-17：原先串行 await，节点慢时地址页 RTT 翻倍，更容易撞上前端超时）。
+    // 语义保持不变：任一失败仍整体 500；「部分成功」需要前端支持 txCount:null，另行评估。
+    const [balance, txCount] = await Promise.all([
+      rpcClient.getBalance(address),
+      rpcClient.getTransactionCount(address),
+    ]);
     res.json({
       address,
       balance,
