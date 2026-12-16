@@ -46,7 +46,7 @@ class PrepareScanImageTest(unittest.TestCase):
         self.fakebin.mkdir()
         fake_bash = self.fakebin / "bash"
         fake_bash.write_text(
-            "#!/usr/bin/env bash\n"
+            "#!/bin/sh\n"
             "printf 'prebuilt %s\\n' \"$*\" >> \"$CALLS\"\n"
             "exit 0\n",
             encoding="utf-8",
