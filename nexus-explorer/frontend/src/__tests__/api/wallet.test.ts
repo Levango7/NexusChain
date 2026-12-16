@@ -83,6 +83,33 @@ describe("api/wallet (BFF 代理)", () => {
     expect((err as WalletApiError).code).toBeNull();
   });
 
+  it("wallet-service 的 {error} 错误体也会作为可读文案（409 场景）", async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({ error: "确认已出账必须提供链上交易哈希（txHash）" }, 400),
+    );
+
+    await expect(
+      reconcileWithdrawal({
+        approvalId: "WD-1",
+        executed: true,
+        sessionId: "sess-1",
+      }),
+    ).rejects.toMatchObject({
+      name: "WalletApiError",
+      status: 400,
+      message: "确认已出账必须提供链上交易哈希（txHash）",
+    });
+  });
+
+  it("同时存在 message 与 error 时优先 message（BFF 层形状优先）", async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({ message: "审批会话已过期", error: "Forbidden" }, 401),
+    );
+
+    const err = await walletRequest("/custody/balance").catch((e) => e);
+    expect((err as WalletApiError).message).toBe("审批会话已过期");
+  });
+
   it("只读端点映射到 BFF 白名单路径", async () => {
     fetchMock.mockImplementation(async () => jsonResponse([]));
 

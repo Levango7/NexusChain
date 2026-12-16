@@ -101,8 +101,12 @@ export async function walletRequest<T>(
     let message = `Request failed: ${res.status} ${res.statusText}`;
     let code: string | null = null;
     try {
-      const body = (await res.json()) as { message?: string; code?: string };
+      // wallet-service 的错误体是 {"error": "..."}（GlobalExceptionHandler 的既有形状），
+      // BFF 层则是 {"code","message"}；两者都要能取出可读文案，否则用户只看到
+      // 「Request failed: 409 Conflict」而看不到「确认已出账必须提供链上交易哈希」。
+      const body = (await res.json()) as { message?: string; code?: string; error?: string };
       if (body && typeof body.message === "string") message = body.message;
+      else if (body && typeof body.error === "string") message = body.error;
       if (body && typeof body.code === "string") code = body.code;
     } catch {
       /* 保留默认文案 */
