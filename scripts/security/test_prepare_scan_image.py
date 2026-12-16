@@ -3,6 +3,7 @@
 
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -16,7 +17,8 @@ if os.name == "nt":
         if "\\Git\\" in path
     )
 else:
-    BASH = "bash"
+    # 绝对路径：prebuilt 用例会把 fake bash 放到 PATH 前面，外层解释器不能被劫持。
+    BASH = shutil.which("bash") or "/bin/bash"
 FAKE_DOCKER = r'''#!/usr/bin/env bash
 set -euo pipefail
 index=$(cat "$COUNT_FILE")
