@@ -183,13 +183,8 @@ public class ConsortiumRpcClient {
             ResponseEntity<Map> resp = restTemplate.postForEntity(url, request, Map.class);
 
             if (resp.getBody() == null) return false;
-            // Consortium returns APIResult {code, message, data}. Success code
-            // for a verified and accepted transfer is 2000.
-            Object code = resp.getBody().get("code");
-            if (code instanceof Number) {
-                return ((Number) code).intValue() == 2000;
-            }
-            return false;
+            // 与 ChainRpcClient 同口径：节点文档的键是 statusCode，兼容 code/Code。
+            return NodeRpcCodes.isSuccess(resp.getBody());
         } catch (RuntimeException e) {
             log.warn("Failed to broadcast consortium transaction: {}", e.getMessage());
             return false;
