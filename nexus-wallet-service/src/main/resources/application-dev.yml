@@ -38,6 +38,15 @@ spring:
       enabled: true
       path: /h2-console
 
+  # dev 环境无 Nacos：discovery 注册默认 failFast=true，缺失注册中心会直接阻断启动
+  # （2026-12-17 实测：只靠命令行传参才能起来，故固化到 dev profile）
+  cloud:
+    nacos:
+      discovery:
+        enabled: false
+      config:
+        enabled: false
+
 # === REQ-14 安全加固：dev profile 关闭 Feign TLS（本地开发降级） ===
 feign:
   tls:

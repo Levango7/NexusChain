@@ -24,3 +24,7 @@ spring:
 nexus:
   mpc:
     allow-skeleton: true
+    keyshare:
+      # dev-only KEK：base64(32 字节)，仅供本地启动 EncryptedFileKeyShareStore；
+      # 生产必须通过 NEXUS_MPC_KEK 注入随机密钥，禁止复用本值。
+      kek: ${NEXUS_MPC_KEK:MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=}
