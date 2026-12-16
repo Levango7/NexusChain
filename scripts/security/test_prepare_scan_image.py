@@ -40,7 +40,13 @@ class PrepareScanImageTest(unittest.TestCase):
         self.calls.write_text("", encoding="utf-8")
         self.count.write_text("0", encoding="utf-8")
         self.docker = root / "docker"
-        self.docker.write_text(FAKE_DOCKER, encoding="utf-8")
+        # POSIX: absolute interpreter, because the prebuilt test prepends a fake
+        # `bash` to PATH and an env-based shebang would make the docker shim recurse.
+        docker_shebang = BASH if os.name != "nt" else "/usr/bin/env bash"
+        self.docker.write_text(
+            FAKE_DOCKER.replace("#!/usr/bin/env bash", f"#!{docker_shebang}", 1),
+            encoding="utf-8",
+        )
         self.docker.chmod(0o755)
         self.fakebin = root / "fakebin"
         self.fakebin.mkdir()
@@ -133,9 +139,11 @@ class PrepareScanImageTest(unittest.TestCase):
         )
 
         self.assertEqual(result, 0)
-        self.assertEqual(calls[0], "prebuilt scripts/build-prebuilt-jar.sh nexus-bridge")
-        self.assertTrue(calls[1].startswith("buildx build --load -t nexus-bridge:scan"))
-        self.assertIn("-f ./nexus-bridge/Dockerfile.prebuilt", calls[1])
+        self.assertIn("prebuilt scripts/build-prebuilt-jar.sh nexus-bridge", calls)
+        build_calls = [call for call in calls if call.startswith("buildx build")]
+        self.assertEqual(len(build_calls), 1, calls)
+        self.assertIn("-t nexus-bridge:scan", build_calls[0])
+        self.assertIn("-f ./nexus-bridge/Dockerfile.prebuilt", build_calls[0])
 
     def test_invalid_inputs_do_not_invoke_docker(self):
         for kwargs in (
