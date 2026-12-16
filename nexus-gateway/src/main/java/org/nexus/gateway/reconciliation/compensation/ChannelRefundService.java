@@ -148,23 +148,55 @@ public class ChannelRefundService {
             ResponseEntity<Map> resp = restTemplate.postForEntity(
                     apiBase + apiPath, new HttpEntity<>(json, headers), Map.class);
 
-            if (resp.getBody() != null) {
-                String refundId = String.valueOf(resp.getBody().getOrDefault("refund_id", outRefundNo));
-                String refundStatus = String.valueOf(resp.getBody().getOrDefault("refund_status", "SUCCESS"));
-                if ("SUCCESS".equals(refundStatus) || "PROCESSING".equals(refundStatus)) {
-                    log.info("[ChannelRefund] 微信按交易号退款成功: channelTxId={}, refund_id={}, status={}",
-                            channelTxId, refundId, refundStatus);
-                    return refundId;
-                }
-                throw new IllegalStateException("微信退款返回状态非成功: " + refundStatus);
+            Map<?, ?> responseBody = resp.getBody();
+            if (responseBody == null) {
+                throw new IllegalStateException("微信退款响应为空");
             }
-            throw new IllegalStateException("微信退款响应为空");
+            Object refundIdValue = responseBody.get("refund_id");
+            String refundId = String.valueOf(refundIdValue != null ? refundIdValue : outRefundNo);
+            // 微信 V3 退款状态字段是 status（SUCCESS/PROCESSING/CLOSED/ABNORMAL）。
+            // 历史实现读 refund_status 且缺省按 SUCCESS ⇒ 任何 HTTP 200 都被判退款成功
+            // （fail-open：CLOSED / 无状态字段的响应会被记成已退款）。现改为缺失即拒。
+            String refundStatus = resolveWechatRefundStatus(responseBody);
+            if ("SUCCESS".equals(refundStatus) || "PROCESSING".equals(refundStatus)) {
+                log.info("[ChannelRefund] 微信按交易号退款成功: channelTxId={}, refund_id={}, status={}",
+                        channelTxId, refundId, refundStatus);
+                return refundId;
+            }
+            throw new IllegalStateException("微信退款返回状态非成功: " + refundStatus);
         } catch (IllegalStateException e) {
             throw e;
         } catch (Exception e) {
             throw new IllegalStateException(
                     "微信按交易号退款失败: channelTxId=" + channelTxId + ", error=" + e.getMessage(), e);
         }
+    }
+
+    /**
+     * 解析微信退款结果状态（fail-closed）。
+     *
+     * <p>V3 退款接口 {@code /v3/refund/domestic/refunds} 的响应字段是 {@code status}；
+     * 历史实现读的是查询接口的 {@code refund_status}，并在缺失时默认 {@code "SUCCESS"}，
+     * 于是「HTTP 200 + 无状态字段」被当作退款成功——退款实际关闭或异常时账本会失真。
+     * 现优先读 {@code status}，兼容 {@code refund_status}，两者都缺失时抛错。</p>
+     *
+     * @param responseBody 退款响应体
+     * @return 状态字符串（SUCCESS / PROCESSING / CLOSED / ABNORMAL …）
+     * @throws IllegalStateException 响应缺少状态字段（不按成功处理）
+     */
+    static String resolveWechatRefundStatus(Map<?, ?> responseBody) {
+        for (String key : new String[] {"status", "refund_status"}) {
+            Object value = responseBody.get(key);
+            if (value == null) {
+                continue;
+            }
+            String status = String.valueOf(value).trim();
+            if (!status.isEmpty() && !"null".equalsIgnoreCase(status)) {
+                return status;
+            }
+        }
+        throw new IllegalStateException(
+                "微信退款响应缺少 status 字段，无法判定退款结果（fail-closed，不按成功处理）");
     }
 
     // ==================== 支付宝：按 trade_no 原路退回 ====================
