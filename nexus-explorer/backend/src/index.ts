@@ -314,6 +314,8 @@ const WALLET_JWT_SECRET = process.env.WALLET_JWT_SECRET ?? process.env.JWT_SECRE
 /** 只读端点白名单（路径相对 `/api/v1/wallet`）。 */
 const WALLET_READ_ROUTES: ReadonlyArray<{ method: string; path: string }> = [
   { method: "GET", path: "/withdrawal/pending" },
+  // 待人工核对队列（EXECUTED_UNVERIFIED）：执行腿结果不明时唯一的人工入口
+  { method: "GET", path: "/withdrawal/unverified" },
   { method: "GET", path: "/custody/balance" },
   { method: "GET", path: "/whitelist/check" },
 ];
@@ -324,6 +326,18 @@ const WALLET_WRITE_ROUTES = new Set([
   "/withdrawal/reject",
   "/withdrawal/execute",
 ]);
+
+/**
+ * 特权写端点（人工核对裁决）：wallet 侧要求 ROLE_ADMIN。
+ *
+ * <p>与审批写端点同样要求已开启的审批会话，区别只在签发的短期 JWT 额外带
+ * `ADMIN`。这是「值班小团队」模型的显式选择：持有 operator token 的人本就是
+ * 资金操作的最终责任人，再单独维护一把 admin token 只会变成共享口令。</p>
+ *
+ * <p>若后续要做职责分离（核对称账人与审批人分开），把这里改成校验独立的
+ * `WALLET_ADMIN_TOKEN` 即可，wallet 侧无需改动。</p>
+ */
+const WALLET_ADMIN_ROUTES = new Set(["/withdrawal/reconcile"]);
 
 /** 审批会话有效期 10 分钟；到期后需重新用 operator token 开启。 */
 const APPROVAL_SESSION_TTL_MS = 10 * 60 * 1000;
@@ -338,8 +352,13 @@ function safeEqual(a: string, b: string): boolean {
   return timingSafeEqual(left, right);
 }
 
-/** 给审批人签发 2 分钟 HS256 JWT（sub=审批人，roles=APPROVER）。 */
-function signApproverJwt(secret: string, approver: string): string {
+/**
+ * 给审批人签发 2 分钟 HS256 JWT（sub=审批人，roles 默认 APPROVER+OPERATOR）。
+ *
+ * <p>人工核对裁决 `/withdrawal/reconcile` 在 wallet 侧要求 ROLE_ADMIN，
+ * 该路由传入 `roles="ADMIN,APPROVER,OPERATOR"`。</p>
+ */
+function signApproverJwt(secret: string, approver: string, roles = "APPROVER,OPERATOR"): string {
   const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
   const now = Math.floor(Date.now() / 1000);
   const header = encode({ alg: "HS256", typ: "JWT" });
@@ -347,12 +366,42 @@ function signApproverJwt(secret: string, approver: string): string {
   // 多级审批仍由 wallet 的 requiredApprovers 约束，不会因角色合并而绕过。
   const payload = encode({
     sub: approver,
-    roles: "APPROVER,OPERATOR",
+    roles,
     iat: now,
     exp: now + 120,
   });
   const signature = createHmac("sha256", secret).update(`${header}.${payload}`).digest("base64url");
   return `${header}.${payload}.${signature}`;
+}
+
+/**
+ * 校验审批会话（所有 wallet 写端点共用）。
+ *
+ * <p>失败时直接写响应（503 未配置 / 401 会话缺失或过期）并返回 null，
+ * 调用方 `return` 即可，避免每个路由重复同一段判断。</p>
+ */
+function resolveApprovalSession(
+  req: Request,
+  res: Response,
+): { approver: string; expiresAt: number } | null {
+  if (!WALLET_JWT_SECRET || !WALLET_OPERATOR_TOKEN) {
+    res.status(503).json({
+      code: "WALLET_APPROVAL_NOT_CONFIGURED",
+      message: "BFF 未配置审批会话所需凭证，审批功能不可用",
+    });
+    return null;
+  }
+  const sessionId = req.header("x-approval-session") ?? "";
+  const session = approvalSessions.get(sessionId);
+  if (!session || session.expiresAt <= Date.now()) {
+    approvalSessions.delete(sessionId);
+    res.status(401).json({
+      code: "WALLET_APPROVAL_SESSION_REQUIRED",
+      message: "审批会话不存在或已过期，请重新开启",
+    });
+    return null;
+  }
+  return session;
 }
 
 /** 统一转发到 wallet-service，透传状态与响应体。 */
@@ -431,22 +480,29 @@ app.post("/api/wallet/session", (req: Request, res: Response) => {
 app.use("/api/wallet", async (req: Request, res: Response) => {
   const path = req.path.replace(/\/+$/, "") || "/";
 
+  if (WALLET_ADMIN_ROUTES.has(path)) {
+    const session = resolveApprovalSession(req, res);
+    if (!session) return;
+    console.info(
+      JSON.stringify({
+        event: "wallet.reconcile",
+        approver: session.approver,
+        action: `${req.method} ${path}`,
+        query: req.originalUrl,
+        ts: new Date().toISOString(),
+      }),
+    );
+    return forwardToWallet(
+      req,
+      res,
+      `Bearer ${signApproverJwt(WALLET_JWT_SECRET, session.approver, "ADMIN,APPROVER,OPERATOR")}`,
+      path,
+    );
+  }
+
   if (WALLET_WRITE_ROUTES.has(path)) {
-    if (!WALLET_JWT_SECRET || !WALLET_OPERATOR_TOKEN) {
-      return res.status(503).json({
-        code: "WALLET_APPROVAL_NOT_CONFIGURED",
-        message: "BFF 未配置审批会话所需凭证，审批功能不可用",
-      });
-    }
-    const sessionId = req.header("x-approval-session") ?? "";
-    const session = approvalSessions.get(sessionId);
-    if (!session || session.expiresAt <= Date.now()) {
-      approvalSessions.delete(sessionId);
-      return res.status(401).json({
-        code: "WALLET_APPROVAL_SESSION_REQUIRED",
-        message: "审批会话不存在或已过期，请重新开启",
-      });
-    }
+    const session = resolveApprovalSession(req, res);
+    if (!session) return;
     // 审计：真实审批人 + 动作 + 审批单号（query 原样记录）
     console.info(
       JSON.stringify({
