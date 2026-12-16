@@ -32,12 +32,14 @@ vi.mock("../../api/wallet", () => {
   return {
     WalletApiError,
     listPendingWithdrawals: vi.fn(),
+    listUnverifiedWithdrawals: vi.fn(),
     getCustodyBalance: vi.fn(),
     checkWhitelist: vi.fn(),
     openApprovalSession: vi.fn(),
     approveWithdrawal: vi.fn(),
     rejectWithdrawal: vi.fn(),
     executeWithdrawal: vi.fn(),
+    reconcileWithdrawal: vi.fn(),
   };
 });
 
@@ -66,14 +68,44 @@ function req(over: Partial<WithdrawalRequestDto> = {}): WithdrawalRequestDto {
 function stubReads(
   pending: WithdrawalRequestDto[] = [],
   balance: { hot?: unknown; cold?: unknown } | null = { hot: "10", cold: "1000" },
+  unverified: WithdrawalRequestDto[] = [],
 ) {
   m.listPendingWithdrawals.mockResolvedValue(pending);
+  m.listUnverifiedWithdrawals.mockResolvedValue(unverified);
   m.getCustodyBalance.mockResolvedValue(balance as never);
   m.checkWhitelist.mockResolvedValue({
     address: "0xpayee0000000000000000000000000000000001",
     whitelisted: true,
     firstTimeDelay: false,
   } as never);
+}
+
+/** 开启审批会话（写操作的前提）。 */
+async function openSession(user: ReturnType<typeof userEvent.setup>) {
+  m.openApprovalSession.mockResolvedValue({
+    sessionId: "sess-1",
+    approver: "alice",
+    expiresAt: Date.now() + 600_000,
+  });
+  await user.click(screen.getByRole("button", { name: "开启审批会话" }));
+  await user.type(screen.getByLabelText("审批人"), "alice");
+  await user.type(screen.getByLabelText("操作令牌"), "op-token");
+  const submitButtons = screen.getAllByRole("button", { name: "开启审批会话" });
+  await user.click(submitButtons[submitButtons.length - 1]);
+  await waitFor(() => {
+    expect(m.openApprovalSession).toHaveBeenCalledWith("op-token", "alice");
+  });
+}
+
+/** EXECUTED_UNVERIFIED = 执行腿结果不明，待人工核对。 */
+function unverifiedReq(over: Partial<WithdrawalRequestDto> = {}): WithdrawalRequestDto {
+  return req({
+    requestId: "req-u1",
+    amount: "777",
+    status: "EXECUTED_UNVERIFIED",
+    rejectionReason: "broadcast timeout, hash missing",
+    ...over,
+  });
 }
 
 async function renderPage() {
@@ -198,6 +230,87 @@ describe("白名单核对", () => {
     await waitFor(() => {
       expect(screen.getByText(/白名单未知/)).toBeInTheDocument();
     });
+  });
+});
+
+describe("待人工核对（EXECUTED_UNVERIFIED）", () => {
+  it("列表展示单号/地址/金额/创建时间/结果不明原因", async () => {
+    stubReads([], { hot: "10", cold: "1000" }, [unverifiedReq()]);
+    await renderPage();
+
+    await waitFor(() => {
+      expect(screen.getByText("待人工核对（1 笔）")).toBeInTheDocument();
+    });
+    expect(screen.getByText(/777/)).toBeInTheDocument();
+    expect(screen.getByText(/req-u1/)).toBeInTheDocument();
+    expect(screen.getByText(/0xpayee/)).toBeInTheDocument();
+    expect(screen.getByText(/broadcast timeout, hash missing/)).toBeInTheDocument();
+  });
+
+  it("已出账：提交裁决携带 executed=true 与 txHash", async () => {
+    const user = userEvent.setup();
+    stubReads([], { hot: "10", cold: "1000" }, [unverifiedReq()]);
+    m.reconcileWithdrawal.mockResolvedValue(unverifiedReq({ status: "EXECUTED" }));
+
+    await renderPage();
+    await waitFor(() => {
+      expect(screen.getByText("待人工核对（1 笔）")).toBeInTheDocument();
+    });
+    await openSession(user);
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "已出账" })).toBeEnabled();
+    });
+    await user.click(screen.getByRole("button", { name: "已出账" }));
+    await user.type(screen.getByLabelText("链上交易哈希"), " 0xdeadbeef ");
+    await user.click(screen.getByRole("button", { name: "提交裁决" }));
+
+    await waitFor(() => {
+      expect(m.reconcileWithdrawal).toHaveBeenCalledWith({
+        approvalId: "req-u1",
+        executed: true,
+        txHash: "0xdeadbeef",
+        sessionId: "sess-1",
+      });
+    });
+  });
+
+  it("未出账：提交裁决携带 executed=false 与 note", async () => {
+    const user = userEvent.setup();
+    stubReads([], { hot: "10", cold: "1000" }, [unverifiedReq()]);
+    m.reconcileWithdrawal.mockResolvedValue(unverifiedReq({ status: "FAILED" }));
+
+    await renderPage();
+    await waitFor(() => {
+      expect(screen.getByText("待人工核对（1 笔）")).toBeInTheDocument();
+    });
+    await openSession(user);
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "未出账" })).toBeEnabled();
+    });
+    await user.click(screen.getByRole("button", { name: "未出账" }));
+    await user.type(screen.getByLabelText("核对说明"), "核对节点无此交易");
+    await user.click(screen.getByRole("button", { name: "提交裁决" }));
+
+    await waitFor(() => {
+      expect(m.reconcileWithdrawal).toHaveBeenCalledWith({
+        approvalId: "req-u1",
+        executed: false,
+        note: "核对节点无此交易",
+        sessionId: "sess-1",
+      });
+    });
+  });
+
+  it("未开启会话：两种裁决按钮均禁用", async () => {
+    stubReads([], { hot: "10", cold: "1000" }, [unverifiedReq()]);
+    await renderPage();
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "已出账" })).toBeDisabled();
+    });
+    expect(screen.getByRole("button", { name: "未出账" })).toBeDisabled();
   });
 });
 

@@ -2,12 +2,14 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
   walletRequest,
   listPendingWithdrawals,
+  listUnverifiedWithdrawals,
   getCustodyBalance,
   checkWhitelist,
   openApprovalSession,
   approveWithdrawal,
   rejectWithdrawal,
   executeWithdrawal,
+  reconcileWithdrawal,
   WalletApiError,
 } from "../../api/wallet";
 
@@ -141,5 +143,45 @@ describe("api/wallet (BFF 代理)", () => {
     expect(headers["X-Operator-Token"]).toBe("op-token");
     expect(headers["Content-Type"]).toBe("application/json");
     expect(init.body).toBe(JSON.stringify({ approver: "alice" }));
+  });
+
+  it("待人工核对队列走只读路径 /withdrawal/unverified", async () => {
+    fetchMock.mockResolvedValue(jsonResponse([]));
+
+    await listUnverifiedWithdrawals();
+
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("/api/wallet/withdrawal/unverified");
+    expect(init.method).toBe("GET");
+  });
+
+  it("人工核对裁决：POST reconcile，携带会话与 executed/txHash/note", async () => {
+    fetchMock.mockImplementation(async () => jsonResponse({ requestId: "req-1" }));
+
+    await reconcileWithdrawal({
+      approvalId: "req-1",
+      executed: true,
+      txHash: "0xdeadbeef",
+      sessionId: "sess-1",
+    });
+    // 未提供 txHash 时不发送空参数（executed=false 走 note）
+    await reconcileWithdrawal({
+      approvalId: "req-2",
+      executed: false,
+      note: "链上无此交易",
+      sessionId: "sess-1",
+    });
+
+    const calls = fetchMock.mock.calls as Array<[string, RequestInit]>;
+    expect(calls.map(([url]) => url)).toEqual([
+      "/api/wallet/withdrawal/reconcile?approvalId=req-1&executed=true&txHash=0xdeadbeef",
+      "/api/wallet/withdrawal/reconcile?approvalId=req-2&executed=false&note=%E9%93%BE%E4%B8%8A%E6%97%A0%E6%AD%A4%E4%BA%A4%E6%98%93",
+    ]);
+    expect(calls.every(([, init]) => init.method === "POST")).toBe(true);
+    expect(
+      calls.every(
+        ([, init]) => (init.headers as Record<string, string>)["X-Approval-Session"] === "sess-1",
+      ),
+    ).toBe(true);
   });
 });

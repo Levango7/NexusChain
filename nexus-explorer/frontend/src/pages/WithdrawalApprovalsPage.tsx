@@ -14,12 +14,14 @@ import { Button, Badge, Loading, Modal, type BadgeTone } from "../components/ui"
 import { PageHeader } from "../components/layout/PageHeader";
 import {
   listPendingWithdrawals,
+  listUnverifiedWithdrawals,
   getCustodyBalance,
   checkWhitelist,
   openApprovalSession,
   approveWithdrawal,
   rejectWithdrawal,
   executeWithdrawal,
+  reconcileWithdrawal,
   WalletApiError,
   type WithdrawalRequestDto,
   type CustodyBalanceDto,
@@ -39,12 +41,15 @@ import {
  * <p>网关/BFF 自签服务 JWT 只会得到 <code>subject=nexus-gateway</code> 的服务身份。
  * 若由它代所有人批准，审批流形同虚设，且审计记录无法指向真实审批人。</p>
  *
- * <h3>页面做四件事</h3>
+ * <h3>页面做五件事</h3>
  * <ol>
  *   <li>列待审批队列（`GET /withdrawal/pending`）；</li>
  *   <li>对每笔**自动核对收款地址是否在白名单**（`GET /whitelist/check`）——
  *       未加白的提现是高风险信号，必须在批准前看到；</li>
  *   <li>显示托管余额（`GET /custody/balance`）作为上下文；</li>
+ *   <li>列待人工核对队列（`GET /withdrawal/unverified`，状态 `EXECUTED_UNVERIFIED`）——
+ *       执行腿结果不明时资金可能已转出，需人工到链上核对后裁决为已出账/未出账
+ *       （`POST /withdrawal/reconcile`，需审批会话）；</li>
  *   <li>写操作按钮保留但禁用，并提示受控终端 / 统一登录路径。</li>
  * </ol>
  */
@@ -52,6 +57,10 @@ const WithdrawalApprovalsPage: React.FC = () => {
   const { t, i18n } = useTranslation();
 
   const [items, setItems] = useState<WithdrawalRequestDto[]>([]);
+  /** 待人工核对队列（EXECUTED_UNVERIFIED）：执行腿结果不明，需人工裁决。 */
+  const [unverified, setUnverified] = useState<WithdrawalRequestDto[]>([]);
+  /** 待核对队列的独立错误态：它失败不应把待审批队列一起清空。 */
+  const [unverifiedError, setUnverifiedError] = useState<ErrorState>({ kind: null, message: "" });
   const [balance, setBalance] = useState<CustodyBalanceDto | null>(null);
   /** 地址 → 是否在白名单；null = 尚未查/查询失败 */
   const [whitelist, setWhitelist] = useState<Record<string, boolean | null>>({});
@@ -71,6 +80,13 @@ const WithdrawalApprovalsPage: React.FC = () => {
   const [actionError, setActionError] = useState("");
   const [rejectTarget, setRejectTarget] = useState<WithdrawalRequestDto | null>(null);
   const [rejectReason, setRejectReason] = useState("");
+  // === 人工核对裁决（EXECUTED_UNVERIFIED）：executed=true 需 txHash，false 需 note ===
+  const [reconcileTarget, setReconcileTarget] = useState<{
+    item: WithdrawalRequestDto;
+    executed: boolean;
+  } | null>(null);
+  const [reconcileTxHash, setReconcileTxHash] = useState("");
+  const [reconcileNote, setReconcileNote] = useState("");
 
   // 请求竞态守卫：只有最新一轮响应才允许写入 state（与 OrchestrationDashboard 同构）
   const fetchSeq = useRef(0);
@@ -119,6 +135,18 @@ const WithdrawalApprovalsPage: React.FC = () => {
         setItems(list);
         setBalance(bal ?? null);
 
+        // 待人工核对队列单独失败：不能拖垮待审批队列，但也不能静默显示为空列表
+        try {
+          const unverifiedList = await listUnverifiedWithdrawals();
+          if (seq !== fetchSeq.current) return;
+          setUnverified(Array.isArray(unverifiedList) ? unverifiedList : []);
+          setUnverifiedError({ kind: null, message: "" });
+        } catch (err) {
+          if (seq !== fetchSeq.current) return;
+          setUnverified([]);
+          setUnverifiedError(describeError(err));
+        }
+
         // 白名单核对：对每个收款地址并发查询；单条失败只标记为 null，不影响整页
         const addresses = Array.from(new Set(list.map((x) => x.toAddress).filter(Boolean)));
         const results = await Promise.all(
@@ -137,6 +165,7 @@ const WithdrawalApprovalsPage: React.FC = () => {
         if (seq !== fetchSeq.current) return;
         setError(describeError(err));
         setItems([]);
+        setUnverified([]);
         setBalance(null);
         setWhitelist({});
       } finally {
@@ -188,6 +217,32 @@ const WithdrawalApprovalsPage: React.FC = () => {
     } finally {
       setBusyId(null);
     }
+  };
+
+  /** 打开人工核对裁决弹窗（已出账需 txHash / 未出账需 note）。 */
+  const openReconcile = (item: WithdrawalRequestDto, executed: boolean) => {
+    setReconcileTarget({ item, executed });
+    setReconcileTxHash("");
+    setReconcileNote("");
+  };
+
+  /** 提交裁决：成功后 runAction 会同时刷新待核对与待审批两个队列。 */
+  const submitReconcile = () => {
+    const target = reconcileTarget;
+    if (!target) return;
+    const txHash = reconcileTxHash.trim();
+    const note = reconcileNote.trim();
+    setReconcileTarget(null);
+    setReconcileTxHash("");
+    setReconcileNote("");
+    runAction(target.item.requestId, () =>
+      reconcileWithdrawal({
+        approvalId: target.item.requestId,
+        executed: target.executed,
+        ...(target.executed ? { txHash } : { note }),
+        sessionId: session?.sessionId ?? "",
+      }),
+    );
   };
 
   const statusTone = (s: WithdrawalRequestDto["status"]): BadgeTone => {
@@ -402,6 +457,90 @@ const WithdrawalApprovalsPage: React.FC = () => {
               </div>
             )}
 
+            {/* === 待人工核对（EXECUTED_UNVERIFIED）：执行腿结果不明，必须人工裁决 === */}
+            <h2 className="text-sm font-semibold text-fg-2 uppercase tracking-caps mb-3">
+              {t("approvals.unverifiedTitle", { n: unverified.length })}
+            </h2>
+            <p className="text-xs text-muted mb-3">{t("approvals.unverifiedHint")}</p>
+
+            {unverifiedError.kind !== null && (
+              <div
+                role="alert"
+                className="mb-3 px-4 py-3 rounded-md border border-danger/60 bg-danger/10 text-danger text-sm flex items-center gap-2"
+              >
+                <AlertTriangle size={16} strokeWidth={2} aria-hidden="true" />
+                {unverifiedError.message}
+              </div>
+            )}
+
+            {unverified.length === 0 && unverifiedError.kind === null && (
+              <p className="text-muted text-sm">{t("approvals.unverifiedEmpty")}</p>
+            )}
+
+            <div className="space-y-3 mb-6">
+              {unverified.map((it) => {
+                const busy = busyId === it.requestId;
+                return (
+                  <div
+                    key={it.requestId}
+                    className="bg-surface border border-danger/60 rounded-lg px-4 py-3"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-base font-medium text-fg font-mono">
+                            {String(it.amount)} {it.currency}
+                          </span>
+                          <Badge tone={statusTone(it.status)}>{it.status}</Badge>
+                        </div>
+                        <div className="text-xs text-muted mt-1 break-all font-mono">
+                          {it.toAddress}
+                        </div>
+                        <div className="text-xs text-muted mt-1">
+                          {t("approvals.unverifiedMeta", {
+                            id: it.requestId,
+                            time: fmtTime(it.createdAt),
+                          })}
+                        </div>
+                        {it.rejectionReason && (
+                          <div className="text-xs text-danger mt-1 flex items-start gap-1">
+                            <AlertTriangle size={12} aria-hidden="true" className="mt-0.5" />
+                            <span className="break-words">
+                              {t("approvals.reconcileReason", { reason: it.rejectionReason })}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          leadingIcon={<CheckCircle2 size={14} />}
+                          loading={busy}
+                          disabled={!sessionValid}
+                          title={!sessionValid ? t("approvals.sessionRequired") : undefined}
+                          onClick={() => openReconcile(it, true)}
+                        >
+                          {t("approvals.reconcileExecuted")}
+                        </Button>
+                        <Button
+                          variant="danger"
+                          size="sm"
+                          leadingIcon={<XCircle size={14} />}
+                          disabled={!sessionValid || busy}
+                          title={!sessionValid ? t("approvals.sessionRequired") : undefined}
+                          onClick={() => openReconcile(it, false)}
+                        >
+                          {t("approvals.reconcileNotExecuted")}
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
             {/* === 待审批队列 === */}
             <h2 className="text-sm font-semibold text-fg-2 uppercase tracking-caps mb-3">
               {t("approvals.pendingTitle", { n: items.length })}
@@ -560,6 +699,77 @@ const WithdrawalApprovalsPage: React.FC = () => {
               className="w-full bg-surface-2 border border-border-strong rounded-md px-3 py-2 text-sm text-fg placeholder:text-muted focus:outline-none focus-visible:shadow-focus resize-y"
             />
             <p className="text-xs text-muted">{t("approvals.rejectReasonHint")}</p>
+          </div>
+        )}
+      </Modal>
+
+      {/* === 人工核对裁决弹窗（executed=true 需 txHash；false 需 note）=== */}
+      <Modal
+        open={reconcileTarget !== null}
+        onClose={() => setReconcileTarget(null)}
+        title={
+          reconcileTarget?.executed
+            ? t("approvals.reconcileExecutedTitle")
+            : t("approvals.reconcileNotExecutedTitle")
+        }
+        footer={
+          <div className="flex justify-end gap-2">
+            <Button variant="ghost" size="sm" onClick={() => setReconcileTarget(null)}>
+              {t("common.cancel")}
+            </Button>
+            <Button
+              variant={reconcileTarget?.executed ? "primary" : "danger"}
+              size="sm"
+              disabled={
+                !sessionValid ||
+                !(reconcileTarget?.executed ? reconcileTxHash.trim() : reconcileNote.trim())
+              }
+              onClick={submitReconcile}
+            >
+              {t("approvals.reconcileSubmit")}
+            </Button>
+          </div>
+        }
+      >
+        {reconcileTarget && (
+          <div className="space-y-3">
+            <p className="text-sm text-fg-2 break-all">
+              {t("approvals.reconcileFor", {
+                amount: String(reconcileTarget.item.amount),
+                currency: reconcileTarget.item.currency,
+                id: reconcileTarget.item.requestId,
+              })}
+            </p>
+            {reconcileTarget.executed ? (
+              <div>
+                <label htmlFor="reconcile-tx-hash" className="block text-xs mb-1">
+                  {t("approvals.reconcileTxHash")}
+                </label>
+                <input
+                  id="reconcile-tx-hash"
+                  value={reconcileTxHash}
+                  onChange={(e) => setReconcileTxHash(e.target.value)}
+                  placeholder={t("approvals.reconcileTxHashPlaceholder")}
+                  className="w-full bg-surface-2 border border-border-strong rounded-md px-3 py-2 text-sm font-mono text-fg placeholder:text-muted focus:outline-none focus-visible:shadow-focus"
+                />
+                <p className="text-xs text-muted mt-1">{t("approvals.reconcileTxHashHint")}</p>
+              </div>
+            ) : (
+              <div>
+                <label htmlFor="reconcile-note" className="block text-xs mb-1">
+                  {t("approvals.reconcileNote")}
+                </label>
+                <textarea
+                  id="reconcile-note"
+                  value={reconcileNote}
+                  onChange={(e) => setReconcileNote(e.target.value)}
+                  rows={3}
+                  placeholder={t("approvals.reconcileNotePlaceholder")}
+                  className="w-full bg-surface-2 border border-border-strong rounded-md px-3 py-2 text-sm text-fg placeholder:text-muted focus:outline-none focus-visible:shadow-focus resize-y"
+                />
+                <p className="text-xs text-muted mt-1">{t("approvals.reconcileNoteHint")}</p>
+              </div>
+            )}
           </div>
         )}
       </Modal>

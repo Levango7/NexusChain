@@ -123,6 +123,16 @@ export function listPendingWithdrawals(signal?: AbortSignal): Promise<Withdrawal
   return walletRequest<WithdrawalRequestDto[]>("/withdrawal/pending", { signal });
 }
 
+/**
+ * 待人工核对队列（状态 `EXECUTED_UNVERIFIED`）。
+ *
+ * <p>执行腿（链上广播）结果不明时，资金可能已转出，只能由人工到链上核对后裁决；
+ * 这是该状态唯一的人工入口，因此只读拉取，不需要审批会话。</p>
+ */
+export function listUnverifiedWithdrawals(signal?: AbortSignal): Promise<WithdrawalRequestDto[]> {
+  return walletRequest<WithdrawalRequestDto[]>("/withdrawal/unverified", { signal });
+}
+
 /** 托管余额（热/冷钱包）。 */
 export function getCustodyBalance(signal?: AbortSignal): Promise<CustodyBalanceDto> {
   return walletRequest<CustodyBalanceDto>("/custody/balance", { signal });
@@ -205,4 +215,39 @@ export function executeWithdrawal(
     `/withdrawal/execute?approvalId=${encodeURIComponent(approvalId)}`,
     { method: "POST", headers: approvalHeaders(sessionId) },
   );
+}
+
+/** 人工核对裁决入参（`EXECUTED_UNVERIFIED` → `EXECUTED` / `FAILED`）。 */
+export interface ReconcileWithdrawalInput {
+  approvalId: string;
+  /** true = 链上已出账（必须给 `txHash`）；false = 未出账（必须给 `note`）。 */
+  executed: boolean;
+  /** 链上交易哈希，`executed=true` 时必填。 */
+  txHash?: string;
+  /** 核对说明，`executed=false` 时必填。 */
+  note?: string;
+  /** 由 {@link openApprovalSession} 获得；该端点要求 ADMIN 角色，BFF 代为签发。 */
+  sessionId: string;
+}
+
+/**
+ * 人工核对裁决：把 `EXECUTED_UNVERIFIED` 落定为已出账或未出账。
+ *
+ * <p>必填项由 wallet-service 校验（`executed=true` 需 `txHash`，`executed=false` 需
+ * `note`）；这里按入参是否提供来拼 query，避免发送 `txHash=` 这样的空值。</p>
+ */
+export function reconcileWithdrawal({
+  approvalId,
+  executed,
+  txHash,
+  note,
+  sessionId,
+}: ReconcileWithdrawalInput): Promise<WithdrawalRequestDto> {
+  let path = `/withdrawal/reconcile?approvalId=${encodeURIComponent(approvalId)}&executed=${executed}`;
+  if (txHash) path += `&txHash=${encodeURIComponent(txHash)}`;
+  if (note) path += `&note=${encodeURIComponent(note)}`;
+  return walletRequest<WithdrawalRequestDto>(path, {
+    method: "POST",
+    headers: approvalHeaders(sessionId),
+  });
 }
