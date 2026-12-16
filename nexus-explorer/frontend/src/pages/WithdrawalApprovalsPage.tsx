@@ -27,6 +27,7 @@ import {
   type CustodyBalanceDto,
   type ApprovalSession,
 } from "../api/wallet";
+import { formatDateTime } from "../utils/format";
 
 /**
  * WithdrawalApprovalsPage — 托管钱包提现审批台（只读）。
@@ -265,8 +266,7 @@ const WithdrawalApprovalsPage: React.FC = () => {
     }
   };
 
-  const fmtTime = (v: string | null): string =>
-    v ? new Date(v).toLocaleString(i18n.language) : "—";
+  const fmtTime = (v: string | null): string => formatDateTime(v, i18n.language);
 
   const wlBadge = (addr: string) => {
     const state = whitelist[addr];

@@ -10,6 +10,9 @@
  * 全部由平台处理。
  */
 
+import { formatDateTime } from "./format";
+import { EMPTY_PLACEHOLDER } from "./value";
+
 /**
  * 把 Unix 秒时间戳格式化为相对当前时间的可读字符串。
  *
@@ -22,7 +25,7 @@ export function formatRelativeTime(
   locale: string,
   nowMs: number = Date.now(),
 ): string {
-  if (!Number.isFinite(timestampSeconds)) return "—";
+  if (!Number.isFinite(timestampSeconds)) return EMPTY_PLACEHOLDER;
 
   const rtf = new Intl.RelativeTimeFormat(locale, { numeric: "auto" });
   const diffSec = Math.floor(nowMs / 1000) - timestampSeconds;
@@ -40,8 +43,12 @@ export function formatRelativeTime(
 /**
  * 把 Unix 秒时间戳格式化为本地绝对时间字符串。
  * 用于详情页（需要精确时间而非相对时间）。
+ *
+ * 2026-12-17：绝对时间格式化统一委托给 {@link formatDateTime}（`utils/format.ts`），
+ * 本函数只保留「秒 → 毫秒」的换算与非正数时间戳的守卫，
+ * 非法值的 `—` 兜底由被委托方负责。
  */
 export function formatAbsoluteTime(timestampSeconds: number, locale: string): string {
-  if (!Number.isFinite(timestampSeconds) || timestampSeconds <= 0) return "—";
-  return new Date(timestampSeconds * 1000).toLocaleString(locale);
+  if (!Number.isFinite(timestampSeconds) || timestampSeconds <= 0) return EMPTY_PLACEHOLDER;
+  return formatDateTime(timestampSeconds * 1000, locale);
 }

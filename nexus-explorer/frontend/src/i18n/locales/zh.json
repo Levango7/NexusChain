@@ -108,6 +108,8 @@
     "unknownError": "未知错误",
     "recentPayments": "最近支付",
     "noPayments": "暂无支付记录",
+    "paymentsLimitHint": "仅显示最近 {{limit}} 条，共 {{total}} 条",
+    "paymentsLimitHintNoTotal": "仅显示最近 {{limit}} 条",
     "connectors": "支付连接器",
     "routingRules": "路由规则",
     "requestFailed": "请求失败 ({{status}}): {{message}}",

@@ -14,6 +14,16 @@ import type {
 } from "../types/orchestration";
 import { PageHeader } from "../components/layout/PageHeader";
 import { displayErrorMessage } from "../utils/displayError";
+import { formatDateTime, formatNumber } from "../utils/format";
+
+/**
+ * 支付列表单页条数（服务端 `limit` 参数）。
+ *
+ * 后端 `GET /api/v1/payments` 支持 `page` / `limit` 并返回 `total`，但没有
+ * 「加载更多」语义（本页 8s 轮询整轮覆盖），故这里只做**截断提示**，
+ * 不臆造翻页交互。
+ */
+const PAYMENTS_PAGE_LIMIT = 20;
 
 /**
  * OrchestrationDashboard — 支付编排控制台。
@@ -37,6 +47,8 @@ const OrchestrationDashboard: React.FC = () => {
   const { apiKey, apiSecret, isAuthenticated } = useAuth();
 
   const [payments, setPayments] = useState<OrchestratedPaymentDto[]>([]);
+  /** 服务端返回的匹配总条数；缺失时为 null（提示文案要退化为不带总数的版本）。 */
+  const [paymentTotal, setPaymentTotal] = useState<number | null>(null);
   const [connectors, setConnectors] = useState<ConnectorDto[]>([]);
   const [rules, setRules] = useState<RoutingRuleDto[]>([]);
   const [loading, setLoading] = useState(true);
@@ -56,6 +68,7 @@ const OrchestrationDashboard: React.FC = () => {
       isFirstLoad.current = false;
       setError({ kind: "auth", message: t("orchestration.authRequired") });
       setPayments([]);
+      setPaymentTotal(null);
       setConnectors([]);
       setRules([]);
       return;
@@ -69,11 +82,14 @@ const OrchestrationDashboard: React.FC = () => {
       // Sequential awaits so the first 401 short-circuits the rest instead
       // of being masked by Promise.all's allSettled-like error semantics.
       // 注意：不传 merchantId —— 服务端按认证商户强制过滤。
-      const pRes = await authenticatedRequest<PaymentListResponse>("/api/v1/payments?limit=20", {
-        method: "GET",
-        apiKey,
-        apiSecret,
-      });
+      const pRes = await authenticatedRequest<PaymentListResponse>(
+        `/api/v1/payments?limit=${PAYMENTS_PAGE_LIMIT}`,
+        {
+          method: "GET",
+          apiKey,
+          apiSecret,
+        },
+      );
       const cRes = await authenticatedRequest<ConnectorDto[]>("/api/v1/payments/connectors", {
         method: "GET",
         apiKey,
@@ -88,6 +104,9 @@ const OrchestrationDashboard: React.FC = () => {
       if (seq !== fetchSeq.current) return; // 旧响应晚到，丢弃
 
       setPayments(pRes?.data ?? []);
+      // total 用于「仅显示最近 N 条，共 M 条」提示；后端缺字段时不猜（置 null）
+      const total = pRes?.total;
+      setPaymentTotal(typeof total === "number" && Number.isFinite(total) ? total : null);
       setConnectors(Array.isArray(cRes) ? cRes : []);
       setRules(Array.isArray(rRes) ? rRes : []);
     } catch (err) {
@@ -116,6 +135,7 @@ const OrchestrationDashboard: React.FC = () => {
       }
       // Clear stale data so the UI does not show pre-error snapshots.
       setPayments([]);
+      setPaymentTotal(null);
       setConnectors([]);
       setRules([]);
     } finally {
@@ -254,6 +274,21 @@ const OrchestrationDashboard: React.FC = () => {
             <h2 className="text-sm font-semibold text-fg-2 uppercase tracking-caps mb-3">
               {t("orchestration.recentPayments")}
             </h2>
+            {/* 截断提示：本页固定只取最近 PAYMENTS_PAGE_LIMIT 条，此前无任何提示，
+                用户会以为看到的就是全部。只有 total 超过一页时才提「共多少条」，
+                否则会出现「仅显示最近 20 条，共 1 条」这种自相矛盾的文案。 */}
+            {payments.length > 0 && (
+              <p className="text-xs text-muted mb-3">
+                {paymentTotal !== null && paymentTotal > PAYMENTS_PAGE_LIMIT
+                  ? t("orchestration.paymentsLimitHint", {
+                      limit: PAYMENTS_PAGE_LIMIT,
+                      total: formatNumber(paymentTotal, i18n.language),
+                    })
+                  : t("orchestration.paymentsLimitHintNoTotal", {
+                      limit: PAYMENTS_PAGE_LIMIT,
+                    })}
+              </p>
+            )}
             {payments.length === 0 && (
               <p className="text-muted text-sm">{t("orchestration.noPayments")}</p>
             )}
@@ -266,7 +301,7 @@ const OrchestrationDashboard: React.FC = () => {
                   <span className="font-mono text-xs text-accent break-all">{p.id}</span>
                   <div className="text-xs text-muted mt-0.5 truncate">
                     {t("orchestration.fieldConnector")}: {p.connector ?? "—"} ·{" "}
-                    {p.created_at ? new Date(p.created_at).toLocaleString(i18n.language) : "—"}
+                    {formatDateTime(p.created_at, i18n.language)}
                   </div>
                 </div>
                 <div className="text-right shrink-0">

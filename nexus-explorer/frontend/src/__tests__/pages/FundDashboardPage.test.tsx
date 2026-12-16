@@ -287,13 +287,27 @@ describe("错误处理", () => {
     });
   });
 
-  it("非 ApiError 异常也归一为可读文案", async () => {
+  it("非 ApiError 的普通异常回落本地化文案，不透传英文原文", async () => {
     requestMock.mockRejectedValue(new Error("boom"));
     await renderPage();
 
+    // 2026-12-17：行为变更 —— 此前 `err instanceof Error ? err.message : t(...)` 会把
+    // 任意 Error 的 message 原文透传（中文界面出现英文技术串）。现统一走
+    // displayErrorMessage：不认识的错误一律回落调用方 i18n 文案。
     await waitFor(() => {
-      expect(screen.getByText("boom")).toBeInTheDocument();
+      expect(screen.getByText("加载失败")).toBeInTheDocument();
     });
+    expect(document.body.textContent ?? "").not.toContain("boom");
+  });
+
+  it("网络失败（TypeError: Failed to fetch）渲染本地化文案而非原始英文", async () => {
+    requestMock.mockRejectedValue(new TypeError("Failed to fetch"));
+    await renderPage();
+
+    await waitFor(() => {
+      expect(screen.getByText(/无法连接到服务/)).toBeInTheDocument();
+    });
+    expect(document.body.textContent ?? "").not.toContain("Failed to fetch");
   });
 });
 

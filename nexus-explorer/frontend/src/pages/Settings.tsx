@@ -6,6 +6,7 @@ import { useAuth } from "../auth/useAuth";
 import { useTheme } from "../hooks/useTheme";
 import { Button, Card, Modal } from "../components/ui";
 import { PageHeader } from "../components/layout/PageHeader";
+import { displayErrorMessage } from "../utils/displayError";
 
 /**
  * Secret 视觉掩码：仅用于在输入框中遮蔽已存在的 secret，不参与逻辑判断。
@@ -106,7 +107,9 @@ const Settings: React.FC = () => {
           savedTimerRef.current = null;
         }, 3000);
       } catch (err) {
-        setError(err instanceof Error ? err.message : t("settings.errSaveFailed"));
+        // 不能直接渲染 err.message：localStorage 不可用/配额满时抛的是浏览器原始英文串
+        // （如 "Failed to fetch" / "QuotaExceededError: ..."），中文界面不该出现。
+        setError(displayErrorMessage(err, t, "settings.errSaveFailed"));
       }
     },
     [keyInput, secretInput, secretIsPlaceholder, apiSecret, setCredentials, t],

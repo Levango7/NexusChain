@@ -6,6 +6,8 @@ import { Button, Card, Badge, Loading, type BadgeTone } from "../components/ui";
 import { PageHeader } from "../components/layout/PageHeader";
 import { useAuth } from "../auth/useAuth";
 import { ApiError } from "../api/client";
+import { displayErrorMessage } from "../utils/displayError";
+import { formatDateTime, formatNumber } from "../utils/format";
 import {
   getMyFundDashboard,
   type AnomalyMonitorDto,
@@ -71,10 +73,19 @@ const FundDashboardPage: React.FC = () => {
           setError(
             err.status === 401
               ? t("fund.authInvalid")
-              : t("fund.loadFailedWithStatus", { status: err.status, message: err.message }),
+              : t("fund.loadFailedWithStatus", {
+                  status: err.status,
+                  // 2026-12-17：此前直接拼 err.message，而本地兜底文本是
+                  // `Request failed: 500 Internal Server Error` 这类英文技术串。
+                  // displayErrorMessage 优先取服务端中文文案，取不到再给 i18n 文案，
+                  // HTTP 状态码单独保留（对排障有用，且不是英文句子）。
+                  message: displayErrorMessage(err, t, "fund.loadFailed"),
+                }),
           );
         } else {
-          setError(err instanceof Error ? err.message : t("fund.loadFailed"));
+          // 网络失败/超时（TypeError「Failed to fetch」/ TimeoutError）也全是 Error 实例，
+          // 直接透传 err.message 会让中文界面出现原始英文串（审计 B5 同类问题）。
+          setError(displayErrorMessage(err, t, "fund.loadFailed"));
         }
       } finally {
         if (seq === seqRef.current) {
@@ -92,15 +103,10 @@ const FundDashboardPage: React.FC = () => {
   }, [load]);
 
   /** 金额：后端 BigDecimal 序列化为 number，也可能缺字段；统一成可读串。 */
-  const fmtAmount = (v: unknown): string => {
-    if (v === null || v === undefined || v === "") return "—";
-    const n = typeof v === "number" ? v : Number(v);
-    if (!Number.isFinite(n)) return String(v);
-    return n.toLocaleString(i18n.language);
-  };
+  const fmtAmount = (v: unknown): string =>
+    formatNumber(v as number | string | null | undefined, i18n.language);
 
-  const fmtTime = (v: string | null | undefined): string =>
-    v ? new Date(v).toLocaleString(i18n.language) : "—";
+  const fmtTime = (v: string | null | undefined): string => formatDateTime(v, i18n.language);
 
   /** 后端枚举名 → 本地化文案；未知值原样显示（不隐藏，便于发现新枚举）。 */
   const fmtDirection = (v: string | undefined): string => {

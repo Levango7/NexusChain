@@ -108,6 +108,8 @@
     "unknownError": "Unknown error",
     "recentPayments": "Recent Payments",
     "noPayments": "No payments yet.",
+    "paymentsLimitHint": "Showing the {{limit}} most recent payments — {{total}} in total",
+    "paymentsLimitHintNoTotal": "Showing only the {{limit}} most recent payments",
     "connectors": "Payment Connectors",
     "routingRules": "Routing Rules",
     "requestFailed": "Request failed ({{status}}): {{message}}",
