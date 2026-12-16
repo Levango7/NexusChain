@@ -33,6 +33,7 @@ import {
   safeEqual,
   signApproverJwt,
 } from "./walletProxy.js";
+import { parseBlockHeight, parseListLimit } from "./params.js";
 
 /** 服务监听端口 */
 const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
@@ -101,7 +102,7 @@ app.use(express.json());
  */
 app.get("/api/blocks", async (req: Request, res: Response) => {
   try {
-    const limit = Math.min(parseInt(req.query.limit as string, 10) || 20, 100);
+    const limit = parseListLimit(req.query.limit);
     const blocks = await rpcClient.getLatestBlocks(limit);
     res.json(blocks);
   } catch (err) {
@@ -116,8 +117,8 @@ app.get("/api/blocks", async (req: Request, res: Response) => {
  */
 app.get("/api/blocks/:height", async (req: Request, res: Response) => {
   try {
-    const height = parseInt(req.params.height, 10);
-    if (isNaN(height)) {
+    const height = parseBlockHeight(req.params.height);
+    if (height === null) {
       return res.status(400).json({ error: "无效的区块高度" });
     }
     const block = await rpcClient.getBlockByHeight(height);
@@ -140,7 +141,7 @@ app.get("/api/blocks/:height", async (req: Request, res: Response) => {
  */
 app.get("/api/tx", async (req: Request, res: Response) => {
   try {
-    const limit = Math.min(parseInt(req.query.limit as string, 10) || 20, 100);
+    const limit = parseListLimit(req.query.limit);
     const address = req.query.address as string | undefined;
     const transactions = address
       ? await rpcClient.getTransactionsByAddress(address, limit)
@@ -457,7 +458,7 @@ app.use("/api/wallet", async (req: Request, res: Response) => {
  */
 app.get("/api/crosschain", async (req: Request, res: Response) => {
   try {
-    const limit = Math.min(parseInt(req.query.limit as string, 10) || 20, 100);
+    const limit = parseListLimit(req.query.limit);
     const status = req.query.status as string | undefined;
     const txs = await rpcClient.getCrossChainTransactions(limit, status);
     res.json(txs);

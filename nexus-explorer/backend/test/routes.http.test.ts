@@ -215,6 +215,60 @@ describe("BFF HTTP：区块路由", () => {
   });
 });
 
+/**
+ * 入参严格校验（2026-12-17 修复）：
+ * 原实现 `Math.min(parseInt(x) || 20, 100)` 只钳上限，`?limit=-5` 会把负数透传给节点；
+ * `parseInt("12abc")` 会被当成 12。以下用例锁定修复后的归一化行为。
+ */
+describe("BFF HTTP：limit / 高度严格校验", () => {
+  it.each([
+    ["-5", 20],
+    ["0", 20],
+    ["5abc", 20],
+    ["abc", 20],
+    ["1e3", 20],
+    ["500", 100],
+  ])("GET /api/blocks?limit=%s 归一为 %i", async (raw, expected) => {
+    const app = await loadApp();
+    const fetchMock = stubRpc({ nexus_getLatestBlocks: () => [] });
+
+    await request(app)
+      .get(`/api/blocks?limit=${encodeURIComponent(raw)}`)
+      .expect(200);
+
+    expect(rpcCallsOf(fetchMock).map((c) => c.params)).toEqual([[expected]]);
+  });
+
+  it("GET /api/tx?limit=-1 归一为默认值 20", async () => {
+    const app = await loadApp();
+    const fetchMock = stubRpc({ nexus_getLatestTransactions: () => [] });
+
+    await request(app).get("/api/tx?limit=-1").expect(200);
+
+    expect(rpcCallsOf(fetchMock).map((c) => c.params)).toEqual([[20]]);
+  });
+
+  it("GET /api/crosschain?limit=abc 归一为默认值 20", async () => {
+    const app = await loadApp();
+    const fetchMock = stubRpc({ nexus_getCrossChainTransactions: () => [] });
+
+    await request(app).get("/api/crosschain?limit=abc").expect(200);
+
+    expect(rpcCallsOf(fetchMock).map((c) => c.params)).toEqual([[20, null]]);
+  });
+
+  it("GET /api/blocks/12abc 返回 400，且不请求节点（不再被截断成 12）", async () => {
+    const app = await loadApp();
+    const fetchMock = stubRpc({});
+
+    const res = await request(app).get("/api/blocks/12abc");
+
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({ error: "无效的区块高度" });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
 describe("BFF HTTP：交易路由", () => {
   it("GET /api/tx 返回最新交易列表", async () => {
     const app = await loadApp();
