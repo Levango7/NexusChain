@@ -1,5 +1,6 @@
 package org.nexus.walletsvc.controller;
 
+import org.nexus.walletsvc.approval.WithdrawalStateException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
@@ -64,16 +65,19 @@ public class GlobalExceptionHandler {
     }
 
     /**
-     * 状态冲突（409）。
+     * 提现单状态冲突（409）：重复审批、非 PENDING 审批/执行、非 EXECUTED_UNVERIFIED 核对等。
      *
-     * <p>2026-12-17 实测发现：人工核对一个不存在/不可核对的提现单时抛
-     * {@link IllegalStateException}，被兜底处理器吞成 500「Internal error」，
-     * 运营无法区分「单号状态不对」与「服务故障」（且 500 会污染错误率告警）。
-     * 语义上属于「当前资源状态不允许该操作」，用 409 更准确。</p>
+     * <p>2026-12-17 实测发现这类分支此前抛 {@link IllegalStateException}，被兜底吞成
+     * 500「Internal error」，运营无法区分「单号状态不对」与「服务故障」。</p>
+     *
+     * <p><b>刻意只映射 {@link WithdrawalStateException}，而不是所有
+     * {@link IllegalStateException}</b>：后者在托管/策略代码里也用于余额行未初始化、
+     * 签名审批未完成等基础设施不一致，那些必须继续是 500；一律 409 会让监控误判、
+     * 并诱导调用方做无意义重试。</p>
      */
-    @ExceptionHandler(IllegalStateException.class)
-    public ResponseEntity<Object> handleIllegalState(IllegalStateException e) {
-        log.warn("Illegal state: {}", e.getMessage());
+    @ExceptionHandler(WithdrawalStateException.class)
+    public ResponseEntity<Object> handleWithdrawalState(WithdrawalStateException e) {
+        log.warn("Withdrawal state conflict: {}", e.getMessage());
         return error(HttpStatus.CONFLICT, e.getMessage());
     }
 

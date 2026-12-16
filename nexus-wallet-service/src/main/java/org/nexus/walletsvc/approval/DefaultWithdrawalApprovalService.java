@@ -265,11 +265,11 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
         WithdrawalRequestEntity entity = withdrawalRequestRepository.findByRequestId(approvalId)
                 .orElseThrow(() -> new IllegalArgumentException("withdrawal request not found: " + approvalId));
         if (entity.getStatus() != WithdrawalRequest.WithdrawalStatus.PENDING) {
-            throw new IllegalStateException("request is not pending: status=" + entity.getStatus());
+            throw new WithdrawalStateException("request is not pending: status=" + entity.getStatus());
         }
         // 防重复审批：Repository 查询（数据库唯一约束 uk_request_approver 兜底）
         if (withdrawalApproverRepository.existsByRequestIdAndApproverId(approvalId, approverId)) {
-            throw new IllegalStateException("approver already approved: " + approverId);
+            throw new WithdrawalStateException("approver already approved: " + approverId);
         }
 
         // 插入审批人记录
@@ -304,7 +304,7 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
         WithdrawalRequestEntity entity = withdrawalRequestRepository.findByRequestId(approvalId)
                 .orElseThrow(() -> new IllegalArgumentException("withdrawal request not found: " + approvalId));
         if (entity.getStatus() != WithdrawalRequest.WithdrawalStatus.PENDING) {
-            throw new IllegalStateException("request is not pending: status=" + entity.getStatus());
+            throw new WithdrawalStateException("request is not pending: status=" + entity.getStatus());
         }
 
         entity.setStatus(WithdrawalRequest.WithdrawalStatus.REJECTED);
@@ -377,7 +377,7 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
                     .findByRequestId(approvalId)
                     .map(WithdrawalRequestEntity::getStatus)
                     .orElse(null);
-            throw new IllegalStateException(
+            throw new WithdrawalStateException(
                     "withdrawal is not claimable (concurrent execution or wrong status): status=" + current);
         }
         // 让内存实体与库内状态一致（批量 UPDATE 绕过了持久化上下文；阶段3会再覆盖为 EXECUTED/FAILED）
@@ -946,7 +946,7 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
                     .findByRequestId(approvalId)
                     .map(WithdrawalRequestEntity::getStatus)
                     .orElse(null);
-            throw new IllegalStateException(
+            throw new WithdrawalStateException(
                     "withdrawal is not reconcilable (only EXECUTED_UNVERIFIED): status=" + current);
         }
 

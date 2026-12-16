@@ -2,11 +2,14 @@ package org.nexus.walletsvc.controller;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.nexus.walletsvc.approval.WithdrawalStateException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.authorization.AuthorizationDeniedException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
+import org.springframework.web.method.annotation.ExceptionHandlerMethodResolver;
 
+import java.lang.reflect.Method;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -37,13 +40,38 @@ class GlobalExceptionHandlerTest {
     }
 
     @Test
-    @DisplayName("IllegalStateException → 409，且保留可读原因（不再吞成 500）")
-    void illegalState_mapsTo409() {
-        ResponseEntity<Object> response = handler.handleIllegalState(
-                new IllegalStateException("withdrawal is not reconcilable: status=EXECUTED"));
+    @DisplayName("WithdrawalStateException → 409，且保留可读原因")
+    void withdrawalState_mapsTo409() {
+        ResponseEntity<Object> response = handler.handleWithdrawalState(
+                new WithdrawalStateException("withdrawal is not reconcilable: status=EXECUTED"));
 
         assertEquals(HttpStatus.CONFLICT, response.getStatusCode());
         assertEquals("withdrawal is not reconcilable: status=EXECUTED", bodyOf(response));
+    }
+
+    @Test
+    @DisplayName("普通 IllegalStateException（如托管余额行未初始化）仍走兜底 500，不得误判为 409")
+    void plainIllegalState_stays500() {
+        ResponseEntity<Object> response = handler.handleGeneric(
+                new IllegalStateException("HOT balance row not initialized"));
+
+        assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, response.getStatusCode());
+        assertEquals("Internal error", bodyOf(response));
+    }
+
+    @Test
+    @DisplayName("异常解析器：只有 WithdrawalStateException 命中 409，普通 IllegalStateException 命中 500 兜底")
+    void resolver_distinguishesWithdrawalStateFromInfrastructureIllegalState() {
+        ExceptionHandlerMethodResolver resolver =
+                new ExceptionHandlerMethodResolver(GlobalExceptionHandler.class);
+
+        Method conflict = resolver.resolveMethodByExceptionType(WithdrawalStateException.class);
+        assertNotNull(conflict);
+        assertEquals("handleWithdrawalState", conflict.getName());
+
+        Method infrastructure = resolver.resolveMethodByExceptionType(IllegalStateException.class);
+        assertNotNull(infrastructure, "普通 IllegalStateException 应命中 Exception 兜底");
+        assertEquals("handleGeneric", infrastructure.getName());
     }
 
     @Test
