@@ -7,6 +7,7 @@ import org.nexus.signing.mpc.crypto.AggregateRequest;
 import org.nexus.signing.mpc.crypto.AggregateResponse;
 import org.nexus.signing.mpc.crypto.SignRequest;
 import org.nexus.signing.mpc.crypto.SignResponse;
+import org.nexus.signing.util.NodeRpcStatus;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -354,8 +355,7 @@ public class ColdWalletMultiSigService {
         }
 
         JsonObject broadcastResult = nodeController.sendTransaction(signatureHex);
-        if (broadcastResult == null || !broadcastResult.has("code")
-                || broadcastResult.get("code").getAsInt() != 2000) {
+        if (!NodeRpcStatus.isSuccess(broadcastResult)) {
             String error = broadcastResult == null ? "node rpc returned null"
                     : broadcastResult.has("message") ? broadcastResult.get("message").getAsString()
                     : "unknown node rpc error";

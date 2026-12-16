@@ -98,6 +98,14 @@ class TxControllerBusinessApprovalHookTest {
         nonce.addProperty("code", 2000);
         nonce.addProperty("data", 0L);
         when(nodeController.getNonce(anyString())).thenReturn(nonce);
+
+        // 广播桩：与 TxControllerTest#stubSuccessfulBroadcast 同口径。
+        // TxController 已改为「签名后必须真正广播」，未桩 sendTransaction 时
+        // Mockito 返回 null ⇒ 广播被拒 ⇒ 本类全部成功路径都会 502（历史遗漏）。
+        JsonObject broadcast = new JsonObject();
+        broadcast.addProperty("code", 2000);
+        broadcast.addProperty("data", "broadcast-ok");
+        when(nodeController.sendTransaction(anyString())).thenReturn(broadcast);
     }
 
     private void stubApprovalGateWouldTrigger() {

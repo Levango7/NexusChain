@@ -18,6 +18,14 @@ spring:
       - org.apache.seata.spring.boot.autoconfigure.SeataAutoConfiguration
       - org.apache.seata.spring.boot.autoconfigure.SeataDataSourceAutoConfiguration
       - com.alibaba.cloud.seata.SeataAutoConfiguration
+  # dev 环境无 Nacos（2026-12-17 全栈演练实证：NacosServiceRegistry 注册失败 +
+  # failFast=true 直接阻断启动，与 wallet dev profile 同口径固化）
+  cloud:
+    nacos:
+      discovery:
+        enabled: false
+      config:
+        enabled: false
 
 # 本地开发无 MPC 集群：允许冷钱包走 FROZEN skeleton 记账流程。
 # 生产（默认 profile）必须保持 nexus.mpc.allow-skeleton=false。

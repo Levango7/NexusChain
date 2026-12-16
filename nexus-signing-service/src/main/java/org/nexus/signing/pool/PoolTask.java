@@ -3,6 +3,7 @@ package org.nexus.signing.pool;
 import com.google.gson.JsonObject;
 import org.nexus.sdk.wallet.WalletUtils;
 import org.nexus.signing.controller.NodeController;
+import org.nexus.signing.util.NodeRpcStatus;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -39,8 +40,7 @@ public class PoolTask {
             long firstkey=treeMap.firstKey();
             //rpc获取nonce
             JsonObject getnonoce=nodeController.getNonce(WalletUtils.addressToPubkeyHash(entry.getKey()));
-            int Codes= getnonoce != null && getnonoce.has("code") ? getnonoce.get("code").getAsInt() : 0;
-            if(Codes==2000){
+            if(NodeRpcStatus.isSuccess(getnonoce)){
                 long nownonce= getnonoce != null && getnonoce.has("data") ? getnonoce.get("data").getAsLong() : 0;
                 if(nownonce>=firstkey){
                     noncePool.remove(entry.getKey(),firstkey);
@@ -50,8 +50,7 @@ public class PoolTask {
                 if(nonceState!=null){
                     //判断txhash是否存在
                     JsonObject result=nodeController.getTransactionConfirmed(nonceState.getTranHash());
-                    int Code= result != null && result.has("code") ? result.get("code").getAsInt() : 0;
-                    if(Code==2000){
+                    if(NodeRpcStatus.isSuccess(result)){
                         noncePool.remove(entry.getKey(),firstkey);
                     }
                 }else{

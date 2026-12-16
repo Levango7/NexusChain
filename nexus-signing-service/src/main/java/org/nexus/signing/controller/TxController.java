@@ -10,6 +10,7 @@ import org.nexus.signing.pool.NoncePool;
 import org.nexus.signing.pool.NonceAllocator;
 import org.nexus.signing.pool.NonceState;
 import org.nexus.signing.keystore.PlatformKeystore;
+import org.nexus.signing.util.NodeRpcStatus;
 import org.nexus.signing.config.SecurityRoles;
 import org.nexus.signing.audit.AuditEvent;
 import org.nexus.signing.audit.AuditLogService;
@@ -56,6 +57,7 @@ import java.util.TreeMap;
 public class TxController {
 
     private static final Logger log = LoggerFactory.getLogger(TxController.class);
+
 
     @Autowired
     NoncePool noncePool;
@@ -486,8 +488,8 @@ public class TxController {
             try {
                 nownonce = nonceAllocator.claim(address, () -> {
                     JsonObject rpc = nodeController.getNonce(frompubhash);
-                    int code = rpc != null && rpc.has("code") ? rpc.get("code").getAsInt() : 0;
-                    if (rpc == null || code == 5000 || !rpc.has("data")) {
+                    Integer code = NodeRpcStatus.statusOf(rpc);
+                    if (rpc == null || (code != null && code != NodeRpcStatus.SUCCESS) || !rpc.has("data")) {
                         throw new NonceAllocator.NonceAllocationException(
                                 "播种需要链上 nonce，但 RPC 获取失败: frompubhash=" + frompubhash + ", code=" + code);
                     }
@@ -527,9 +529,7 @@ public class TxController {
                     return failResponse(HttpStatus.BAD_GATEWAY,
                             "Broadcast failed: " + broadcastError.getMessage());
                 }
-                int broadcastCode = broadcastResult != null && broadcastResult.has("code")
-                        ? broadcastResult.get("code").getAsInt() : 0;
-                if (broadcastCode != 2000) {
+                if (!NodeRpcStatus.isSuccess(broadcastResult)) {
                     String broadcastMessage = broadcastResult == null ? "node rpc returned null"
                             : broadcastResult.has("message")
                             ? broadcastResult.get("message").getAsString() : "unknown node rpc error";
