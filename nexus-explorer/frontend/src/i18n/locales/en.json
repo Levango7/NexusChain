@@ -180,7 +180,8 @@
     "address": "Address",
     "balance": "Balance",
     "nonce": "Nonce",
-    "transactions": "Transactions"
+    "transactions": "Transactions",
+    "txCountUnavailable": "Unavailable"
   },
   "contracts": {
     "title": "Contracts",

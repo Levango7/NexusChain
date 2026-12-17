@@ -180,7 +180,8 @@
     "address": "地址",
     "balance": "余额",
     "nonce": "随机数",
-    "transactions": "交易数"
+    "transactions": "交易数",
+    "txCountUnavailable": "暂不可用"
   },
   "contracts": {
     "title": "智能合约",

@@ -2,6 +2,7 @@ import { describe, it, expect, vi, afterEach } from "vitest";
 import { render, screen, waitFor, cleanup } from "@testing-library/react";
 import "@testing-library/jest-dom";
 import { MemoryRouter, Routes, Route } from "react-router-dom";
+import type { AccountInfo } from "../../types";
 import "../../i18n";
 
 /**
@@ -27,7 +28,7 @@ vi.mock("../../api/client", async () => {
       getStatus: vi.fn(async () => fx.NODE_STATUS),
       getBlock: vi.fn(async () => fx.RPC_BLOCK),
       getTransaction: vi.fn(async () => fx.RPC_TRANSACTION),
-      getAccount: vi.fn(async () => fx.ACCOUNT_INFO),
+      getAccount: vi.fn(async (): Promise<AccountInfo> => fx.ACCOUNT_INFO),
     },
     authenticatedRequest: vi.fn(),
     AUTH_HEADERS: {},
@@ -144,6 +145,30 @@ describe("AddressPage", () => {
     const text = document.body.textContent ?? "";
     expect(text).toContain("NEXaddress");
     expect(text, "不应出现「随机数」行（后端不返回 nonce）").not.toContain("随机数");
+    expectNoUndefinedLeak();
+  });
+
+  it("交易数降级为 null 时显示「暂不可用」，且不渲染 null", async () => {
+    const { api } = await import("../../api/client");
+    vi.mocked(api.getAccount).mockResolvedValueOnce({
+      address: "NEXaddress",
+      balance: "1000",
+      txCount: null,
+    });
+    const AddressPage = (await import("../../pages/AddressPage")).default;
+    render(
+      <MemoryRouter initialEntries={["/address/NEXaddress"]}>
+        <Routes>
+          <Route path="/address/:addr" element={<AddressPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("1000 NEX")).toBeInTheDocument();
+    });
+    // null 必须与「0 笔」区分：展示明确文案，而不是空白/0/字面量 null
+    expect(screen.getByText("暂不可用")).toBeInTheDocument();
     expectNoUndefinedLeak();
   });
 });

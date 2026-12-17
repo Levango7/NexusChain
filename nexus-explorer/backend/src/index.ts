@@ -177,24 +177,33 @@ app.get("/api/tx/:hash", async (req: Request, res: Response) => {
  * 返回地址余额、交易数等信息
  */
 app.get("/api/address/:addr", async (req: Request, res: Response) => {
-  try {
-    const address = req.params.addr;
-    // 余额与交易数互不依赖：并行发起，总耗时取两者的较大值而不是相加
-    // （2026-12-17：原先串行 await，节点慢时地址页 RTT 翻倍，更容易撞上前端超时）。
-    // 语义保持不变：任一失败仍整体 500；「部分成功」需要前端支持 txCount:null，另行评估。
-    const [balance, txCount] = await Promise.all([
-      rpcClient.getBalance(address),
-      rpcClient.getTransactionCount(address),
-    ]);
-    res.json({
-      address,
-      balance,
-      txCount,
-    });
-  } catch (err) {
-    console.error("获取地址信息失败:", err);
+  const address = req.params.addr;
+  // 余额与交易数互不依赖：并行发起，总耗时取两者的较大值而不是相加
+  // （2026-12-17：原先串行 await，节点慢时地址页 RTT 翻倍，更容易撞上前端超时）。
+  //
+  // 部分成功语义（2026-12-17）：余额是地址页主数据，失败则整页不可用 → 500；
+  // 交易数是附加数据，失败时降级为 null 并仍返回 200 —— 节点抖动不应让已经
+  // 取到的余额一起被丢弃（原先 Promise.all 快速失败，用户只看到「加载失败」）。
+  // 前端据 txCount === null 渲染「暂不可用」，与「0 笔」区分。
+  const [balanceResult, txCountResult] = await Promise.allSettled([
+    rpcClient.getBalance(address),
+    rpcClient.getTransactionCount(address),
+  ]);
+
+  if (balanceResult.status === "rejected") {
+    console.error("获取地址余额失败:", balanceResult.reason);
     res.status(500).json({ error: "获取地址信息失败" });
+    return;
   }
+  if (txCountResult.status === "rejected") {
+    console.warn("获取地址交易数失败，降级返回 null:", txCountResult.reason);
+  }
+
+  res.json({
+    address,
+    balance: balanceResult.value,
+    txCount: txCountResult.status === "fulfilled" ? txCountResult.value : null,
+  });
 });
 
 // ---- 路由：合约 ----

@@ -343,7 +343,7 @@ describe("BFF HTTP：地址 / 合约路由", () => {
 
   /**
    * 并行性回归（2026-12-17）：原实现串行 await，第二次 RPC 必须等第一次返回才发出，
-   * 地址页总延迟 ≈ 两次 RTT 之和。改为 Promise.all 后，两次请求应在第一笔完成前都已发出。
+   * 地址页总延迟 ≈ 两次 RTT 之和。改为 Promise.allSettled 后，两次请求应在第一笔完成前都已发出。
    */
   it("GET /api/address/:addr 并行发起两次 RPC（不等待余额返回）", async () => {
     const app = await loadApp();
@@ -385,13 +385,29 @@ describe("BFF HTTP：地址 / 合约路由", () => {
     expect(res.body).toEqual({ address: "0xabc", balance: "1000", txCount: 7 });
   });
 
-  it("GET /api/address/:addr 任一 RPC 失败仍整体 500（语义未变）", async () => {
+  it("GET /api/address/:addr 交易数失败时降级为 null，余额仍返回 200", async () => {
     const app = await loadApp();
     stubRpc({
       nexus_getBalance: () => ({ balance: "123" }),
       nexus_getTransactionCount: () => {
         throw new Error("node down");
       },
+    });
+
+    const res = await request(app).get("/api/address/0xabc");
+
+    // 附加数据失败不应丢弃已取到的主数据（余额），也不应让整页进入错误态
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ address: "0xabc", balance: "123", txCount: null });
+  });
+
+  it("GET /api/address/:addr 余额失败仍整体 500（主数据不可用）", async () => {
+    const app = await loadApp();
+    stubRpc({
+      nexus_getBalance: () => {
+        throw new Error("node down");
+      },
+      nexus_getTransactionCount: () => ({ count: 7 }),
     });
 
     const res = await request(app).get("/api/address/0xabc");
