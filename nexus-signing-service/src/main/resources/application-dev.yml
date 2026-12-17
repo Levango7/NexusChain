@@ -36,3 +36,10 @@ nexus:
       # dev-only KEK：base64(32 字节)，仅供本地启动 EncryptedFileKeyShareStore；
       # 生产必须通过 NEXUS_MPC_KEK 注入随机密钥，禁止复用本值。
       kek: ${NEXUS_MPC_KEK:MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=}
+
+# 本地没有引擎 mTLS 证书：**显式**声明明文，而不是依赖"缺配置就回退明文"的旧行为
+# （2026-12-18 起该回退已改为 fail-closed，缺 TLS 会拒绝启动）。
+# 跑 3 容器 + TLS 的集群验证时用 NEX_MPC_ENGINE_PLAINTEXT=false + NEX_MPC_ENGINE_TLS_* 覆盖。
+mpc:
+  engine:
+    use-plaintext: true

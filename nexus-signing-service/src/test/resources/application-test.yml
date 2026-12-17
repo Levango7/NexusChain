@@ -37,3 +37,9 @@ nexus:
 # Seata 测试环境禁用
 seata:
   enabled: false
+
+# 测试环境没有引擎 mTLS 证书：显式声明明文（2026-12-18 起缺 TLS 不再回退明文，
+# 而是 fail-closed 拒绝启动，见 MpcEngineRouter#buildSslContextOrNull）。
+mpc:
+  engine:
+    use-plaintext: true

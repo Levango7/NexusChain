@@ -180,11 +180,6 @@ public class MpcTransportGrpcServer {
         this.tlsServerCertPath = tlsServerCertPath;
         this.tlsServerKeyPath = tlsServerKeyPath;
         this.authToken = authToken;
-        // MPC-P1-03: token 为空且 usePlaintext=false 时记录 WARN
-        if (!usePlaintext && (authToken == null || authToken.isEmpty())) {
-            log.warn("MpcTransportGrpcServer: authToken is empty but usePlaintext=false "
-                    + "(MPC-P1-03: production should set mpc.transport.auth-token)");
-        }
     }
 
     /**
@@ -242,6 +237,18 @@ public class MpcTransportGrpcServer {
             // MPC-P0-02: usePlaintext=false → 必须配置完整的服务端 mTLS
             if (GrpcTlsContextFactory.isTlsConfigComplete(
                     tlsTrustCertPath, tlsServerCertPath, tlsServerKeyPath)) {
+                // 2026-12-18（MPC-P1-03 收口）：token 从"仅 WARN"升级为强制。
+                // mTLS 证明"对端是哪张证书"，token 才是"哪个调用方"；prod 此前
+                // NEX_MPC_TRANSPORT_AUTH_TOKEN 从未注入，这个应长期在线的 P2P 口
+                // 等于只有证书一层。放在 SslContext 构建之前校验，缺 token 时报错
+                // 直指配置项（而不是先报证书文件问题）。
+                if (authToken == null || authToken.isBlank()) {
+                    throw new IllegalStateException(
+                            "MPC transport gRPC server requires an application auth token when "
+                                    + "mpc.transport.use-plaintext=false: set "
+                                    + "mpc.transport.auth-token (env NEX_MPC_TRANSPORT_AUTH_TOKEN). "
+                                    + "(MPC-P1-03 fail-closed)");
+                }
                 SslContext sslContext = GrpcTlsContextFactory.buildServerSslContext(
                         tlsTrustCertPath, tlsServerCertPath, tlsServerKeyPath);
                 builder.sslContext(sslContext);

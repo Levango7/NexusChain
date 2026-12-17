@@ -48,6 +48,19 @@ class MpcTransportGrpcServerTlsFailClosedTest {
     }
 
     @Test
+    @DisplayName("TLS 三项已配但 auth-token 为空 → 拒绝启动（MPC-P1-03 由 WARN 升级为强制）")
+    void missingAuthTokenRefusesToStart() {
+        // 路径存在与否不影响：token 校验发生在读取证书之前
+        MpcTransportGrpcServer server = new MpcTransportGrpcServer(
+                sinkStub(), 0, false, "/tmp/ca.pem", "/tmp/cert.pem", "/tmp/key.pem");
+
+        IllegalStateException ex = assertThrows(IllegalStateException.class, server::start);
+
+        assertTrue(ex.getMessage().contains("NEX_MPC_TRANSPORT_AUTH_TOKEN"),
+                "异常须点名 token 配置项，实际: " + ex.getMessage());
+    }
+
+    @Test
     @DisplayName("显式 use-plaintext=true（仅开发）仍可启动")
     void explicitPlaintextStillStarts() throws Exception {
         MpcTransportGrpcServer server =

@@ -143,6 +143,11 @@ nexus-signing-service:
     NEX_MPC_TRANSPORT_TLS_TRUST_CERT: "/etc/mpc/certs/ca/CA.pem"
     NEX_MPC_TRANSPORT_TLS_CLIENT_CERT: "/etc/mpc/certs/node-A/cert.pem"
     NEX_MPC_TRANSPORT_TLS_CLIENT_KEY: "/etc/mpc/certs/node-A/key.pem"
+    # 另需 NEXUS_MPC_TRANSPORT_AUTH_TOKEN（该 P2P 口的 Bearer token）：本 chart 的
+    # extraEnv 只支持字面量，token 走共享 Secret nexus-secrets（deploy/k8s/
+    # 00-namespace-config.yml 已列出该键）。use-plaintext=false 时缺失即拒绝启动
+    # （MPC-P1-03，2026-12-18 由 WARN 升级为 fail-closed）；取值勿与
+    # NEX_MPC_ENGINE_AUTH_TOKEN 相同。
     NEX_MPC_ENGINE_ENDPOINTS: "mpc-engine-0.mpc-engine-headless:50051,mpc-engine-1.mpc-engine-headless:50051,mpc-engine-2.mpc-engine-headless:50051"
     NEX_MPC_ENGINE_TLS_TRUST_CERT: "/etc/mpc/certs/ca/CA.pem"
     NEX_MPC_ENGINE_TLS_CLIENT_CERT: "/etc/mpc/certs/node-A/cert.pem"

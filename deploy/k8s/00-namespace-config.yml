@@ -81,5 +81,10 @@ stringData:
   # 缺失 fail-closed 拒绝启动）。
   NEXUS_MPC_KEK: "CHANGE_ME_BASE64_32BYTE_MPC_KEK"
   NEXUS_MPC_MAK: "CHANGE_ME_BASE64_32BYTE_MPC_MAK"
+  # signing-service 的 P2P 传输层 Bearer token（2026-12-18 #MPC-P1-03 收口：
+  # mpc.transport.use-plaintext=false 时必填，缺失则 MpcTransportGrpcServer 拒绝启动；
+  #  该口按 values-prod 的 NEX_MPC_TRANSPORT_GRPC=true 会长期在线）。
+  # 取值勿与 mpc-engine 的 MPC_AUTH_TOKEN 相同——两个入口不应共用一把凭证。
+  NEXUS_MPC_TRANSPORT_AUTH_TOKEN: "CHANGE_ME_TRANSPORT_AUTH_TOKEN"
   # core 链节点 JWT（L3 复验缺陷 #37：JWTUtil 启动即校验，fail-closed）
   NEXUS_JWT_APP_SECRET: "CHANGE_ME_BASE64_32BYTE_JWT_APP_SECRET"

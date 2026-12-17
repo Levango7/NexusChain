@@ -280,7 +280,8 @@ seata:
 #
 # === MPC-P0-02 修复：mTLS 配置（设计文档 §7.1 R10） ===
 # use-plaintext 默认改为 false（安全）。生产环境必须保持 false 并配置 mTLS。
-# 开发环境可设为 true 跳过 TLS（或保持 false 但不配置 tls.* 路径，会回退到明文并记录警告）。
+# 开发环境必须显式设 use-plaintext=true（application-dev.yml 已设 true）；
+# 缺配置不再"回退明文"，而是拒绝启动（2026-12-18 全面 fail-closed）。
 mpc:
   engine:
     # === P0-1 Task 239: 多端点配置（分散式部署） ===
@@ -309,7 +310,7 @@ mpc:
     # 开发环境可设为 true 跳过 TLS 配置。
     use-plaintext: ${NEX_MPC_ENGINE_PLAINTEXT:false}
     # mTLS 配置（use-plaintext=false 时生效）。PEM 格式证书。
-    # 三个路径都配置时启用 mTLS；任一缺失则回退到明文并记录警告。
+    # 三个路径必须全配；任一缺失则拒绝启动（2026-12-18 起不再回退明文）。
     tls:
       # 信任证书路径（CA 证书或引擎服务端证书），用于验证引擎身份
       trust-cert-path: ${NEX_MPC_ENGINE_TLS_TRUST_CERT:}
@@ -363,3 +364,10 @@ mpc:
       client-cert-path: ${NEX_MPC_TRANSPORT_TLS_CLIENT_CERT:}
       # 本节点私钥路径（PEM，未加密），与 client-cert 配对
       client-key-path: ${NEX_MPC_TRANSPORT_TLS_CLIENT_KEY:}
+    # MPC-P1-03：应用层认证 token（gRPC metadata: Authorization: Bearer <token>）。
+    # use-plaintext=false 时**必填**：缺失则 MpcTransportGrpcServer 拒绝启动
+    # （2026-12-18 由"只记 WARN"升级为 fail-closed——mTLS 证明对端证书，token 才是
+    #  调用方身份；prod 此前从未注入该键，等于这个长期在线的 P2P 口只有一层防护）。
+    # 生产经 nexus-secrets 注入（deploy/k8s/00-namespace-config.yml 的
+    # NEXUS_MPC_TRANSPORT_AUTH_TOKEN），与 mpc-engine 的 MPC_AUTH_TOKEN 用不同取值。
+    auth-token: ${NEX_MPC_TRANSPORT_AUTH_TOKEN:}
