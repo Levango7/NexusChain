@@ -168,6 +168,12 @@ nexus-signing-service:
     #   共享 Secret nexus-secrets 提供（deploy/k8s/00-namespace-config.yml 已列出该键，
     #   注入方案见 deploy/k8s/SECRET-MANAGEMENT.md）。EncryptedFileKeyShareStore 在
     #   **构造期**校验它，缺失即 BeanCreationException → Pod 起不来（2026-12-18 实测）。
+    # ⚠ 平台热钱包 keystore（2026-12-18 prod 部署阻断项）：WALLET_KEYSTORE_JSON +
+    #   WALLET_KEYSTORE_PASSWORD 同样只能走 nexus-secrets（envFrom）或 Nacos dataId
+    #   nexus-signing-service.yaml——缺它时 /api/v1/transfers/sign、结算/退款/TCC 出款
+    #   全部 500 'No signing key available'；PlatformKeystore 现按 prod 档 fail-closed，
+    #   解不出私钥即拒绝启动（口令错/JSON 截断同样拦在启动期）。确实不做链上出款的
+    #   部署用 extraEnv 显式置 WALLET_KEYSTORE_REQUIRED: "false" 关闭守卫。
     NEX_MPC_ENGINE_DISTRIBUTED: "true"
     NEX_MPC_ENGINE_CGGMP_ENABLED: "true"
     NEX_MPC_ENGINE_CGGMP_SIGNERS: "0,1"

@@ -57,6 +57,7 @@ kubectl apply -f /tmp/nexus-secrets.yml && rm /tmp/nexus-secrets.yml
 | `NEX_MASTER_KEY` | 主密钥（AES-256） | **必须 32 字节 BASE64**，用于钱包密钥加密 |
 | `NEX_WEBHOOK_SECRET` | Webhook 回调签名密钥 | 网关与商户共享，强随机字符串 |
 | `NEXUS_MPC_KEK` | signing-service 本地 MPC 份额加密主钥（AES-256-GCM） | **必须 32 字节 BASE64**；`EncryptedFileKeyShareStore` **构造期**校验，缺失即拒绝启动（2026-12-18 实测 `BeanCreationException: MPC KEK not configured`）。与 mpc-engine 的 `MPC_STORAGE_KEY` **不是同一把**。compose 路径经 `.env.prod` 的 `NEXUS_MPC_KEK`，helm 路径经本 Secret（chart `envFrom: nexus-secrets`） |
+| `WALLET_KEYSTORE_JSON` / `WALLET_KEYSTORE_PASSWORD` | signing-service 平台热钱包 keystore（链上出款的唯一签名密钥；JSON 可内联或填容器内文件路径 + 解密口令） | **prod 必填**：缺失时 `/api/v1/transfers/sign`、结算/退款/TCC 出款全部 500 `No signing key available`。`PlatformKeystore` 按 prod 档 fail-closed（2026-12-18）：未配置、文件读不出、口令错均拒绝启动；确实不做链上出款的部署置 `WALLET_KEYSTORE_REQUIRED=false`。值由平台热钱包持有方提供，**不入仓**；compose 路径经 `.env.prod`，helm 路径经本 Secret（chart `envFrom: nexus-secrets`）或 Nacos `nexus-signing-service.yaml` |
 | `NEXUS_MPC_TRANSPORT_AUTH_TOKEN` | signing-service P2P gRPC 传输层 Bearer token | `mpc.transport.use-plaintext=false`（prod 常态）时**必填**：缺失则 `MpcTransportGrpcServer` 拒绝启动（2026-12-18 由 WARN 升级为 fail-closed）。helm 经本 Secret 注入；**勿与 `MPC_AUTH_TOKEN`（engine 侧）复用同一值** |
 | `NACOS_AUTH_TOKEN` | Nacos 3.x 服务端 token 签名密钥（Base64） | **Base64 字符串**；`nacos-ha-statefulset` 启动脚本强制校验非空 |
 | `NACOS_AUTH_IDENTITY_KEY` / `NACOS_AUTH_IDENTITY_VALUE` | Nacos 服务端 identity（服务器间鉴权） | 强随机，三键缺一启动脚本 exit 255 |
@@ -69,6 +70,7 @@ kubectl apply -f /tmp/nexus-secrets.yml && rm /tmp/nexus-secrets.yml
 - [ ] 生产集群中 `nexus-secrets` 由上述方案之一注入，非仓库明文
 - [ ] `NEX_MASTER_KEY` 为合法 32 字节 BASE64
 - [ ] `NEXUS_MPC_KEK` 为合法 32 字节 BASE64（缺失则 signing-service 启动失败；compose 路径在 `.env.prod`）
+- [ ] `WALLET_KEYSTORE_JSON` + `WALLET_KEYSTORE_PASSWORD` 已注入且能解出平台热钱包私钥（缺失/口令错则 signing-service 启动失败；compose 路径在 `.env.prod`）
 - [ ] `NEXUS_MPC_TRANSPORT_AUTH_TOKEN` 非空且与 `MPC_AUTH_TOKEN` 不同（缺失则 signing-service 启动失败）
 - [ ] 轮换 Secret 后已重启相关 Pod
 - [ ] git 历史中无真实凭据（若有，用 `git filter-repo` 清理）

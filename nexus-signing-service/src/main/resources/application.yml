@@ -108,11 +108,15 @@ nodeNet: ${NEX_NODE_NET:localhost:19585}
 # === 平台热钱包 keystore（从 exchange-wallet application.properties 迁移） ===
 # 设置 wallet.keystore.json 为 keystore JSON 内联，或为启动时读取的文件路径。
 # wallet.keystore.password 为 keystore 解密密码。
-# 未设置时，/api/v1/transfers/sign 回退为要求调用方提供 keystore。
+# 未设置时，/api/v1/transfers/sign 与 TCC 签名路径一律 'No signing key available'
+# （调用方自传 keystore 的旧通道已按 P1 安全修复移除，不存在回退）。
 wallet:
   keystore:
     json: ${WALLET_KEYSTORE_JSON:}
     password: ${WALLET_KEYSTORE_PASSWORD:}
+    # 2026-12-18（prod 部署阻断项）：prod 档在 application-prod.yml 置 true，
+    # 未配置 / 读不出 / 解不开 keystore 时启动失败；dev/test 默认 false 仅告警。
+    require-loaded: ${WALLET_KEYSTORE_REQUIRED:false}
 
 # === P1-F1 安全加固：JWT 鉴权配置 ===
 # signing-service 启用 Spring Security + JWT 后，所有 /api/** 端点强制

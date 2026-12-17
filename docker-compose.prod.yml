@@ -186,6 +186,18 @@ services:
       # ⇒ compose prod 下本服务必然 crash-loop。k8s 路径下的 dev/测试不受影响（走 dev 档）。
       # 生成：openssl rand -base64 32（勿与 mpc-engine 的 MPC_STORAGE_KEY 复用）。
       - NEXUS_MPC_KEK=${NEXUS_MPC_KEK:?prod 必需：signing 本地份额加密主钥（base64 32 字节）}
+      # 2026-12-18 补（prod 部署阻断项）：平台热钱包 keystore——链上出款的唯一签名密钥。
+      # 缺失后果：TxController#doSignAndBroadcast / SigningTccActionImpl 在 prikey 为空时
+      # 分别返回 500 与抛 TccPrepareException ⇒ /api/v1/transfers/sign、结算、退款、
+      # TCC 出款全部不可用；而旧实现启动只留一行 WARN，面板看起来是"健康"的。
+      # 代码侧（PlatformKeystore@PostConstruct）prod 档已改为 fail-closed：解不出私钥即
+      # 拒绝启动；本 compose 面板此前**没有任何一处**把这些键传进容器（.env.prod 里写了
+      # 也没用），故在此显式透传。
+      # 值来源：由平台热钱包持有方提供，**不入仓**；JSON 可内联或填容器内文件路径。
+      # 确实不做链上出款的部署：置 WALLET_KEYSTORE_REQUIRED=false（仅关闭启动守卫）。
+      - WALLET_KEYSTORE_JSON=${WALLET_KEYSTORE_JSON:-}
+      - WALLET_KEYSTORE_PASSWORD=${WALLET_KEYSTORE_PASSWORD:-}
+      - WALLET_KEYSTORE_REQUIRED=${WALLET_KEYSTORE_REQUIRED:-true}
     volumes:
       - mpc-certs:/etc/mpc/certs:ro
     depends_on:

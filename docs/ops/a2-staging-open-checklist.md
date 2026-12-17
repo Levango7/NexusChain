@@ -18,7 +18,7 @@
 | # | 前置 | 验证方式 |
 |---|---|---|
 | 1 | staging 已部署 v2.78.0（或确认镜像 tag = `v2.78.0`） | `helm list -n nexus-staging` / `kubectl -n nexus-staging get deploy -o wide` |
-| 2 | 持有 signing 平台热钱包 keystore（`WALLET_KEYSTORE_JSON` + `WALLET_KEYSTORE_PASSWORD`） | 由持有方确认，**值不出现于本清单/仓库** |
+| 2 | 已把 signing 平台热钱包 keystore（`WALLET_KEYSTORE_JSON` + `WALLET_KEYSTORE_PASSWORD`）**注入 signing 服务** | 由持有方确认，**值不出现于本清单/仓库**。2026-12-18 起 prod 档启动期校验：未配置/口令错即拒绝启动（`WALLET_KEYSTORE_REQUIRED=false` 仅用于确实不做链上出款的部署） |
 | 3 | staging 可观测就绪：gateway / wallet 的 `/actuator/prometheus` 可取（需 Bearer token） | `curl -H "Authorization: Bearer <token>" <gw>/actuator/prometheus \| grep nexus_` |
 | 4 | 有回滚窗口（分钟级） | 确认 `helm upgrade` 路径可用 |
 

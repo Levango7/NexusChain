@@ -88,3 +88,10 @@ stringData:
   NEXUS_MPC_TRANSPORT_AUTH_TOKEN: "CHANGE_ME_TRANSPORT_AUTH_TOKEN"
   # core 链节点 JWT（L3 复验缺陷 #37：JWTUtil 启动即校验，fail-closed）
   NEXUS_JWT_APP_SECRET: "CHANGE_ME_BASE64_32BYTE_JWT_APP_SECRET"
+  # signing-service 平台热钱包 keystore（2026-12-18 prod 部署阻断项：链上出款唯一签名密钥）。
+  # 缺它时 /api/v1/transfers/sign、结算/退款/TCC 出款全部 500 'No signing key available'；
+  # prod 档 PlatformKeystore 启动期校验，未配置/解不开即拒绝启动。
+  # 真实值由平台热钱包持有方提供，勿提交明文（用 Sealed Secrets / SOPS / External Secrets）。
+  # WALLET_KEYSTORE_JSON 可填内联 JSON，或容器内文件路径（挂载卷）。
+  WALLET_KEYSTORE_JSON: "CHANGE_ME_PLATFORM_WALLET_KEYSTORE_JSON_OR_PATH"
+  WALLET_KEYSTORE_PASSWORD: "CHANGE_ME_PLATFORM_WALLET_KEYSTORE_PASSWORD"

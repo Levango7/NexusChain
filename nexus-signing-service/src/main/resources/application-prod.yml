@@ -11,3 +11,14 @@ nexus:
   security:
     jwt:
       require-secret: true
+
+# 平台热钱包 keystore 启动守卫（2026-12-18 prod 部署阻断项）：
+# 缺失该 keystore 时 /api/v1/transfers/sign 与 TCC 签名路径全部 500（出款全断），
+# 而旧实现只留一行 WARN、服务照常"健康"启动 —— 故 prod 默认拒绝启动。
+# 注入渠道不限（compose 经 .env.prod 的 WALLET_KEYSTORE_JSON/PASSWORD、helm 经
+# nexus-secrets envFrom、或 Nacos dataId nexus-signing-service.yaml），
+# 只校验"启动时确实解出了一把可用私钥"。
+# 确实不做链上出款的部署（如纯 MPC 冷钱包环境）可显式置 WALLET_KEYSTORE_REQUIRED=false。
+wallet:
+  keystore:
+    require-loaded: ${WALLET_KEYSTORE_REQUIRED:true}
