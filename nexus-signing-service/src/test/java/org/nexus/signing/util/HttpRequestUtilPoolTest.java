@@ -14,6 +14,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -38,6 +39,7 @@ class HttpRequestUtilPoolTest {
     private static final AtomicReference<String> LAST_BODY = new AtomicReference<>();
     private static final AtomicReference<String> LAST_QUERY = new AtomicReference<>();
     private static final AtomicReference<String> LAST_CONTENT_TYPE = new AtomicReference<>();
+    private static final AtomicReference<String> LAST_TOKEN = new AtomicReference<>();
 
     @BeforeAll
     static void start() throws Exception {
@@ -46,6 +48,7 @@ class HttpRequestUtilPoolTest {
             LAST_METHOD.set(exchange.getRequestMethod());
             LAST_QUERY.set(exchange.getRequestURI().getQuery());
             LAST_CONTENT_TYPE.set(exchange.getRequestHeaders().getFirst("Content-Type"));
+            LAST_TOKEN.set(exchange.getRequestHeaders().getFirst("token"));
             byte[] body;
             try (InputStream in = exchange.getRequestBody()) {
                 body = in.readAllBytes();
@@ -99,6 +102,32 @@ class HttpRequestUtilPoolTest {
                 "Content-Type 必须是表单类型，实际为: " + ct);
         assertTrue(ct.toLowerCase().contains("charset=utf-8"),
                 "需显式 UTF-8，避免节点按容器默认编码解析: " + ct);
+    }
+
+    /**
+     * B6（2026-12-18）：core 默认 nexus.localonly=true 时，/sendNonce、
+     * /sendTransaction、/transactionConfirmed 都要求 token 头。带 token 的重载
+     * 必须把 token 原样放进请求头，POST/GET 两条路都要覆盖。
+     */
+    @Test
+    @DisplayName("带 token 的重载：POST 与 GET 都把 token 放进请求头")
+    void carriesNodeTokenHeader() {
+        String postUrl = "http://127.0.0.1:" + port + "/sendNonce";
+        HttpRequestUtil.sendPost(postUrl, "pubkeyhash=abc", "jwt-post");
+        assertEquals("jwt-post", LAST_TOKEN.get());
+
+        String getUrl = "http://127.0.0.1:" + port + "/sendNonce";
+        HttpRequestUtil.sendGet(getUrl, "txHash=deadbeef", "jwt-get");
+        assertEquals("jwt-get", LAST_TOKEN.get());
+    }
+
+    @Test
+    @DisplayName("旧重载不带 token：不发该头，localonly=false 的部署行为不变")
+    void omitsTokenHeaderWhenAbsent() {
+        LAST_TOKEN.set(null);
+        String url = "http://127.0.0.1:" + port + "/sendNonce";
+        HttpRequestUtil.sendPost(url, "pubkeyhash=abc");
+        assertNull(LAST_TOKEN.get(), "未配置 token 时不应凭空发一个空/占位头");
     }
 
     @Test

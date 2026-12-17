@@ -877,7 +877,7 @@ public class CggmpMpcE2EClusterTest {
 
         try (StubChainNode stubNode = new StubChainNode(
                 dkg.getJointPublicKeyHex(), expectedMessageHash, expectedTxHash)) {
-            NodeController node = new NodeController();
+            NodeController node = new NodeController(new org.nexus.signing.node.NodeAuthTokenProvider());
             ReflectionTestUtils.setField(node, "ip", "127.0.0.1:" + stubNode.port());
 
             ColdWalletMultiSigService service = new ColdWalletMultiSigService(

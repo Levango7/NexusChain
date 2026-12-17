@@ -94,6 +94,13 @@ dependencies {
     runtimeOnly 'io.jsonwebtoken:jjwt-impl:0.12.6'
     runtimeOnly 'io.jsonwebtoken:jjwt-jackson:0.12.6'
 
+    // B6（2026-12-18）：NodeAuthTokenProvider 必须与 nexus-core 的 JWTUtil
+    // 用**同一套**密钥派生（Base64(appId+appSecret) 补零 32B + HS256）。
+    // core 用的是 jakarta.xml.bind.DatatypeConverter.parseBase64Binary（宽容解码），
+    // 与 java.util.Base64 对非法字符的容忍度不同；为免签名对不上，这里显式引入
+    // 同版本 jaxb-api（core 为 implementation，不会传递过来）。
+    implementation 'jakarta.xml.bind:jakarta.xml.bind-api:4.0.2'
+
     // === P3 高#8（任务 #375）：数据库迁移 + 驱动（与 nexus-wallet-service 既有写法对齐） ===
     // Flyway 11.x（Boot 4.0.8 BOM 管理 11.14.1）；H2 支持内置于 flyway-core
     //（org/flywaydb/core/internal/database/h2/，2026-09-12 实证——中央仓库

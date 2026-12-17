@@ -1,6 +1,7 @@
 package org.nexus.signing.controller;
 
 import com.google.gson.JsonObject;
+import org.nexus.signing.node.NodeAuthTokenProvider;
 import org.nexus.signing.util.HttpRequestUtil;
 import org.nexus.sdk.util.JsonUtil;
 import org.springframework.beans.factory.annotation.Value;
@@ -21,6 +22,11 @@ public class NodeController {
     @Value("${nodeNet}")
     private String ip;
 
+    private final NodeAuthTokenProvider tokenProvider;
+
+    public NodeController(NodeAuthTokenProvider tokenProvider) {
+        this.tokenProvider = tokenProvider;
+    }
 
     /**
      * 获取nonce
@@ -30,7 +36,7 @@ public class NodeController {
     public JsonObject getNonce(String pubkeyhash){
         String url = "http://"+ip+"/sendNonce";
         String param = "pubkeyhash="+pubkeyhash;
-        String result = HttpRequestUtil.sendPost(url,param);
+        String result = HttpRequestUtil.sendPost(url,param,tokenProvider.tokenOrNull());
         if (result == null || result.isEmpty()) {
             return null;
         }
@@ -45,7 +51,7 @@ public class NodeController {
     public JsonObject getTransactionConfirmed(String txHash){
         String url = "http://"+ip+"/transactionConfirmed";
         String param = "txHash="+txHash;
-        String result = HttpRequestUtil.sendGet(url,param);
+        String result = HttpRequestUtil.sendGet(url,param,tokenProvider.tokenOrNull());
         if (result == null || result.isEmpty()) {
             return null;
         }
@@ -60,7 +66,7 @@ public class NodeController {
     public JsonObject sendTransaction(String traninfo){
         String url = "http://"+ip+"/sendTransaction";
         String param = "traninfo="+traninfo;
-        String result = HttpRequestUtil.sendPost(url,param);
+        String result = HttpRequestUtil.sendPost(url,param,tokenProvider.tokenOrNull());
         if (result == null || result.isEmpty()) {
             return null;
         }
