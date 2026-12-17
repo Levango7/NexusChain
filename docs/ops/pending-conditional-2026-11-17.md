@@ -48,6 +48,6 @@ A1 的前提已变化：Docker 29.10.1 已启动，`nexus-core` 以 `local` prof
 
 | # | 事项 | 触发条件 | 现状 |
 |---|---|---|---|
-| B6 | signing → core 的 `/sendNonce`、`/sendTransaction` 不带 `token`，而 core 默认 `nexus.localonly=true` 要求该头 | 任一按默认配置部署的环境（compose/helm 均未设 `LOCALONLY`） | 2026-12-18：实跑需 `--nexus.localonly=false` 绕过，否则 401。两条路：① signing 用 `NEXUS_JWT_APP_ID/SECRET` 签发 token（保留 localonly 防护）；② 显式 `LOCALONLY=false` + 网络策略兜底 |
+| B6 | signing → core 的 `/sendNonce`、`/sendTransaction` 不带 `token`，而 core 默认 `nexus.localonly=true` 要求该头 | 任一按默认配置部署的环境（compose/helm 均未设 `LOCALONLY`） | **2026-12-18 已修复（commit `5be76af1`）**：signing 新增 `NodeAuthTokenProvider`，按 core `JWTUtil` 同款算法签发 token 并缓存（5 分钟 TTL）。部署时需把 core 的 `NEXUS_JWT_APP_ID`/`NEXUS_JWT_APP_SECRET` 同时注入 signing（或配 `nexus.node.auth.*`）。实测 core 保持 `localonly=true` 时提现仍可 `EXECUTED`；无 token 请求仍 401 |
 
 另：dev 本机跑 wallet 时，Feign 需用 **contextId**（`spring.cloud.openfeign.client.config.signingServiceFeignClient.url`）指定 signing 地址；用服务名不生效（无 Nacos 时无实例 → 503）。生产走 Nacos 发现，不受影响。
