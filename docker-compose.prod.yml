@@ -176,6 +176,16 @@ services:
       - NEX_MPC_ENGINE_AUTH_TOKEN=${MPC_AUTH_TOKEN:?prod 必需：与 mpc-engine 的 MPC_AUTH_TOKEN 同值}
       # 2026-10-18 补：与 gateway 共享（跨服务 JWT 验签）。
       - JWT_SECRET=${JWT_SECRET:?prod 必需：与 gateway 共享（跨服务 JWT 验签）}
+      # 2026-12-18 补（prod 部署阻断项，与 #129 同型：配置缺失=功能不可用/起不来）：
+      # EncryptedFileKeyShareStore **构造期**就校验 NEXUS_MPC_KEK（base64 32 字节，
+      # AES-256-GCM 份额加密主钥），缺失直接抛错 → 整个 signing-service 启动失败
+      # （实测：mpcColdWalletController → defaultMpcService → encryptedFileKeyShareStore
+      #  BeanCreationException: MPC KEK not configured）。
+      # 此前两条 prod 路径的覆盖情况：helm 经共享 Secret nexus-secrets（deploy/k8s/
+      # 00-namespace-config.yml 有该键），而本 compose 面板**没有任何一处**注入它
+      # ⇒ compose prod 下本服务必然 crash-loop。k8s 路径下的 dev/测试不受影响（走 dev 档）。
+      # 生成：openssl rand -base64 32（勿与 mpc-engine 的 MPC_STORAGE_KEY 复用）。
+      - NEXUS_MPC_KEK=${NEXUS_MPC_KEK:?prod 必需：signing 本地份额加密主钥（base64 32 字节）}
     volumes:
       - mpc-certs:/etc/mpc/certs:ro
     depends_on:
