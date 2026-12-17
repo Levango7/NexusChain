@@ -71,6 +71,19 @@ services:
       # 想关闭结算必须显式写 false。
       - NEX_SETTLEMENT_ENABLED=${NEX_SETTLEMENT_ENABLED:-true}
       - NEX_SETTLEMENT_PLATFORM_ADDRESS=${NEX_SETTLEMENT_PLATFORM_ADDRESS:-}
+      # 平台热钱包公钥（signTransfer 的 from，公开信息，与 signing 的
+      # WALLET_KEYSTORE_JSON 同源）。2026-12-18（prod 部署阻断项）：此前本面板
+      # 没有该键的任何注入位，application.yml 里又是字面量 "" ⇒ gateway 恒拿空值，
+      # DefaultOnChainExecutionChannel 无条件进 sandbox 分支：结算返回 SIMULATED-
+      # 假哈希、DefaultClearingEngine 以 isSuccess() 落 SETTLED 并回写假 txHash，
+      # 退款也把假哈希当成功（链上一分未动）。现由 OnChainExecutionModeGuard 启动期
+      # 拦截：公钥缺失 / skip-confirmation=true 直接拒绝启动。
+      - NEX_GATEWAY_PLATFORM_PUBKEY=${NEX_GATEWAY_PLATFORM_PUBKEY:-}
+      # 退款平台热钱包地址（缺省 = 未配置，退款执行前 fail-closed 拒绝）。
+      - NEX_GATEWAY_REFUND_PLATFORM_ADDRESS=${NEX_GATEWAY_REFUND_PLATFORM_ADDRESS:-}
+      # 模拟执行总开关：只允许 dev/sandbox 置 true。prod 置 true 会让结算/退款
+      # 返回 SIMULATED- 假成功（本面板默认 false，且上面守卫依赖它为 false）。
+      - NEX_GATEWAY_ALLOW_SIMULATED_EXECUTION=${NEX_GATEWAY_ALLOW_SIMULATED_EXECUTION:-false}
     healthcheck:
       test: ['CMD', '/busybox', 'wget', '-q', '-O', '/dev/null', 'http://localhost:8080/actuator/health']
       interval: 30s
@@ -249,6 +262,15 @@ services:
       - NEX_DB_URL=jdbc:mysql://mysql:3306/nexus_wallet?useUnicode=true&characterEncoding=utf-8&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
       - NEX_DB_USERNAME=nexus_wallet
       - NEX_DB_PASSWORD=${MYSQL_PASSWORD:?prod 必需：禁止占位默认值}
+      # 平台热钱包（提现发起方，公开信息）：地址 + 完整公钥 hex（与 signing 的
+      # WALLET_KEYSTORE_JSON 同源）。2026-12-18：此前本面板无任何注入位，而代码里
+      # 两项默认空 ⇒ 提现执行前 fail-closed（"not configured"）。地址与公钥必须成对
+      # 注入；A2 开启时公钥缺失同样在执行前拒绝（不回退用地址冒充公钥）。
+      - NEX_WALLET_PLATFORM_ADDRESS=${NEX_WALLET_PLATFORM_ADDRESS:-}
+      - NEX_WALLET_PLATFORM_PUBKEY=${NEX_WALLET_PLATFORM_PUBKEY:-}
+      # A2 业务审批豁免凭据开关（ADR-036）：默认 false = 旧行为；开启前必须先下发
+      # 上面的公钥（k8s-sync-check 有对应硬断言）。
+      - NEXUS_SIGNING_BUSINESS_APPROVAL_ENABLED=${NEXUS_SIGNING_BUSINESS_APPROVAL_ENABLED:-false}
     depends_on:
       nexus-core:
         condition: service_healthy

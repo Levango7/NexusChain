@@ -40,7 +40,7 @@ POST /api/v1/signing/keystoreToPubkey
 | 侧 | 配置项 | 说明 |
 |---|---|---|
 | wallet | `NEX_WALLET_PLATFORM_PUBKEY`（`spring:nexus.wallet.platform-pubkey`） | extraEnv 下发，供钱包侧校验豁免凭据 |
-| gateway | `nexus.exchange-wallet.platform-pubkey` | 作为 signTransfer 的 `fromPubkey`（平台热钱包公钥）；按部署方式注入（Nacos / 启动参数 / env 松绑定），仓库无固定 env 名 |
+| gateway | `nexus.exchange-wallet.platform-pubkey`（环境变量 `NEX_GATEWAY_PLATFORM_PUBKEY`） | 作为 signTransfer 的 `fromPubkey`（平台热钱包公钥）；2026-12-18 起有固定注入位，且 `OnChainExecutionModeGuard` 在 prod 档启动期校验（缺失即拒绝启动，不再退化为 SIMULATED- 假成功） |
 
 ## 3. 恢复开关
 
