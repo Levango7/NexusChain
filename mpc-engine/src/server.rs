@@ -215,6 +215,7 @@ impl mpc_crypto_service_server::MpcCryptoService for MpcCryptoServiceImpl {
             my_index = r.my_index,
             n = r.total_parties,
             t = r.threshold,
+            non_threshold = r.non_threshold,
             "rpc CgStartKeygen (v2.2.0 stage-2 CGGMP21 threshold keygen)"
         );
         let sid = r.session_id.clone();
@@ -233,6 +234,15 @@ impl mpc_crypto_service_server::MpcCryptoService for MpcCryptoServiceImpl {
                 error: format!("threshold must be in [1, {n}] (got {t})"),
             }));
         }
+        if r.non_threshold && t != n {
+            return Ok(Response::new(CgPumpResponse {
+                outgoing: vec![],
+                finished: false,
+                aggregate_public_key: String::new(),
+                success: false,
+                error: format!("non_threshold keygen requires threshold == n (got t={t}, n={n})"),
+            }));
+        }
         let reply = self
             .cg_call(DriverCommand::StartKeygen {
                 session_id: r.session_id,
@@ -240,6 +250,7 @@ impl mpc_crypto_service_server::MpcCryptoService for MpcCryptoServiceImpl {
                 i: my_index,
                 n,
                 t,
+                non_threshold: r.non_threshold,
             })
             .await?;
         Self::cg_pump_reply_to_proto(reply, &sid)
@@ -340,6 +351,60 @@ impl mpc_crypto_service_server::MpcCryptoService for MpcCryptoServiceImpl {
             },
             other => return Err(Status::internal(format!("unexpected reply: {other:?}"))),
         }))
+    }
+
+    /// 启动 CGGMP21 份额刷新（key refresh：公钥不变，份额/aux 重生成）。
+    ///
+    /// 仅支持非门限（n-of-n）份额——引擎侧对门限份额 fail-closed 拒绝
+    /// （cggmp21 0.6.3 上游限制，见 cggmp_state.rs `start_refresh`）。
+    async fn cg_start_refresh(
+        &self,
+        req: Request<CgStartRefreshRequest>,
+    ) -> Result<Response<CgPumpResponse>, Status> {
+        let r = req.into_inner();
+        tracing::info!(
+            session_id = %r.session_id,
+            my_index = r.my_index,
+            n = r.total_parties,
+            "rpc CgStartRefresh (CGGMP21 key refresh — n-of-n only)"
+        );
+        let sid = r.session_id.clone();
+        // 阶段边界：清 relay 池（上一阶段（sign/aux）尾巴不得混入 refresh）
+        self.cg_driver.relay.clear_session(&sid);
+        let my_index =
+            u16::try_from(r.my_index).map_err(|_| Status::invalid_argument("my_index overflow"))?;
+        let n = u16::try_from(r.total_parties)
+            .map_err(|_| Status::invalid_argument("total_parties overflow"))?;
+        let reply = self
+            .cg_call(DriverCommand::StartRefresh {
+                session_id: r.session_id,
+                counter: r.counter,
+                i: my_index,
+                n,
+            })
+            .await?;
+        Self::cg_pump_reply_to_proto(reply, &sid)
+    }
+
+    /// 泵动 key refresh。
+    async fn cg_pump_refresh(
+        &self,
+        req: Request<CgPumpRequest>,
+    ) -> Result<Response<CgPumpResponse>, Status> {
+        let r = req.into_inner();
+        let sid = r.session_id.clone();
+        let incoming = r
+            .incoming
+            .iter()
+            .map(Self::cg_msg_from_proto)
+            .collect::<Result<Vec<_>, _>>()?;
+        let reply = self
+            .cg_call(DriverCommand::PumpRefresh {
+                session_id: r.session_id,
+                incoming,
+            })
+            .await?;
+        Self::cg_pump_reply_to_proto(reply, &sid)
     }
 
     /// 启动 CGGMP21 签名（0-based；signers 恰好 t 个——原生 t-of-n）。

@@ -133,9 +133,13 @@ public final class CggmpClusterSessionDriver {
         }
 
         // ---------- Phase 1: keygen（串行 start，统一循环） ----------
+        // t==n 走**非门限** keygen（vss_setup=None）：这是后续 key refresh 的
+        // 唯一可刷新形态；t<n 保持门限 keygen（签名只需 t 方在线）。
+        boolean nonThreshold = threshold == totalParties;
         List<CgPumpResult> keygenStates = new ArrayList<>(totalParties);
         for (int i = 0; i < totalParties; i++) {
-            CgPumpResult r = startKeygenWithRetry(i, sessionId, counter, totalParties, threshold);
+            CgPumpResult r = startKeygenWithRetry(
+                    i, sessionId, counter, totalParties, threshold, nonThreshold);
             if (!r.isSuccess()) {
                 return SetupOutcome.failure(
                         "keygen start party " + i + " failed: " + r.getError());
@@ -143,7 +147,7 @@ public final class CggmpClusterSessionDriver {
             keygenStates.add(r);
         }
         KeygenAuxRun keygenRun = pumpAllKeygenAux(
-                keygenStates, sessionId, allParties(totalParties), true, "keygen");
+                keygenStates, sessionId, allParties(totalParties), Phase.KEYGEN, "keygen");
         if (keygenRun.error != null) {
             return SetupOutcome.failure(keygenRun.error);
         }
@@ -164,16 +168,17 @@ public final class CggmpClusterSessionDriver {
                                 + " vs " + aggPk + ")");
             }
         }
-        log.info("CGGMP keygen done: session={}, n={}, t={}, aggPk={}",
-                sessionId, totalParties, threshold, aggPk);
+        log.info("CGGMP keygen done: session={}, n={}, t={}, mode={}, aggPk={}",
+                sessionId, totalParties, threshold,
+                nonThreshold ? "non-threshold(n-of-n, refreshable)" : "threshold(t-of-n)", aggPk);
 
         // ---------- Phase 2: aux（并发 start，统一循环） ----------
-        AuxStartRun auxStart = startAuxConcurrently(sessionId, counter, totalParties);
+        AuxStartRun auxStart = startConcurrently(sessionId, counter, totalParties, Phase.AUX);
         if (auxStart.error != null) {
             return SetupOutcome.failure(auxStart.error);
         }
         KeygenAuxRun auxRun = pumpAllKeygenAux(
-                auxStart.states, sessionId, allParties(totalParties), false, "aux");
+                auxStart.states, sessionId, allParties(totalParties), Phase.AUX, "aux");
         if (auxRun.error != null) {
             return SetupOutcome.failure(auxRun.error);
         }
@@ -191,6 +196,71 @@ public final class CggmpClusterSessionDriver {
             }
         }
         log.info("CGGMP setup complete: session={}, aggPk={}", sessionId, aggPk);
+        return SetupOutcome.success(aggPk);
+    }
+
+    /**
+     * 跑一次 key refresh（份额刷新：公钥不变，份额与 aux 全部重生成）。
+     *
+     * <p>仅支持**非门限**（n-of-n）钱包——门限份额（t&lt;n，或历史 threshold-
+     * keygen 的 t==n 份额）由引擎 fail-closed 拒绝（cggmp21 0.6.3 上游限制：
+     * Shamir 份额加零和随机量会改变 f(0)，刷新等于毁密钥）。</p>
+     *
+     * <p><b>失败重试语义</b>：刷新要求 n 方全部参与。若中途个别方失败，已完成的
+     * 方持有新份额、未完成方仍是旧份额（同一公钥、不再配对）——此时必须对
+     * **全体 n 方**用新的 counter 重跑一次 refresh（已刷新的方会再刷一次，
+     * 数学上仍收敛到同一公钥），不可只重试失败方。</p>
+     *
+     * @param sessionId            已完成 DKG 的会话 ID（钱包维度稳定值）
+     * @param counter              eid 防重放序号（每次刷新执行必须唯一）
+     * @param totalParties         n（= client 数）
+     * @param expectedPublicKeyHex 期望的聚合公钥（压缩 SEC1 hex）；非空时校验
+     *                             "刷新未改公钥"，不一致直接失败
+     * @return 成功时携带（不变的）聚合公钥
+     */
+    public SetupOutcome runRefresh(
+            String sessionId, int counter, int totalParties, String expectedPublicKeyHex) {
+        if (totalParties != partyClients.size()) {
+            throw new MpcProtocolException(
+                    MpcProtocolException.Reason.ILLEGAL_ARGUMENT,
+                    "totalParties=" + totalParties + " != driven clients=" + partyClients.size()
+                            + " — endpoint/party mismatch");
+        }
+
+        AuxStartRun start = startConcurrently(sessionId, counter, totalParties, Phase.REFRESH);
+        if (start.error != null) {
+            return SetupOutcome.failure(start.error);
+        }
+        KeygenAuxRun run = pumpAllKeygenAux(
+                start.states, sessionId, allParties(totalParties), Phase.REFRESH, "refresh");
+        if (run.error != null) {
+            return SetupOutcome.failure(run.error);
+        }
+        for (int i = 0; i < totalParties; i++) {
+            if (!run.states.get(i).isFinished()) {
+                return SetupOutcome.failure("refresh party " + i + " not finished");
+            }
+        }
+        String aggPk = run.states.get(0).getAggregatePublicKey();
+        if (aggPk == null || aggPk.isEmpty()) {
+            return SetupOutcome.failure("refresh produced empty aggregate public key");
+        }
+        for (int i = 1; i < totalParties; i++) {
+            String pki = run.states.get(i).getAggregatePublicKey();
+            if (!aggPk.equals(pki)) {
+                return SetupOutcome.failure(
+                        "refresh agg pubkey mismatch party " + i + " (got " + pki
+                                + " vs " + aggPk + ")");
+            }
+        }
+        if (expectedPublicKeyHex != null && !expectedPublicKeyHex.isEmpty()
+                && !expectedPublicKeyHex.equalsIgnoreCase(aggPk)) {
+            // 公钥必须逐字节不变——这是 key refresh 的正确性不变量
+            return SetupOutcome.failure(
+                    "refresh changed aggregate public key: expected " + expectedPublicKeyHex
+                            + ", got " + aggPk);
+        }
+        log.info("CGGMP refresh done: session={}, n={}, aggPk={}", sessionId, totalParties, aggPk);
         return SetupOutcome.success(aggPk);
     }
 
@@ -286,33 +356,45 @@ public final class CggmpClusterSessionDriver {
     // ============================================================
 
     private CgPumpResult startKeygenWithRetry(
-            int partyIdx, String sessionId, int counter, int n, int t) {
-        CgPumpResult r = partyClients.get(partyIdx).startKeygen(sessionId, counter, partyIdx, n, t);
+            int partyIdx, String sessionId, int counter, int n, int t, boolean nonThreshold) {
+        CgPumpResult r = partyClients.get(partyIdx)
+                .startKeygen(sessionId, counter, partyIdx, n, t, nonThreshold);
         if (!r.isSuccess() && isTransportGlitch(r.getError())) {
             log.warn("startKeygen party {} transport glitch ({}), retry once",
                     partyIdx, r.getError());
-            r = partyClients.get(partyIdx).startKeygen(sessionId, counter, partyIdx, n, t);
+            r = partyClients.get(partyIdx)
+                    .startKeygen(sessionId, counter, partyIdx, n, t, nonThreshold);
         }
         return r;
     }
 
     /**
-     * aux 各方并发 start（每方重试一次传输抖动）。
+     * aux / refresh 各方并发 start（每方重试一次传输抖动）。
+     *
+     * <p>并发动机：两个阶段都包含 Paillier 安全素数生成（每方数十秒），串行
+     * 叠加会触发连接空闲断连（30s idle）；并发 = 总时长 max 而非 sum，且连接
+     * 全程活跃（端口自集群 E2E 测试，勿随意改回串行）。</p>
      *
      * @return 全部成功时携带 states；任一失败时 {@code error != null}
      */
-    private AuxStartRun startAuxConcurrently(String sessionId, int counter, int n) {
-        ExecutorService exec = Executors.newFixedThreadPool(n, daemonThreadFactory("cg-aux-start"));
+    private AuxStartRun startConcurrently(
+            String sessionId, int counter, int n, Phase phase) {
+        String prefix = phase == Phase.AUX ? "cg-aux-start" : "cg-refresh-start";
+        ExecutorService exec = Executors.newFixedThreadPool(n, daemonThreadFactory(prefix));
         try {
             List<Future<CgPumpResult>> futures = new ArrayList<>(n);
             for (int i = 0; i < n; i++) {
                 final int idx = i;
                 futures.add(exec.submit(() -> {
-                    CgPumpResult r = partyClients.get(idx).startAux(sessionId, counter, idx, n);
+                    CgPumpResult r = phase == Phase.AUX
+                            ? partyClients.get(idx).startAux(sessionId, counter, idx, n)
+                            : partyClients.get(idx).startRefresh(sessionId, counter, idx, n);
                     if (!r.isSuccess() && isTransportGlitch(r.getError())) {
-                        log.warn("startAux party {} transport glitch ({}), retry once "
-                                + "(idempotent guard on engine)", idx, r.getError());
-                        r = partyClients.get(idx).startAux(sessionId, counter, idx, n);
+                        log.warn("start{} party {} transport glitch ({}), retry once "
+                                + "(idempotent guard on engine)", phase.label, idx, r.getError());
+                        r = phase == Phase.AUX
+                                ? partyClients.get(idx).startAux(sessionId, counter, idx, n)
+                                : partyClients.get(idx).startRefresh(sessionId, counter, idx, n);
                     }
                     return r;
                 }));
@@ -323,12 +405,15 @@ public final class CggmpClusterSessionDriver {
                 try {
                     r = futures.get(i).get(AUX_START_WAIT_SECONDS, TimeUnit.SECONDS);
                 } catch (Exception e) {
-                    log.error("startAux party {} await failed: {}", i, e.toString());
-                    return AuxStartRun.failure("aux start party " + i + " await failed: " + e);
+                    log.error("start{} party {} await failed: {}", phase.label, i, e.toString());
+                    return AuxStartRun.failure(
+                            phase.label.toLowerCase() + " start party " + i + " await failed: " + e);
                 }
                 if (!r.isSuccess()) {
-                    log.error("startAux party {} failed: {}", i, r.getError());
-                    return AuxStartRun.failure("aux start party " + i + " failed: " + r.getError());
+                    log.error("start{} party {} failed: {}", phase.label, i, r.getError());
+                    return AuxStartRun.failure(
+                            phase.label.toLowerCase() + " start party " + i + " failed: "
+                                    + r.getError());
                 }
                 states.add(r);
             }
@@ -364,8 +449,8 @@ public final class CggmpClusterSessionDriver {
             List<CgPumpResult> initial,
             String sessionId,
             int[] parties,
-            boolean isKeygen,
-            String phase) {
+            Phase phase,
+            String phaseName) {
         List<CgPumpResult> states = initial;
         for (int round = 0; round < MAX_PUMP_ROUNDS; round++) {
             boolean allDone = true;
@@ -383,7 +468,7 @@ public final class CggmpClusterSessionDriver {
                 }
                 for (CgRelayMessageDto m : st.getOutgoing()) {
                     if (!coordinatorClient.publishRelay(m)) {
-                        return KeygenAuxRun.failure(phase + ": publish failed sender="
+                        return KeygenAuxRun.failure(phaseName + ": publish failed sender="
                                 + m.getSenderIndex());
                     }
                 }
@@ -401,18 +486,28 @@ public final class CggmpClusterSessionDriver {
                 if (incoming == null) {
                     incoming = new ArrayList<>();
                 }
-                CgPumpResult r = isKeygen
-                        ? partyClients.get(partyIdx).pumpKeygen(sessionId, incoming)
-                        : partyClients.get(partyIdx).pumpAux(sessionId, incoming);
+                CgPumpResult r;
+                switch (phase) {
+                    case KEYGEN:
+                        r = partyClients.get(partyIdx).pumpKeygen(sessionId, incoming);
+                        break;
+                    case AUX:
+                        r = partyClients.get(partyIdx).pumpAux(sessionId, incoming);
+                        break;
+                    case REFRESH:
+                    default:
+                        r = partyClients.get(partyIdx).pumpRefresh(sessionId, incoming);
+                        break;
+                }
                 if (!r.isSuccess()) {
                     return KeygenAuxRun.failure(
-                            phase + ": pump party " + partyIdx + " failed: " + r.getError());
+                            phaseName + ": pump party " + partyIdx + " failed: " + r.getError());
                 }
                 next.add(r);
             }
             states = next;
         }
-        return KeygenAuxRun.failure(phase + " stuck after " + MAX_PUMP_ROUNDS
+        return KeygenAuxRun.failure(phaseName + " stuck after " + MAX_PUMP_ROUNDS
                 + " rounds;" + renderKeygenAuxDiagnostics(states, parties));
     }
 
@@ -557,6 +652,19 @@ public final class CggmpClusterSessionDriver {
         public String getError() { return error; }
         public String getRHex() { return rHex; }
         public String getSHex() { return sHex; }
+    }
+
+    /** pump/start 阶段（决定调用哪组 Cg* RPC；label 用于日志与错误前缀）。 */
+    private enum Phase {
+        KEYGEN("keygen"),
+        AUX("aux"),
+        REFRESH("refresh");
+
+        final String label;
+
+        Phase(String label) {
+            this.label = label;
+        }
     }
 
     /** pump 循环返回值（error == null 表示成功）。 */

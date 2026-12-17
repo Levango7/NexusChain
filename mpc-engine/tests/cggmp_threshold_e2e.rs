@@ -138,6 +138,7 @@ fn cggmp_threshold_e2e_3_of_3_keygen_2_sign() {
                     i: i as u16,
                     n: n as u16,
                     t,
+                    non_threshold: false,
                 })
                 .unwrap_or_else(|e| panic!("start keygen node {i}: {e}"));
             expect_pump(reply, "keygen initial")
@@ -195,6 +196,26 @@ fn cggmp_threshold_e2e_3_of_3_keygen_2_sign() {
             matches!(reply, DriverReply::ShareAssembled),
             "node {i} assemble failed: {reply:?}"
         );
+    }
+
+    // ---------- Phase 3.5: 门限份额的 refresh 必须被拒绝（fail-closed） ----------
+    // cggmp21 0.6.3 的 key refresh 只支持非门限份额：门限份额（Shamir 分享）
+    // 加零和随机量会改变 f(0)（公钥），刷新等于把份额刷废——引擎必须显式
+    // 拒绝，而不是"刷出一个不同公钥的份额"。
+    let reply = cluster.nodes[0]
+        .call(DriverCommand::StartRefresh {
+            session_id: sid.into(),
+            counter: 0,
+            i: 0,
+            n: n as u16,
+        })
+        .expect("start refresh call");
+    match reply {
+        DriverReply::Error { message } => assert!(
+            message.contains("general-threshold"),
+            "threshold share refresh must be rejected with a general-threshold reason, got: {message}"
+        ),
+        other => panic!("threshold share refresh must be rejected, got {other:?}"),
     }
 
     // ---------- Phase 4: 2-of-3 签名（signers = [0,1]，恰好 t 方） ----------

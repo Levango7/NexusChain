@@ -44,15 +44,16 @@ use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use cggmp21::generic_ec::{NonZero, Point, Scalar};
-use cggmp21::key_share::{Validate, ValidateFromParts};
+use cggmp21::key_share::{AnyKeyShare, Validate, ValidateFromParts};
 use cggmp21::security_level::SecurityLevel128;
 use cggmp21::signing::DataToSign;
 use cggmp21::supported_curves::Secp256k1;
 use cggmp21::{IncompleteKeyShare, KeyShare};
 
 use crate::cggmp::{
-    aux_info_state_machine, keygen_state_machine, pump, sign_state_machine, CgAuxMsg, CgKeygenMsg,
-    CgMessage, CgRegistry, CgSignMsg,
+    aux_info_state_machine, keygen_nt_state_machine, keygen_state_machine, pump,
+    refresh_state_machine, sign_state_machine, CgAuxMsg, CgKeygenMsg, CgKeygenNtMsg, CgMessage,
+    CgRefreshMsg, CgRegistry, CgSignMsg,
 };
 
 // =========================================================================
@@ -63,12 +64,15 @@ use crate::cggmp::{
 #[derive(Debug)]
 pub enum DriverCommand {
     /// 初始化 keygen 状态机并跑首轮（i/n/t 0-based；t 为门限——签名方数）。
+    /// `non_threshold=true` 时走非门限（n-of-n）keygen——份额可被 StartRefresh
+    /// 刷新；此时 `t` 被忽略（非门限份额的 min_signers 恒为 n）。
     StartKeygen {
         session_id: String,
         counter: u32,
         i: u16,
         n: u16,
         t: u16,
+        non_threshold: bool,
     },
     /// 驱动 keygen（喂入协调器转来的消息）。
     PumpKeygen {
@@ -89,6 +93,21 @@ pub enum DriverCommand {
     },
     /// 合成完整份额（core + aux → KeyShare）。
     AssembleShare { session_id: String },
+    /// 初始化 key refresh 状态机并跑首轮（份额刷新：公钥不变、份额/aux 重生成）。
+    /// 前置：session 已有完整 KeyShare 且为**非门限**份额（vss_setup=None，
+    /// min_signers==n）；门限份额（t<n）fail-closed 拒绝——上游 key_refresh
+    /// 不支持 general-threshold 份额。
+    StartRefresh {
+        session_id: String,
+        counter: u32,
+        i: u16,
+        n: u16,
+    },
+    /// 驱动 key refresh。
+    PumpRefresh {
+        session_id: String,
+        incoming: Vec<CgMessage>,
+    },
     /// 初始化 sign 状态机并跑首轮（signers 为签名方在 keygen 时的原始索引；
     /// i 为本方在**本批签名方**中的 0-based 序号；message_hash 32 字节）。
     StartSign {
@@ -259,7 +278,8 @@ impl DriverInner {
                 i,
                 n,
                 t,
-            } => self.start_keygen(&session_id, counter, i, n, t),
+                non_threshold,
+            } => self.start_keygen(&session_id, counter, i, n, t, non_threshold),
             DriverCommand::PumpKeygen {
                 session_id,
                 incoming,
@@ -275,6 +295,16 @@ impl DriverInner {
                 incoming,
             } => self.pump_protocol(&session_id, incoming, Protocol::Aux),
             DriverCommand::AssembleShare { session_id } => self.assemble_share(&session_id),
+            DriverCommand::StartRefresh {
+                session_id,
+                counter,
+                i,
+                n,
+            } => self.start_refresh(&session_id, counter, i, n),
+            DriverCommand::PumpRefresh {
+                session_id,
+                incoming,
+            } => self.pump_protocol(&session_id, incoming, Protocol::Refresh),
             DriverCommand::StartSign {
                 session_id,
                 counter,
@@ -298,7 +328,22 @@ impl DriverInner {
 
     // ---- keygen ----
 
-    fn start_keygen(&mut self, sid: &str, counter: u32, i: u16, n: u16, t: u16) -> DriverReply {
+    fn start_keygen(
+        &mut self,
+        sid: &str,
+        counter: u32,
+        i: u16,
+        n: u16,
+        t: u16,
+        non_threshold: bool,
+    ) -> DriverReply {
+        // 非门限 keygen 的语义是 n-of-n——t 必须等于 n（否则调用方传参自相矛盾，
+        // 静默按 n-of-n 处理会让 t-of-n 的钱包退化成"必须全体在线"）。
+        if non_threshold && t != n {
+            return Self::err(format!(
+                "start_keygen {sid}: non_threshold requires t == n (got t={t}, n={n})"
+            ));
+        }
         // 持久化读守卫（PLAN-cggmp-keyshare-persistence §3.4）：进程重启后同
         // session 重入——盘上已有产物则恢复进 registry 并幂等返回，绝不重跑
         // DKG 覆盖既有份额。解码失败 = 篡改/截断/错密钥 → fail-closed 硬错误。
@@ -306,6 +351,27 @@ impl DriverInner {
             match self.load_persisted_shares(sid, &ctx) {
                 Ok(restored) => {
                     if restored {
+                        // 形态一致性守卫（key refresh 的前置）：盘上份额的
+                        // keygen 形态必须与本次请求一致——vss_setup 是唯一
+                        // 权威标记（非门限 keygen 不写 VSS 设置）。不一致时
+                        // 若静默返回 finished，Java 会把门限份额当成可刷新
+                        // 份额登记，后续 refresh 直接毁掉密钥（refresh 只对
+                        // 非门限份额保公钥不变）。
+                        match self.persisted_share_nt(sid) {
+                            Ok(Some(actual)) if actual != non_threshold => {
+                                return Self::err(format!(
+                                    "start_keygen {sid}: persisted share mode mismatch — \
+                                     requested {}, share is {} (use a fresh session_id \
+                                     to change keygen mode)",
+                                    keygen_mode_label(non_threshold),
+                                    keygen_mode_label(actual),
+                                ));
+                            }
+                            Ok(_) => {}
+                            Err(e) => {
+                                return Self::err(format!("start_keygen {sid}: mode check: {e}"));
+                            }
+                        }
                         // 恢复成功：finished 即回（keygen_state 保持 None——
                         // 调用方拿到 finished 直接进入下一阶段）
                         let agg = match self.registry.with(sid, |s| {
@@ -327,22 +393,37 @@ impl DriverInner {
             }
         }
         let r = self.registry.with(sid, |s| {
-            if s.keygen_state.is_some() {
-                // 幂等：已初始化则不重建（防 eid 漂移——同 counter 才是同一执行）
+            // 幂等：已初始化则不重建（防 eid 漂移——同 counter 才是同一执行）
+            if s.keygen_state.is_some() || s.keygen_nt_state.is_some() {
                 return Ok(());
             }
-            s.keygen_state = Some(Box::new(keygen_state_machine(sid, counter, i, n, t)));
+            if non_threshold {
+                s.keygen_nt_state = Some(Box::new(keygen_nt_state_machine(sid, counter, i, n)));
+            } else {
+                s.keygen_state = Some(Box::new(keygen_state_machine(sid, counter, i, n, t)));
+            }
             Ok(())
         });
-        if let Err(e) = r.and_then(|inner| match inner {
-            Ok(v) => Ok(v),
-            Err(e) => Err(e),
-        }) {
+        if let Err(e) = r.and_then(|inner| inner) {
             return Self::err(format!("start_keygen {sid}: {e}"));
         }
         self.ctxs
             .insert(sid.to_string(), SessionCtx { my_index: i });
         self.pump_protocol(sid, vec![], Protocol::Keygen)
+    }
+
+    /// 已恢复份额的 keygen 形态（`true` = 非门限 n-of-n）。
+    ///
+    /// key-share 0.6 以 `vss_setup` 区分两种 keygen：非门限 keygen 不写 VSS
+    /// 设置（`None`），threshold keygen 恒写 `Some(VssSetup{min_signers:t,..})`。
+    /// 这是**唯一权威标记**（min_signers 在 t==n 时两种形态相同，无法区分）。
+    fn persisted_share_nt(&self, sid: &str) -> eyre::Result<Option<bool>> {
+        self.registry.with(sid, |s| {
+            s.key_share
+                .as_ref()
+                .map(|k| k.core.vss_setup.is_none())
+                .or_else(|| s.core_share.as_ref().map(|c| c.vss_setup.is_none()))
+        })
     }
 
     /// 从盘上恢复 CGGMP21 产物进 registry（存在才恢复；都不存在 = Ok(false)）。
@@ -472,11 +553,15 @@ impl DriverInner {
                 |s| -> eyre::Result<(Vec<CgMessage>, bool, Option<ProdKind>)> {
                     match proto {
                         Protocol::Keygen => {
-                            let Some(sm) = s.keygen_state.as_mut() else {
+                            // 两种 keygen 形态共用同一套产物处理，仅状态机/消息
+                            // 类型不同（threshold vs non-threshold）。
+                            let (out, fin, output) = if let Some(sm) = s.keygen_state.as_mut() {
+                                pump::<_, CgKeygenMsg>(sm.as_mut(), &incoming, my)?
+                            } else if let Some(sm) = s.keygen_nt_state.as_mut() {
+                                pump::<_, CgKeygenNtMsg>(sm.as_mut(), &incoming, my)?
+                            } else {
                                 return Err(eyre::eyre!("keygen not started for {sid}"));
                             };
-                            let (out, fin, output) =
-                                pump::<_, CgKeygenMsg>(sm.as_mut(), &incoming, my)?;
                             if let Some(res) = output {
                                 let core = res.map_err(|e| eyre::eyre!("keygen failed: {e:?}"))?;
                                 // 写钩子（PLAN-cggmp-keyshare-persistence §3.4）：
@@ -503,6 +588,7 @@ impl DriverInner {
                                 }
                                 s.core_share = Some(core);
                                 s.keygen_state = None; // 完成：释放状态机
+                                s.keygen_nt_state = None;
                             }
                             Ok((out, fin, None))
                         }
@@ -533,22 +619,112 @@ impl DriverInner {
                             }
                             Ok((out, fin, None))
                         }
+                        Protocol::Refresh => {
+                            // 先结束状态机借用：输出分支要修改 registry（失败路径
+                            // 需释放状态机以允许换 counter 重跑）。
+                            let (out, fin, output) = {
+                                let Some(sm) = s.refresh_state.as_mut() else {
+                                    return Err(eyre::eyre!("refresh not started for {sid}"));
+                                };
+                                pump::<_, CgRefreshMsg>(sm.as_mut(), &incoming, my)?
+                            };
+                            if let Some(res) = output {
+                                // 无论成败都先释放状态机：失败时调用方会用新 counter
+                                // 重跑全体（幂等守卫按 counter 区分，不会困在死机上）。
+                                s.refresh_state = None;
+                                s.refresh_counter = None;
+                                let new_share =
+                                    res.map_err(|e| eyre::eyre!("refresh failed: {e:?}"))?;
+                                // 公钥不变是 key refresh 的正确性不变量——不等即
+                                // 拒绝落盘（宁可报错也不写坏一份"新份额"）
+                                let old_pk = s
+                                    .key_share
+                                    .as_ref()
+                                    .map(|k| point_hex(&k.core.shared_public_key));
+                                let new_pk = point_hex(&new_share.core.shared_public_key);
+                                if old_pk.as_deref() != Some(new_pk.as_str()) {
+                                    return Err(eyre::eyre!(
+                                        "refresh changed aggregate public key \
+                                         ({old_pk:?} -> {new_pk}) — refusing to persist"
+                                    ));
+                                }
+                                // 刷新产物仍须是非门限份额——否则下一次刷新会
+                                // 破坏 f(0)（门限份额不支持 refresh）
+                                if new_share.core.vss_setup.is_some() {
+                                    return Err(eyre::eyre!(
+                                        "refresh produced a threshold share (vss_setup present) \
+                                         — refusing to persist"
+                                    ));
+                                }
+                                // 写钩子（fail-closed）：新份额原子覆盖 keyshare.bin
+                                // 成功后才替换 registry——旧份额随文件被 rename 覆盖失效。
+                                if let Some(st) = &storage {
+                                    let plaintext = crate::cggmp::encode_key_share(&new_share)
+                                        .map_err(|e| {
+                                            eyre::eyre!("refreshed keyshare encode: {e}")
+                                        })?;
+                                    crate::persistence::persist_cggmp_blob(
+                                        sid,
+                                        "keyshare",
+                                        &st.base_dir,
+                                        &plaintext,
+                                        &st.key,
+                                        st.key_version,
+                                    )
+                                    .map_err(|e| {
+                                        eyre::eyre!(
+                                            "refreshed keyshare persist failed (fail-closed): {e}"
+                                        )
+                                    })?;
+                                    // keygen 中间产物（旧秘密份额）随刷新失效——
+                                    // 删除，避免重启后把陈旧 core 恢复进 registry
+                                    if let Err(e) = crate::persistence::delete_cggmp_blob(
+                                        sid,
+                                        "incomplete",
+                                        &st.base_dir,
+                                    ) {
+                                        tracing::warn!(
+                                            session_id = %sid,
+                                            "stale incomplete share cleanup failed: {e}"
+                                        );
+                                    }
+                                }
+                                s.key_share = Some(new_share);
+                                s.core_share = None; // 旧秘密份额不再保留
+                                s.aux_info = None; // 旧 aux 已随刷新失效
+                            }
+                            Ok((out, fin, None))
+                        }
                     }
                 },
             )
             .and_then(|inner| inner);
         match r {
             Ok((outgoing, finished, prod)) => {
-                // keygen 完成时导出聚合公钥（core_share 的 shared_public_key）
-                let pk_hex = if finished && proto == Protocol::Keygen {
-                    self.registry
-                        .with(sid, |s| {
-                            s.core_share
-                                .as_ref()
-                                .map(|c| point_hex(&c.shared_public_key))
-                        })
-                        .ok()
-                        .flatten()
+                // keygen 完成导出聚合公钥；refresh 完成导出（不变的）聚合公钥，
+                // 供调用方核对"刷新未改公钥"。
+                let pk_hex = if finished {
+                    match proto {
+                        Protocol::Keygen => self
+                            .registry
+                            .with(sid, |s| {
+                                s.core_share
+                                    .as_ref()
+                                    .map(|c| point_hex(&c.shared_public_key))
+                            })
+                            .ok()
+                            .flatten(),
+                        Protocol::Refresh => self
+                            .registry
+                            .with(sid, |s| {
+                                s.key_share
+                                    .as_ref()
+                                    .map(|k| point_hex(&k.core.shared_public_key))
+                            })
+                            .ok()
+                            .flatten(),
+                        Protocol::Aux | Protocol::Sign => None,
+                    }
                 } else {
                     None
                 };
@@ -714,6 +890,104 @@ impl DriverInner {
         }
     }
 
+    // ---- key refresh ----
+
+    /// 份额刷新（R1 方案：标准 key refresh——公钥不变，仅 n-of-n 钱包）。
+    ///
+    /// 前置（全部 fail-closed）：
+    /// 1. session 已有完整 `KeyShare`（registry 或盘上恢复）；
+    /// 2. 份额是**非门限**形态（`vss_setup = None`）——门限份额明确拒绝：
+    ///    cggmp21 0.6.3 的 refresh 以零和随机量重随机化**加法**份额，Shamir
+    ///    门限份额（t<n，甚至 threshold-keygen 的 t==n）会被改掉 f(0)——
+    ///    公钥变化/份额报废，故上游文档写明不支持 general-threshold 份额；
+    /// 3. i/n 与份额一致（防端点/索引错配导致消息归属错乱）。
+    fn start_refresh(&mut self, sid: &str, counter: u32, i: u16, n: u16) -> DriverReply {
+        // 读守卫：registry 缺 key_share 时从盘上恢复——重启后刷新是合法路径
+        let have_key_share = match self.registry.with(sid, |s| s.key_share.is_some()) {
+            Ok(v) => v,
+            Err(e) => return Self::err(format!("start_refresh {sid}: {e}")),
+        };
+        if !have_key_share {
+            if let Some(ctx) = self.storage.clone() {
+                match crate::persistence::load_cggmp_blob(
+                    sid,
+                    "keyshare",
+                    &ctx.base_dir,
+                    Some(&ctx),
+                ) {
+                    Err(e) => return Self::err(format!("start_refresh {sid}: restore: {e}")),
+                    Ok(Some((_, plaintext))) => match crate::cggmp::decode_key_share(&plaintext) {
+                        Ok(share) => {
+                            if let Err(e) = self.registry.with(sid, |s| {
+                                s.key_share = Some(share);
+                            }) {
+                                return Self::err(format!("start_refresh {sid}: {e}"));
+                            }
+                        }
+                        Err(e) => {
+                            return Self::err(format!(
+                                "start_refresh {sid}: persisted keyshare invalid: {e}"
+                            ))
+                        }
+                    },
+                    Ok(None) => {}
+                }
+            }
+        }
+        let r = self
+            .registry
+            .with(sid, |s| -> eyre::Result<()> {
+                let Some(share) = s.key_share.as_ref() else {
+                    return Err(eyre::eyre!(
+                        "start_refresh {sid}: key_share missing (run DKG first)"
+                    ));
+                };
+                if share.core.vss_setup.is_some() {
+                    return Err(eyre::eyre!(
+                        "start_refresh {sid}: share is general-threshold (vss_setup present, \
+                         min_signers={}) — cggmp21 0.6.3 key refresh supports non-threshold \
+                         (n-of-n) shares only; t<n wallets must be re-created with threshold=n",
+                        share.min_signers()
+                    ));
+                }
+                if usize::from(n) != share.core.public_shares.len() {
+                    return Err(eyre::eyre!(
+                        "start_refresh {sid}: n mismatch — share has {} parties, request n={n}",
+                        share.core.public_shares.len()
+                    ));
+                }
+                if share.core.i != i {
+                    return Err(eyre::eyre!(
+                        "start_refresh {sid}: party index mismatch — share belongs to {}, request i={i}",
+                        share.core.i
+                    ));
+                }
+                // 幂等 vs 重建：
+                //   * 同 counter = 同一次刷新执行的传输重试 → 幂等返回（重建会
+                //     让本方回到第 1 轮，与已推进的对端轮次错位）；
+                //   * 新 counter = 上一轮中途失败后的全体重跑 → 丢弃旧状态机，
+                //     按新 eid 重建（旧机已 Exhausted 或停在半路，不可复用）。
+                if s.refresh_state.is_some() {
+                    if s.refresh_counter == Some(counter) {
+                        return Ok(());
+                    }
+                    s.refresh_state = None;
+                }
+                let share_static: &'static KeyShare<Secp256k1> =
+                    Box::leak(Box::new(share.clone()));
+                s.refresh_state = Some(Box::new(refresh_state_machine(sid, counter, share_static)));
+                s.refresh_counter = Some(counter);
+                Ok(())
+            })
+            .and_then(|inner| inner);
+        if let Err(e) = r {
+            return Self::err(format!("start_refresh: {e}"));
+        }
+        self.ctxs
+            .insert(sid.to_string(), SessionCtx { my_index: i });
+        self.pump_protocol(sid, vec![], Protocol::Refresh)
+    }
+
     // ---- 验签 ----
 
     fn verify_signature(
@@ -750,7 +1024,7 @@ impl DriverInner {
         // 闭包直接构造 DriverReply（非 Result）——with 外层是 Result<DriverReply>，
         // 不能 flatten（那是 Result<Result<..>> 的方法）。
         let r = self.registry.with(sid, |s| DriverReply::Status {
-            has_keygen_state: s.keygen_state.is_some(),
+            has_keygen_state: s.keygen_state.is_some() || s.keygen_nt_state.is_some(),
             has_aux_state: s.aux_state.is_some(),
             has_sign_state: s.sign_state.is_some(),
             has_core_share: s.core_share.is_some(),
@@ -770,6 +1044,16 @@ enum Protocol {
     Keygen,
     Aux,
     Sign,
+    Refresh,
+}
+
+/// keygen 形态的日志/错误标签。
+fn keygen_mode_label(non_threshold: bool) -> &'static str {
+    if non_threshold {
+        "non-threshold (n-of-n)"
+    } else {
+        "threshold (t-of-n)"
+    }
 }
 
 /// pump 产物种类（当前仅 sign 产出需跨闭包传递）。
@@ -997,6 +1281,7 @@ mod tests {
                 i: 0,
                 n: 3,
                 t: 2,
+                non_threshold: false,
             })
             .expect("call");
         match reply {

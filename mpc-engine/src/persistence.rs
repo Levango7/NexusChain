@@ -390,6 +390,34 @@ pub(crate) fn persist_cggmp_blob(
     Ok(path)
 }
 
+/// 删除一个 CGGMP21 协议产物文件（kind 白名单同 `persist_cggmp_blob`）。
+///
+/// 用途：key refresh 成功后清理随刷新失效的 `incomplete`（旧秘密份额）。
+/// 文件不存在视为成功（幂等）；其它 IO 错误照常返回（调用方决定是否致命）。
+pub(crate) fn delete_cggmp_blob(
+    session_id: &str,
+    kind: &str,
+    base_dir: &std::path::Path,
+) -> eyre::Result<()> {
+    if kind != "incomplete" && kind != "keyshare" {
+        return Err(eyre!("cggmp delete: invalid kind '{kind}'"));
+    }
+    let path = cggmp_share_path(base_dir, session_id, kind);
+    match fs::remove_file(&path) {
+        Ok(()) => {
+            tracing::info!(
+                session_id = %session_id,
+                kind = kind,
+                path = %path.display(),
+                "cggmp stale blob deleted"
+            );
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(eyre!("cggmp delete: {}: {e}", path.display())),
+    }
+}
+
 /// 加载 CGGMP21 协议产物密文并解密。
 ///
 /// 密钥来源与写路径 `persist_cggmp_blob` 对称：写恒用调用方注入的
