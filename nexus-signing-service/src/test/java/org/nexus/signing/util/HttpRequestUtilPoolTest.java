@@ -37,6 +37,7 @@ class HttpRequestUtilPoolTest {
     private static final AtomicReference<String> LAST_METHOD = new AtomicReference<>();
     private static final AtomicReference<String> LAST_BODY = new AtomicReference<>();
     private static final AtomicReference<String> LAST_QUERY = new AtomicReference<>();
+    private static final AtomicReference<String> LAST_CONTENT_TYPE = new AtomicReference<>();
 
     @BeforeAll
     static void start() throws Exception {
@@ -44,6 +45,7 @@ class HttpRequestUtilPoolTest {
         server.createContext("/sendNonce", exchange -> {
             LAST_METHOD.set(exchange.getRequestMethod());
             LAST_QUERY.set(exchange.getRequestURI().getQuery());
+            LAST_CONTENT_TYPE.set(exchange.getRequestHeaders().getFirst("Content-Type"));
             byte[] body;
             try (InputStream in = exchange.getRequestBody()) {
                 body = in.readAllBytes();
@@ -78,6 +80,25 @@ class HttpRequestUtilPoolTest {
         assertEquals("pubkeyhash=def", LAST_BODY.get());
         assertTrue(first.contains("pubkeyhash=abc"), "首次响应应回显请求体");
         assertTrue(second.contains("pubkeyhash=def"), "复用连接后响应应回显请求体");
+    }
+
+    /**
+     * 2026-12-18 真实链联调回归：URLConnection → HttpClient 重构后丢掉了 JDK 隐式的
+     * 表单 Content-Type，节点 {@code @RequestParam} 直接回「Missing parameter」，
+     * 表现为提现永远 nonce_fetch_failed。此断言钉死该请求头，防止再次静默丢失。
+     */
+    @Test
+    @DisplayName("sendPost：必须带 application/x-www-form-urlencoded（节点 @RequestParam 依赖）")
+    void sendPost_sendsFormContentType() {
+        String url = "http://127.0.0.1:" + port + "/sendNonce";
+        HttpRequestUtil.sendPost(url, "pubkeyhash=abc");
+
+        String ct = LAST_CONTENT_TYPE.get();
+        assertNotNull(ct, "缺少 Content-Type 时节点会回 Missing parameter");
+        assertTrue(ct.startsWith("application/x-www-form-urlencoded"),
+                "Content-Type 必须是表单类型，实际为: " + ct);
+        assertTrue(ct.toLowerCase().contains("charset=utf-8"),
+                "需显式 UTF-8，避免节点按容器默认编码解析: " + ct);
     }
 
     @Test

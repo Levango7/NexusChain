@@ -59,11 +59,19 @@ public class HttpRequestUtil {
     }
 
     /**
-     * 发送 POST 请求（表单体，无 Content-Type，与改造前
-     * {@code URLConnection} 行为一致）。
+     * 发送 POST 请求（表单体）。
+     *
+     * <p><b>必须显式带 {@code application/x-www-form-urlencoded}</b>（2026-12-18 真实链联调实证）：
+     * 改造前的 {@link java.net.URLConnection} 在 {@code doOutput=true} 时由 JDK 隐式补上该
+     * Content-Type，节点侧 {@code @RequestParam} 才能从 body 取到参数；改用
+     * {@link java.net.http.HttpClient} 后该隐式头消失，节点直接回
+     * {@code 400 {"Code":4000,"message":"Missing parameter: pubkeyhash"}}，
+     * 表现为 signing 侧 {@code nonce_fetch_failed} → 502，提现永远到不了链。
+     * 本方法只被 {@code NodeController} 的 {@code /sendNonce}、{@code /sendTransaction}
+     * 使用，两者都是表单端点，故在方法内统一补头。</p>
      *
      * @param url   完整地址
-     * @param param 请求体字符串
+     * @param param 请求体字符串（{@code k=v} 形式）
      * @return 响应体；失败时返回统一错误 JSON
      */
     public static String sendPost(String url, String param) {
@@ -71,6 +79,7 @@ public class HttpRequestUtil {
                 .timeout(Duration.ofMillis(READ_TIMEOUT_MS))
                 .header("accept", "*/*")
                 .header("user-agent", USER_AGENT)
+                .header("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
                 .method("POST",
                         HttpRequest.BodyPublishers.ofString(
                                 param == null ? "" : param, StandardCharsets.UTF_8))
