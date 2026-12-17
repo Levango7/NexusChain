@@ -134,6 +134,15 @@ nexus-signing-service:
   # 提供（部署前注入 mTLS CA/客户端证书，见 SECRET-MANAGEMENT.md）。
   extraEnv:
     NEX_MPC_TRANSPORT_GRPC: "true"
+    # 2026-12-18（prod 部署阻断项）：Java P2P 传输层**自身**的 mTLS。此前只设了上面这个
+    # 开关、没配 transport.tls.* ⇒ MpcTransportGrpcServer 在 use-plaintext=false 下
+    # 回退明文，生产会静默监听起来一个 50052 明文 gRPC 口（只在日志留一行 ERROR）。
+    # 代码侧已改为 fail-closed：缺这三项直接拒绝启动；本处补齐让 prod 能正常起。
+    # 证书复用 nexus-mpc-certs（下方 extraVolumes 挂载到 /etc/mpc/certs）——P2P 场景
+    # 每个节点既是客户端也是服务端，同一份节点证书两用（与 engine 客户端那三项一致）。
+    NEX_MPC_TRANSPORT_TLS_TRUST_CERT: "/etc/mpc/certs/ca/CA.pem"
+    NEX_MPC_TRANSPORT_TLS_CLIENT_CERT: "/etc/mpc/certs/node-A/cert.pem"
+    NEX_MPC_TRANSPORT_TLS_CLIENT_KEY: "/etc/mpc/certs/node-A/key.pem"
     NEX_MPC_ENGINE_ENDPOINTS: "mpc-engine-0.mpc-engine-headless:50051,mpc-engine-1.mpc-engine-headless:50051,mpc-engine-2.mpc-engine-headless:50051"
     NEX_MPC_ENGINE_TLS_TRUST_CERT: "/etc/mpc/certs/ca/CA.pem"
     NEX_MPC_ENGINE_TLS_CLIENT_CERT: "/etc/mpc/certs/node-A/cert.pem"
