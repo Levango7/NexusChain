@@ -34,6 +34,7 @@ import {
   signApproverJwt,
 } from "./walletProxy.js";
 import { parseBlockHeight, parseListLimit } from "./params.js";
+import type { AddressResponseField } from "./contracts.js";
 
 /** 服务监听端口 */
 const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
@@ -199,11 +200,12 @@ app.get("/api/address/:addr", async (req: Request, res: Response) => {
     console.warn("获取地址交易数失败，降级返回 null:", txCountResult.reason);
   }
 
-  res.json({
+  const payload = {
     address,
     balance: balanceResult.value,
     txCount: txCountResult.status === "fulfilled" ? txCountResult.value : null,
-  });
+  } satisfies Record<AddressResponseField, unknown>;
+  res.json(payload);
 });
 
 // ---- 路由：合约 ----
