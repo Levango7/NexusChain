@@ -172,6 +172,9 @@ jobs:
           # -strict 严格模式：未知字段报错（捕获 Helm 与静态清单字段漂移）
           # -kubernetes-version 指定目标集群版本
           # -ignore-missing-schemas 容忍 CRD（如 SealedSecret）未在本地定义
+          # 显式声明：deploy/istio/ **不在**本校验范围内——Issue #734 裁决 C
+          # 已将其冻结（设计资产，未接入任何部署流水线）。若未来把 istio
+          # 清单纳入 kubeconform / Helm 渲染链，须先解除冻结并同步修改本步骤。
           kubeconform -strict -kubernetes-version 1.28.0 -ignore-missing-schemas deploy/k8s/*.yml
 
       # P2-C3: 用 diff -u 做 Helm 渲染产物与静态清单的实际 YAML 对比。
