@@ -88,6 +88,30 @@ public class MpcApprovalPolicyTest {
     }
 
     @Test
+    public void testWhitelistIsCaseInsensitive() {
+        // EVM 地址 checksum 大小写不敏感：登记大小写混合，查询小写也必须命中
+        policy.addToWhitelist("0xAbCdEf0123456789aBcDeF0123456789AbCdEf01");
+        assertTrue(policy.isAddressWhitelisted("0xabcdef0123456789abcdef0123456789abcdef01"));
+        assertTrue(policy.isAddressWhitelisted("0xABCDEF0123456789ABCDEF0123456789ABCDEF01"));
+    }
+
+    @Test
+    public void testWhitelistDelegatesToStore() {
+        // prod 语义：白名单权威在存储端口（DB），策略层不做本地副本
+        org.nexus.signing.mpc.whitelist.AddressWhitelistStore store =
+                org.mockito.Mockito.mock(org.nexus.signing.mpc.whitelist.AddressWhitelistStore.class);
+        org.mockito.Mockito.when(store.contains("0xabc")).thenReturn(true);
+        MpcApprovalPolicy storeBacked = new MpcApprovalPolicy(store);
+
+        assertTrue(storeBacked.isAddressWhitelisted("0xabc"));
+        storeBacked.addToWhitelist("0xdef");
+        storeBacked.removeFromWhitelist("0xdef");
+        org.mockito.Mockito.verify(store).contains("0xabc");
+        org.mockito.Mockito.verify(store).add("0xdef", null, "internal");
+        org.mockito.Mockito.verify(store).remove("0xdef");
+    }
+
+    @Test
     public void testRemoveNullFromWhitelistNoThrow() {
         policy.removeFromWhitelist(null); // 不抛异常
     }
