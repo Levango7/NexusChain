@@ -77,6 +77,25 @@ CVE-2026-118370
 # 复核确认事项仍在我名下、列位判据与 11-03 两条同型；本条为一线取证后的落地）。
 CVE-2026-113351
 
+# 2026-12-03 Trivy DB 增补：libexpat1 2.9.0-1~deb13u1 新增 2 项
+# （CVE-2026-115506 billion-laughs 实体放大在 accountingDiffTolerated()
+# 检测过晚致 DoS / CVE-2026-137992 defineAttribute() 未检测重复非 ID
+# #IMPLIED/#REQUIRED 属性声明致 DoS，均 HIGH）——Debian 侧状态
+# affected、**无 Fixed Version**（Trivy Fixed 列为空、apt 无更高版本），
+# 豁免依据与上面八条完全一致（expat 只在 distroless java17-debian13
+# 基础镜像的 OS 层，Java 侧 XML 解析走 JVM 自带实现，不触达 libexpat）；
+# Debian 发布修复版后随基础镜像升级移除本两条（已被 trivyignore-staleness
+# job 纳入时效复核）。
+# 取证：115506 = master push run 42176885852 artifact（nexus-api-gateway）
+# 实扫 InstalledVersion=2.9.0-1~deb13u1、FixedVersion 为空、Status=affected
+# （关联 #547）；137992 = PR #808 head 438668ec 的 nexus-wallet-service
+# 镜像实扫 InstalledVersion=2.9.0-1~deb13u1、FixedVersion 为空、
+# Status=affected（与 #547 同一 libexpat 家族）。基线已登记
+# （config/trivy-baseline.json 两条目 fixable=none）。
+# 板面认领：20261217-1552-qoder-cn-claim-libexpat-no-fix-815-816。
+CVE-2026-115506
+CVE-2026-137992
+
 # 2026-11-14 注销：CVE-2026-76844 豁免失效并移除（nex，随 CVE-2026-85091 根治收尾）。
 # 原豁免依据为「上游 zlib 修复仅存在于未发布 commit、无已发布修复版」，
 # 该前提随 Debian DSA-6613-1（trixie-security：1:1.3.dfsg+really1.3.1-1+deb13u1）
