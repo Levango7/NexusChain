@@ -302,11 +302,14 @@ class DefaultWithdrawalApprovalServiceTest {
     }
 
     @Test
-    void approve_unknownRequestThrows() {
-        IllegalArgumentException ex = assertThrows(
-                IllegalArgumentException.class,
+    void approve_unknownRequest_throwsNotFound() {
+        // 2026-12-17：与 reconcile 对齐——单号不存在是「资源不存在」(404)，
+        // 不是参数非法(400)；调用方据状态码区分「拿错单号」与「参数写错」
+        WithdrawalNotFoundException ex = assertThrows(
+                WithdrawalNotFoundException.class,
                 () -> service.approve("WD-nonexistent", "approver-1"));
         assertTrue(ex.getMessage().contains("not found"));
+        assertTrue(ex.getMessage().contains("WD-nonexistent"));
     }
 
     @Test
@@ -376,8 +379,10 @@ class DefaultWithdrawalApprovalServiceTest {
 
     @Test
     void reject_unknownRequestThrows() {
-        assertThrows(IllegalArgumentException.class,
+        // 2026-12-17：单号不存在 → WithdrawalNotFoundException（404），不再混作参数错误
+        WithdrawalNotFoundException ex = assertThrows(WithdrawalNotFoundException.class,
                 () -> service.reject("WD-nonexistent", "approver-1", "reason"));
+        assertTrue(ex.getMessage().contains("not found"));
     }
 
     @Test
@@ -547,8 +552,8 @@ class DefaultWithdrawalApprovalServiceTest {
 
     @Test
     void execute_unknownRequestThrows() {
-        IllegalArgumentException ex = assertThrows(
-                IllegalArgumentException.class,
+        WithdrawalNotFoundException ex = assertThrows(
+                WithdrawalNotFoundException.class,
                 () -> service.executeApprovedWithdrawal("WD-nonexistent"));
         assertTrue(ex.getMessage().contains("not found"));
     }

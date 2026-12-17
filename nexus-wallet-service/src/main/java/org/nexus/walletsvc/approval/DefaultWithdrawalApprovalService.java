@@ -263,7 +263,7 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
             throw new IllegalArgumentException("approvalId and approverId are required");
         }
         WithdrawalRequestEntity entity = withdrawalRequestRepository.findByRequestId(approvalId)
-                .orElseThrow(() -> new IllegalArgumentException("withdrawal request not found: " + approvalId));
+                .orElseThrow(() -> new WithdrawalNotFoundException("withdrawal request not found: " + approvalId));
         if (entity.getStatus() != WithdrawalRequest.WithdrawalStatus.PENDING) {
             throw new WithdrawalStateException("request is not pending: status=" + entity.getStatus());
         }
@@ -302,7 +302,7 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
             throw new IllegalArgumentException("approvalId and approverId are required");
         }
         WithdrawalRequestEntity entity = withdrawalRequestRepository.findByRequestId(approvalId)
-                .orElseThrow(() -> new IllegalArgumentException("withdrawal request not found: " + approvalId));
+                .orElseThrow(() -> new WithdrawalNotFoundException("withdrawal request not found: " + approvalId));
         if (entity.getStatus() != WithdrawalRequest.WithdrawalStatus.PENDING) {
             throw new WithdrawalStateException("request is not pending: status=" + entity.getStatus());
         }
@@ -351,7 +351,7 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
             throw new IllegalArgumentException("approvalId is required");
         }
         WithdrawalRequestEntity entity = withdrawalRequestRepository.findByRequestId(approvalId)
-                .orElseThrow(() -> new IllegalArgumentException("withdrawal request not found: " + approvalId));
+                .orElseThrow(() -> new WithdrawalNotFoundException("withdrawal request not found: " + approvalId));
 
         // 原子抢占（2026-10-12 修复「并发/重复执行导致重复广播」）：
         // 原实现是「读 → 判 status == APPROVED」，两个并发调用都能通过，随后**各自**调用
@@ -373,10 +373,13 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
                     WithdrawalRequest.WithdrawalStatus.EXECUTING);
         }
         if (claimed != 1) {
+            // 与 reconcile 同一套细分（2026-12-17）：单号被并发删除 → 404；
+            // 记录仍在但状态不是 APPROVED/AWAITING_APPROVAL → 409，回显实际状态。
             WithdrawalRequest.WithdrawalStatus current = withdrawalRequestRepository
                     .findByRequestId(approvalId)
                     .map(WithdrawalRequestEntity::getStatus)
-                    .orElse(null);
+                    .orElseThrow(() -> new WithdrawalNotFoundException(
+                            "withdrawal request not found: " + approvalId));
             throw new WithdrawalStateException(
                     "withdrawal is not claimable (concurrent execution or wrong status): status=" + current);
         }

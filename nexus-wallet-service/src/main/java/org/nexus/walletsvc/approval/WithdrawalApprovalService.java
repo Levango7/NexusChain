@@ -42,6 +42,9 @@ public interface WithdrawalApprovalService {
      * @param approvalId withdrawal request ID
      * @param approverId approver identifier
      * @return the updated withdrawal request
+     * @throws WithdrawalNotFoundException no request exists for {@code approvalId} (HTTP 404)
+     * @throws WithdrawalStateException    the request is not PENDING, or this approver
+     *         already approved it (HTTP 409)
      */
     WithdrawalRequest approve(String approvalId, String approverId);
 
@@ -52,6 +55,8 @@ public interface WithdrawalApprovalService {
      * @param approverId approver identifier
      * @param reason     rejection reason
      * @return the updated withdrawal request in REJECTED status
+     * @throws WithdrawalNotFoundException no request exists for {@code approvalId} (HTTP 404)
+     * @throws WithdrawalStateException    the request is not PENDING (HTTP 409)
      */
     WithdrawalRequest reject(String approvalId, String approverId, String reason);
 
@@ -60,6 +65,9 @@ public interface WithdrawalApprovalService {
      *
      * @param approvalId withdrawal request ID
      * @return the updated withdrawal request in EXECUTED (or FAILED) status
+     * @throws WithdrawalNotFoundException no request exists for {@code approvalId} (HTTP 404)
+     * @throws WithdrawalStateException    the request is neither APPROVED nor
+     *         AWAITING_APPROVAL (HTTP 409)
      */
     WithdrawalRequest executeApprovedWithdrawal(String approvalId);
 
