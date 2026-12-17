@@ -35,3 +35,19 @@
 | F | 本会话相关：已清 93 个 worktree（回收空间）；非本会话目录 `Nexus\Workflow`、`Agent` 等体量大但归属其他会话 | F 盘已无告警；剩余大头非本会话可清，列入 B5 拍板 |
 
 **结论**：三盘都有充足余量（最少 F 也有 46.6GB），不存在需要紧急清理的空间压力；可清理项要么收益极低（C 临时文件 2.4GB）、要么有跨项目/跨会话风险（E 的 Docker/WSL/npm cache、F 的其他会话目录）。**本会话不执行任何磁盘删除**，如后续某盘吃紧，按上表逐项与归属方确认后再动。
+
+## D. 2026-12-18 真实链联调结论（A1 触发条件已满足）
+
+A1 的前提已变化：Docker 29.10.1 已启动，`nexus-core` 以 `local` profile 起在本机 19585，`nexus-signing-service`(8082)、`nexus-wallet-service`(8083) 均已对接。本机完成一笔真实提现：
+
+- `POST /withdrawal/execute` → `EXECUTED`，`chainTxHash=aa25459e…5508a`
+- 链上 `transaction`/`transaction_index` 均命中该 tx；平台账户扣 10 NEX + 200000 手续费，收款方 +10 NEX
+- 联调中修复：signing `HttpRequestUtil.sendPost` 丢失表单 `Content-Type`，导致 core 的 `@RequestParam` 取不到参数、提现全部 `nonce_fetch_failed`（commit `611f7879`）
+
+**新阻断项（需决策，未修）**：
+
+| # | 事项 | 触发条件 | 现状 |
+|---|---|---|---|
+| B6 | signing → core 的 `/sendNonce`、`/sendTransaction` 不带 `token`，而 core 默认 `nexus.localonly=true` 要求该头 | 任一按默认配置部署的环境（compose/helm 均未设 `LOCALONLY`） | 2026-12-18：实跑需 `--nexus.localonly=false` 绕过，否则 401。两条路：① signing 用 `NEXUS_JWT_APP_ID/SECRET` 签发 token（保留 localonly 防护）；② 显式 `LOCALONLY=false` + 网络策略兜底 |
+
+另：dev 本机跑 wallet 时，Feign 需用 **contextId**（`spring.cloud.openfeign.client.config.signingServiceFeignClient.url`）指定 signing 地址；用服务名不生效（无 Nacos 时无实例 → 503）。生产走 Nacos 发现，不受影响。
