@@ -187,6 +187,12 @@ nexus:
     # NEX_APPROVAL_WHITELIST = 0 命中）：prod 两套拓扑都没设置本变量 ⇒ 审批决策默认全拒。
     # 端点已于 #50 落地，于是"没配"不再只是理论默认值，而是当下会真实发生的 403；
     # 要启用人工审批，运维必须先补这个配置。
+    # === 2026-12-18 #129 修复：新增运行期来源，本变量不再是唯一入口 ===
+    # DB 登记表 signing_approval_approver（Flyway V7）+ ADMIN 端点
+    # POST /api/v1/signing/approvers 现在也能登记审批人；生效清单 = 本配置 ∪ DB 登记表。
+    # 这条路径是为了消掉"改一次名单要改部署资产 + 滚动发布"，且 prod 此前根本没设本变量。
+    # 仍建议在 prod 保留一个写不进 API 的兜底审批人（本配置），避免有人把 DB 名单撤空后
+    # 大额签名被 fail-closed 静默锁死；两个来源都空时启动日志会打独立 WARN（#129）。
     # 示例：approver-whitelist=alice@nexus,bob@nexus,carol@nexus
     approver-whitelist: ${NEX_APPROVAL_WHITELIST:}
     # === 项3：多实例部署 DB 持久化开关 ===
