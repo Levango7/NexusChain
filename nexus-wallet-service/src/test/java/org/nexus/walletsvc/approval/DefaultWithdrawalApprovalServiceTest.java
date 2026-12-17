@@ -758,16 +758,21 @@ class DefaultWithdrawalApprovalServiceTest {
         when(signingServiceClient.signTransfer(any(), any(), any())).thenReturn(okResp("0xsignedtx"));
         service.executeApprovedWithdrawal(request.getRequestId());
 
-        assertThrows(IllegalStateException.class, () ->
+        // 必须是有状态明确语义的 WithdrawalStateException（→ 409），不能被当成普通
+        // IllegalStateException 落到 500 兜底
+        WithdrawalStateException ex = assertThrows(WithdrawalStateException.class, () ->
                 service.reconcileUnverified(request.getRequestId(), true, "0xother", null, "ops-admin"));
+        assertTrue(ex.getMessage().contains("status=EXECUTED"), "应回显当前状态，便于前端提示刷新");
         assertEquals(WithdrawalRequest.WithdrawalStatus.EXECUTED,
                 requestStore.get(request.getRequestId()).getStatus());
     }
 
     @Test
-    void reconcile_unknownRequest_isRejected() {
-        assertThrows(IllegalStateException.class, () ->
+    void reconcile_unknownRequest_throwsNotFound() {
+        WithdrawalNotFoundException ex = assertThrows(WithdrawalNotFoundException.class, () ->
                 service.reconcileUnverified("WD-nonexistent", false, null, "不存在", "ops-admin"));
+        assertTrue(ex.getMessage().contains("WD-nonexistent"), "错误信息应带上单号，便于排查");
+        assertTrue(ex.getMessage().contains("not found"));
     }
 
     @Test

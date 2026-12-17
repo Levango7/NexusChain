@@ -107,6 +107,10 @@ public interface WithdrawalApprovalService {
      * @param note       reconciliation note (required when not executed)
      * @param operatorId operator identity from the authenticated context
      * @return the reconciled withdrawal request
+     * @throws WithdrawalNotFoundException no withdrawal request exists for {@code approvalId}
+     *         (HTTP 404: the caller is probably using the wrong ID)
+     * @throws WithdrawalStateException    the request exists but is not
+     *         {@code EXECUTED_UNVERIFIED} any more (HTTP 409: already reconciled, or never executed)
      */
     WithdrawalRequest reconcileUnverified(String approvalId, boolean executed,
                                           String txHash, String note, String operatorId);

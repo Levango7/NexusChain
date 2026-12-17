@@ -921,6 +921,12 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
      *
      * <p>流转用条件 UPDATE 抢占（{@code EXECUTED_UNVERIFIED → 目标态}），并发/重复核对
      * 只有一个能成功，其余直接拒绝，避免同一条记录被两次裁决。</p>
+     *
+     * <p>失败语义细分为两类（2026-12-17）：单号不存在抛
+     * {@link WithdrawalNotFoundException} → HTTP 404，表示调用方拿错了 ID；
+     * 单号存在但状态不是 {@code EXECUTED_UNVERIFIED} 抛
+     * {@link WithdrawalStateException} → HTTP 409，表示记录已被别人裁决或尚未执行，
+     * 应刷新列表而不是重试同一请求。</p>
      */
     @Override
     @Transactional
@@ -942,16 +948,22 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
         int claimed = withdrawalRequestRepository.compareAndSetStatus(
                 approvalId, WithdrawalRequest.WithdrawalStatus.EXECUTED_UNVERIFIED, target);
         if (claimed != 1) {
-            WithdrawalRequest.WithdrawalStatus current = withdrawalRequestRepository
+            // 条件 UPDATE 命中 0 行有两种原因，必须分开报：
+            // 单号根本不存在（404，调用方拿错 ID）vs 状态已变（409，别人已裁决/仍是 PENDING）。
+            // 此前两者都是 status=null 的 409，运营无法判断该「核对单号」还是「刷新列表」。
+            WithdrawalRequestEntity existing = withdrawalRequestRepository
                     .findByRequestId(approvalId)
-                    .map(WithdrawalRequestEntity::getStatus)
                     .orElse(null);
+            if (existing == null) {
+                throw new WithdrawalNotFoundException("withdrawal request not found: " + approvalId);
+            }
             throw new WithdrawalStateException(
-                    "withdrawal is not reconcilable (only EXECUTED_UNVERIFIED): status=" + current);
+                    "withdrawal is not reconcilable (only EXECUTED_UNVERIFIED): status="
+                            + existing.getStatus());
         }
 
         WithdrawalRequestEntity entity = withdrawalRequestRepository.findByRequestId(approvalId)
-                .orElseThrow(() -> new IllegalArgumentException(
+                .orElseThrow(() -> new WithdrawalNotFoundException(
                         "withdrawal request not found: " + approvalId));
         if (executed) {
             entity.setChainTxHash(txHash.trim());

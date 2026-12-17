@@ -2,6 +2,7 @@ package org.nexus.walletsvc.controller;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.nexus.walletsvc.approval.WithdrawalNotFoundException;
 import org.nexus.walletsvc.approval.WithdrawalStateException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -47,6 +48,27 @@ class GlobalExceptionHandlerTest {
 
         assertEquals(HttpStatus.CONFLICT, response.getStatusCode());
         assertEquals("withdrawal is not reconcilable: status=EXECUTED", bodyOf(response));
+    }
+
+    @Test
+    @DisplayName("WithdrawalNotFoundException（单号不存在）→ 404，与状态冲突 409 分开")
+    void withdrawalNotFound_mapsTo404() {
+        ResponseEntity<Object> response = handler.handleWithdrawalNotFound(
+                new WithdrawalNotFoundException("withdrawal request not found: WD-404"));
+
+        assertEquals(HttpStatus.NOT_FOUND, response.getStatusCode());
+        assertEquals("withdrawal request not found: WD-404", bodyOf(response));
+    }
+
+    @Test
+    @DisplayName("异常解析器：WithdrawalNotFoundException 命中 404 处理器，不会被 409/500 抢走")
+    void resolver_routesNotFoundToItsOwnHandler() {
+        ExceptionHandlerMethodResolver resolver =
+                new ExceptionHandlerMethodResolver(GlobalExceptionHandler.class);
+
+        Method notFound = resolver.resolveMethodByExceptionType(WithdrawalNotFoundException.class);
+        assertNotNull(notFound, "WithdrawalNotFoundException 必须有独立处理器");
+        assertEquals("handleWithdrawalNotFound", notFound.getName());
     }
 
     @Test

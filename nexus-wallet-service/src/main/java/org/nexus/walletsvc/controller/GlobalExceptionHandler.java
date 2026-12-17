@@ -1,5 +1,6 @@
 package org.nexus.walletsvc.controller;
 
+import org.nexus.walletsvc.approval.WithdrawalNotFoundException;
 import org.nexus.walletsvc.approval.WithdrawalStateException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -62,6 +63,19 @@ public class GlobalExceptionHandler {
     public ResponseEntity<Object> handleIllegalArg(IllegalArgumentException e) {
         log.warn("Illegal argument: {}", e.getMessage());
         return error(HttpStatus.BAD_REQUEST, e.getMessage());
+    }
+
+    /**
+     * 提现单不存在（404）。
+     *
+     * <p>2026-12-17 状态码细分：人工核对（reconcile）此前把「单号不存在」也归到
+     * 状态冲突 409，调用方无法区分「ID 拿错了」与「别人已经裁决」——
+     * 前者重试/刷新都无意义，应回 404 并要求核对单号来源。</p>
+     */
+    @ExceptionHandler(WithdrawalNotFoundException.class)
+    public ResponseEntity<Object> handleWithdrawalNotFound(WithdrawalNotFoundException e) {
+        log.warn("Withdrawal not found: {}", e.getMessage());
+        return error(HttpStatus.NOT_FOUND, e.getMessage());
     }
 
     /**

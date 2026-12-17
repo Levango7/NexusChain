@@ -84,7 +84,7 @@ liveDescribe(
     );
 
     it(
-      "POST /withdrawal/reconcile 对不存在的单号返回 4xx/5xx（证明路由与参数名存在）",
+      "POST /withdrawal/reconcile 对不存在的单号返回 404（未带身份时至少是 4xx）",
       async () => {
         if (!BASE_URL) return;
         const url =
@@ -110,6 +110,15 @@ liveDescribe(
           res.status,
           `reconcile 失败被吞成 500（异常未映射）：${text.slice(0, 200)}`,
         ).toBeLessThan(500);
+
+        // 带服务身份时锁定细分类别：单号不存在必须是 404（2026-12-17 拆分），
+        // 不能再和「状态冲突」混成 409——运营据此决定「核对单号」还是「刷新列表」。
+        if (SERVICE_JWT) {
+          expect(
+            res.status,
+            `带 ADMIN 身份核对不存在的单号应回 404（实际 ${res.status}）：${text.slice(0, 200)}`,
+          ).toBe(404);
+        }
 
         // 必须是结构化错误体：含 code 或 message（证明不是被网关吞掉/改写成 HTML）
         const body = (parsed ?? {}) as { code?: unknown; message?: unknown; error?: unknown };
