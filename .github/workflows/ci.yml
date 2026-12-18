@@ -483,24 +483,30 @@ jobs:
         run: bash scripts/check-license-headers.sh
 
       - name: 编译 (compileJava + compileTestJava)
-        # 2026-12-14：本步骤在临时 runner 上多次出现「零输出跑满 60 分钟 job 超时」
-        # （#878/#886 实测；同命令正常 4–7 分钟）。给每次尝试封顶 12 分钟：
-        # 超时只重试一次，真实编译错误不重试、原样判红。
+        # 2026-12-14/18：临时 runner 上出现过两类瞬时失败：
+        #   1) 零输出跑满 60 分钟 job 超时（#878/#886）；
+        #   2) 依赖解析挂起后第二次报 Could not find/Could not resolve（Maven Central 单 jar 瞬时不可用）。
+        # 每次尝试封顶 12 分钟并加 Gradle HTTP 超时；超时或依赖解析瞬时失败重试一次，
+        # 真实编译错误不重试、原样判红。
         timeout-minutes: 30
         run: |
           ATTEMPTS=2
           OUT=/tmp/compile.log
+          TRANSIENT='Could not resolve all (files|dependencies)|Could not find [^ ]+\.jar|Could not GET|Read timed out|Connect timed out'
           i=0
           while [ "$i" -lt "$ATTEMPTS" ]; do
             i=$((i + 1))
             rc=0
-            timeout 720 ./gradlew compileJava compileTestJava --no-daemon >"$OUT" 2>&1 || rc=$?
+            timeout 720 ./gradlew \
+              -Dorg.gradle.internal.http.connectionTimeout=30000 \
+              -Dorg.gradle.internal.http.socketTimeout=60000 \
+              compileJava compileTestJava --no-daemon >"$OUT" 2>&1 || rc=$?
             if [ "$rc" -eq 0 ]; then
               tail -20 "$OUT"
               exit 0
             fi
-            if [ "$rc" -eq 124 ]; then
-              echo "::warning::编译在 720s 内未完成（第 ${i}/${ATTEMPTS} 次尝试）"
+            if [ "$rc" -eq 124 ] || grep -Eq "$TRANSIENT" "$OUT"; then
+              echo "::warning::编译第 ${i}/${ATTEMPTS} 次因超时或依赖解析瞬时失败（rc=${rc}），保留日志并重试"
               tail -60 "$OUT"
               if [ "$i" -lt "$ATTEMPTS" ]; then
                 sleep 30
@@ -510,7 +516,7 @@ jobs:
               exit "$rc"
             fi
           done
-          echo "::error::编译连续两次在 720s 内未完成——按基础设施挂起处理，保留日志供归因"
+          echo "::error::编译连续两次因超时或依赖解析瞬时失败未完成——保留日志供归因"
           exit 1
 
       # 测试体系中期建设（2026-08-30）：test → check（含覆盖率门禁）。
@@ -1538,6 +1544,21 @@ jobs:
               echo "file=./${{ matrix.module }}/Dockerfile" >> "$GITHUB_OUTPUT"
               ;;
           esac
+
+      - name: Login to Docker Hub (optional; avoids anonymous BuildKit quota)
+        # 2026-12-18：Docker Hub 匿名配额会让 setup-buildx 拉 moby/buildkit 时直接
+        # toomanyrequests，13 个镜像 job 在构建前全红。仓库若配置了
+        # DOCKERHUB_USERNAME/DOCKERHUB_TOKEN secrets，这里登录后走认证额度；
+        # 未配置时只告警，不阻断（仍可能被匿名配额限流）。
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          if [ -n "$DOCKERHUB_USERNAME" ] && [ -n "$DOCKERHUB_TOKEN" ]; then
+            printf '%s' "$DOCKERHUB_TOKEN" | docker login docker.io -u "$DOCKERHUB_USERNAME" --password-stdin
+          else
+            echo "::warning::DOCKERHUB_USERNAME/DOCKERHUB_TOKEN 未配置；BuildKit 基础镜像走 Docker Hub 匿名配额，可能 toomanyrequests"
+          fi
 
       - name: Setup BuildKit for persistent master cache
         uses: docker/setup-buildx-action@v3
