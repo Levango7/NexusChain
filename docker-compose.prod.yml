@@ -571,6 +571,10 @@ services:
     restart: 'no'
 
   zk-groth16-service:
+    # 2026-12-18：与 seata-server 同模式（image: + build: 并存）。给稳定 image 标签后，
+    # 打包脚本 §2 的 compose image: 扫描才能把它纳入 images.lock / images.tar，
+    # 否则 tar 路径缺 zk 镜像（冷加载实测暴露，见板帖 20261218-0820）。
+    image: ghcr.io/levango7/nexuschain/zk-groth16-service:v2.78.1
     build:
       context: .
       dockerfile: zk-groth16-service/Dockerfile

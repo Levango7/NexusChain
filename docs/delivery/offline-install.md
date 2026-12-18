@@ -36,7 +36,7 @@ delivery-bundle-<时间戳>/
 ├── docker-compose.prod.yml         # compose 路径清单（根级）
 ├── prometheus.yml                  # compose 路径 prometheus 抓取配置（compose bind mount 源）
 ├── deploy/                         # compose 路径 bind mount 源：mysql init SQL / redis.conf / seata 配置
-├── images.lock                     # 镜像清单（image<TAB>来源），19 条 + build_only_service 提示
+├── images.lock                     # 镜像清单（image<TAB>来源），20 条（含 zk-groth16-service）
 ├── jars.lock                       # jar 清单（jar<TAB>模块<TAB>sha256）
 ├── dependencies.lock               # 机器可读依赖清单（版本/JDK/清单入口/镜像/jar）
 ├── helm-render.yaml                # 以 values-prod 渲染出的**实际** manifests
@@ -87,7 +87,7 @@ cd delivery-bundle
 sha256sum -c SHA256SUMS        # 逐文件比对；任一 mismatch 即停止
 ```
 
-整目录拷贝到目标环境（tar/zip 均可，注意 `images/` 可能很大：8 个 nexuschain 镜像 + 基础设施镜像）。
+整目录拷贝到目标环境（tar/zip 均可，注意 `images/` 可能很大：9 个 nexuschain 镜像 + 基础设施镜像）。
 
 ## 2.1 离线整链演练（发包前在本机自证，2026-11-12 实测全绿）
 
@@ -157,7 +157,7 @@ bash scripts/ops/nc-task.sh compose-up   # 纳管启动；预检失败即拒绝
 ```bash
 cd delivery-bundle-<ver>
 
-# 1) 导入全部镜像（19 个 tar；busybox 是 zstd manifest，需 -f）
+# 1) 导入全部镜像（20 个 tar；busybox 是 zstd manifest，需 -f）
 for t in images/*.tar; do docker load -i "$t" || docker load -i "$t"; done
 
 # 2) 准备环境（首次：从模板复制并按需填值；prod-prepare 会生成 MPC 证书链/密钥）
@@ -177,7 +177,7 @@ bash scripts/acceptance-e2e.sh
 > 商户注册+验签 PASS；`acceptance-e2e` PASS=2 / FAIL=0 / SKIP=2（SKIP 为脚本在纯 compose 路径下跳过的 DB 直连步骤）。
 > **注意**：`NEX_SETTLEMENT_ENABLED` 缺省为 `true` 且需有效 `NEX_SETTLEMENT_PLATFORM_ADDRESS`，否则网关启动守卫 fail-closed；
 > 沙箱/无结算场景请在 `.env.prod` 显式写 `NEX_SETTLEMENT_ENABLED=false`。
-> `zk-groth16-service` 为 `build:` 专有服务、无预构建镜像，tar 路径不覆盖（见 §10）；需要 zk 链路时由构建机另行产出镜像。
+> `zk-groth16-service` 自 v5 起随包（`images.lock` 第 20 条），tar 路径可直接起 zk 链路。
 
 ### 4.3 裸进程路径（jar，客户机无 Docker / 无 Gradle）
 
@@ -244,7 +244,7 @@ curl -H "Authorization: Bearer $NEXUS_METRICS_TOKEN" http://<host>:<port>/actuat
 ## 10. 本包的已知缺口（诚实标注）
 
 1. **SBOM / CVE 状态（2026-12-16 起随包，2026-12-18 实测核对）**：`--with-sbom` 会带上
-   CycloneDX 根包 SBOM（`evidence/sbom/`）、19 份逐镜像 OS 包层 Trivy 报告（`evidence/cve/`）
+   CycloneDX 根包 SBOM（`evidence/sbom/`）、20 份逐镜像 OS 包层 Trivy 报告（`evidence/cve/`）
    与 core 依赖 CVE 报告；免 BSD/MIT 等许可声明见 `evidence/`。注意：镜像 CVE **只覆盖 OS 包层**，
    应用依赖层（jar 内第三方库）仅 core 走了 `dependency-check`，其余模块未全量扫。
 2. **不包含外部依赖**：PostgreSQL/MySQL、Redis、Nacos/Sentinel/Seata/Zipkin 不在包内，
@@ -255,6 +255,5 @@ curl -H "Authorization: Bearer $NEXUS_METRICS_TOKEN" http://<host>:<port>/actuat
    但「宿主机完全断网」一段**未实测**——需交付方在真断网环境复测（脚本本身不联网）。
 5. **jar 已补齐**：2026-12-16 起 `--with-jars` 随包 10 个 jar（gateway / core(-all) / signing / wallet /
    bridge / api-gateway + settlement / analytics / compliance / oracle），不再只有 gateway 一个。
-6. **zk-groth16-service 无预构建镜像**：该服务在 compose 里只有 `build:`、无 `image:`，
-   tar 路径不覆盖；需要 zk 链路时由构建机 `docker build` 后另行产出镜像并补入 `images.lock`
-   （打包脚本已把这类 build-only 服务枚举进 `dependencies.lock` 的 `build_only_service=` 并记 SKIP，不再是静默缺口）。
+6. **zk-groth16-service 已随包**：2026-12-18 起 compose 里 `zk-groth16-service` 补了稳定 `image:` 标签
+   （`ghcr.io/levango7/nexuschain/zk-groth16-service:v2.78.1`），`images.lock` / `images.tar` 已覆盖，tar 路径可起完整 zk 链路。
