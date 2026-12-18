@@ -85,6 +85,8 @@ kubectl apply -f /tmp/nexus-secrets.yml && rm /tmp/nexus-secrets.yml
 > 不要自动生成/轮换平台热钱包：地址由 keystore 派生，换钥 = 资金迁移仪式（板 20261114-2228 §四）。
 > 若希望连公钥都不用下发，可落该板「机制 A：运行时发现」（signing 暴露只读
 > `platform-pubkey`，wallet/gateway 启动期拉取）——属独立排期，不替代本交付口径。
+> dev/staging 没有持有方密钥时，可用同任务的 `--generate --out-keystore <文件>` 自举一套
+> **一次性新地址**（无余额、无历史，输出带 DEV/STAGING ONLY 横幅）；生产禁止用它替换平台钱包。
 
 ## 检查清单
 

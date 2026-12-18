@@ -66,6 +66,36 @@ class PlatformWalletEnvToolTest {
     }
 
     @Test
+    void generateProducesUsableKeystoreAndEnvBlock(@TempDir Path dir) throws Exception {
+        Path passwordFile = dir.resolve("password.txt");
+        Files.writeString(passwordFile, PASSWORD, StandardCharsets.UTF_8);
+        Path outKeystore = dir.resolve("generated-keystore.json");
+
+        PrintStream originalOut = System.out;
+        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+        System.setOut(new PrintStream(buffer, true, StandardCharsets.UTF_8));
+        try {
+            PlatformWalletEnvTool.run(new String[]{
+                    "--generate",
+                    "--password-file", passwordFile.toString(),
+                    "--out-keystore", outKeystore.toString()});
+        } finally {
+            System.setOut(originalOut);
+        }
+
+        String output = buffer.toString(StandardCharsets.UTF_8);
+        assertTrue(output.contains("DEV/STAGING ONLY"), output);
+        assertTrue(output.contains("WALLET_KEYSTORE_JSON={"), output);
+
+        // 生成物必须能被后续 derive 正常解密（证明写出的 keystore 与口令匹配）
+        String generatedJson = Files.readString(outKeystore, StandardCharsets.UTF_8);
+        Map<String, String> env = PlatformWalletEnvTool.derive(generatedJson, PASSWORD);
+        assertEquals(64, env.get("NEX_GATEWAY_PLATFORM_PUBKEY").length());
+        assertEquals(0, WalletUtils.verifyAddress(env.get("NEX_WALLET_PLATFORM_ADDRESS")));
+        assertFalse(output.contains(PASSWORD), "口令不得回显");
+    }
+
+    @Test
     void runReadsKeystoreAndPasswordFileAndPrintsEnvBlock(@TempDir Path dir) throws Exception {
         String json = WalletUtils.fromPassword(PASSWORD).toString();
         Path keystore = dir.resolve("platform-keystore.json");
