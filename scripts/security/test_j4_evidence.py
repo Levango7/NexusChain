@@ -95,6 +95,13 @@ class J4EvidenceTests(unittest.TestCase):
         shutil.copytree(ROOT / "scripts", managed / "scripts")
         shutil.copy2(ROOT / "docker-compose.prod.yml", managed / "docker-compose.prod.yml")
         shutil.copy2(ROOT / ".env.prod.example", managed / ".env.prod.example")
+        # prod-prepare 的 release_tag() 需要真实 version.properties（image tag 来源）
+        version_dir = managed / "nexus-core" / "nexus-core" / "src" / "main" / "resources"
+        version_dir.mkdir(parents=True)
+        shutil.copy2(
+            ROOT / "nexus-core" / "nexus-core" / "src" / "main" / "resources" / "version.properties",
+            version_dir / "version.properties",
+        )
         prepare = subprocess.run(
             [BASH, "scripts/ops/nc-task.sh", "prod-prepare"],
             cwd=managed,
