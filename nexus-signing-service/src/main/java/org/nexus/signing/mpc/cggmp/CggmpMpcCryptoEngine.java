@@ -15,6 +15,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
+import jakarta.annotation.PostConstruct;
+
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -122,7 +124,20 @@ public class CggmpMpcCryptoEngine implements MpcCryptoEngine {
     @Autowired
     public CggmpMpcCryptoEngine(ObjectProvider<CggmpClusterSessionDriver> driverProvider) {
         this.driverProvider = Objects.requireNonNull(driverProvider, "driverProvider");
-        log.info("CggmpMpcCryptoEngine initialised: cggmpEnabled={}", cggmpEnabled);
+    }
+
+    /**
+     * 启动日志必须在 {@code @Value} 注入之后。
+     *
+     * <p>2026-12-19 修：原先在构造器里打这条日志——字段注入发生在构造之后，
+     * 于是 prod（{@code NEX_MPC_ENGINE_CGGMP_ENABLED=true}）启动日志恒为
+     * {@code cggmpEnabled=false}，而集群驱动实际已就绪（同一启动日志里
+     * "CGGMP21 cluster driver ready: 3 parties"），排障时极易误判"MPC 未启用"。</p>
+     */
+    @PostConstruct
+    void logInitialised() {
+        log.info("CggmpMpcCryptoEngine initialised: cggmpEnabled={}, signers={}",
+                cggmpEnabled, signersConfig);
     }
 
     public boolean isCggmpEnabled() {
