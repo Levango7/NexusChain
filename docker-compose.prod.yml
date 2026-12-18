@@ -53,6 +53,16 @@ services:
       # 此前 prod 面板未注入——JwtTokenProvider 会退化为进程内随机密钥
       # （不报错但跨服务鉴权必然失败），生产必须显式注入。
       - JWT_SECRET=${JWT_SECRET:?prod 必需：gateway/signing 共享 JWT 密钥（≥32 字节）}
+      # 2026-12-18（prod 部署阻断项，与 #129 同型：配置漏注入=服务起不来）：
+      # VaultKeyManager（@Profile("prod")）构造期校验 NEX_MASTER_KEY（base64 32 字节，
+      # AES-256-GCM），用于商户密钥库（merchant_keypairs）落库前的私钥加密。
+      # 缺失即 IllegalStateException: NEX_MASTER_KEY environment variable must be set
+      # in production → 整个 gateway 启动失败（实测：prod profile 启动 60s 后
+      # Application run failed，Bean 'vaultKeyManager' 构造器抛出）。
+      # 覆盖情况：helm 路径经共享 Secret nexus-secrets 的 NEX_MASTER_KEY（chart
+      # envFrom）已可用，而本 compose 面板**此前没有任何一处注入它** ⇒ prod 必崩。
+      # 生成：openssl rand -base64 32（与 NEXUS_MPC_KEK / MPC_STORAGE_KEY 不同钥匙）。
+      - NEX_MASTER_KEY=${NEX_MASTER_KEY:?prod 必需：gateway 商户密钥库加密主钥（base64 32 字节）}
       # 2026-10-26 参考交付口径（docs/deploy/reference-delivery-scope.md）：
       # 最小集交付不含 Kafka，而事件溯源/webhook 死信队列的代码默认都是 kafka
       # （KafkaEventStore / DeadLetterQueueService 均 matchIfMissing=true，
