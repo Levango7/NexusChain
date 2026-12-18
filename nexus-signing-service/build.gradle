@@ -77,6 +77,15 @@ dependencies {
     implementation 'org.springframework.boot:spring-boot-starter-actuator'
     // C 批（2026-09-08）：/actuator/prometheus 指标输出——供 ServiceMonitor 抓取
     implementation 'io.micrometer:micrometer-registry-prometheus'
+    // 2026-12-18（prod 启动阻断项，与 nexus-bridge 的 L3 缺陷 #21 同型）：
+    // logback-spring.xml 的 `<springProfile name="prod">` JSON_FILE appender 用
+    // net.logstash.logback.encoder.LogstashEncoder，但本模块未声明该依赖 ——
+    // dev/sandbox 走 CONSOLE 分支察觉不到，prod 一启动 logback 初始化即
+    // ClassNotFoundException 并在 Spring 上下文创建前退出（实测：
+    // java -jar nexus-signing-service-2.78.1.jar --spring.profiles.active=prod →
+    // "Logging system failed to initialize ... ClassNotFoundException: LogstashEncoder"）。
+    // 版本与 gateway / bridge 的 7.4 对齐。
+    implementation 'net.logstash.logback:logstash-logback-encoder:7.4'
     // === P3 optional-improvements 高#8（任务 #375）：审批请求 DB 持久化，
     //     多实例部署共享 signing_approval_request 表，消除内存存储状态不共享风险 ===
     implementation 'org.springframework.boot:spring-boot-starter-data-jpa'
