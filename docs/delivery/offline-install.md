@@ -27,14 +27,16 @@
 
 ```
 delivery-bundle-<时间戳>/
-├── charts/nexus-chain-2.77.0.tgz   # helm umbrella chart（8 个子 chart，含 nexus-core / mpc-engine）
-├── jars/nexus-gateway-*.jar        # 预构建 jar（--with-jars）——裸进程安装路径，**不需源码与 Gradle**
+├── charts/nexus-chain-*.tgz        # helm umbrella chart（8 个子 chart，含 nexus-core / mpc-engine）
+├── jars/                           # 预构建 jar（--with-jars）——裸进程路径，**不需源码与 Gradle**（10 个：gateway/core(-all)/signing/wallet/bridge/api-gateway/settlement/analytics/compliance/oracle）
 ├── scripts/                        # 全量自检/验收/演练/纳管入口（数量以生成回执为准）——交付方拿到包即可自证
-├── evidence/                       # LICENSE/NOTICE + .trivyignore + 安全基线 + 依赖清单（7 份）
+├── evidence/                       # LICENSE/NOTICE + .trivyignore + 安全基线 + 依赖清单 + SBOM + 逐镜像 CVE
 ├── images/*.tar                    # 镜像 tar（仅 --with-images 且本地已有镜像）
 ├── .env.prod.example               # 22 个强制变量模板（生成器只写本机 .env.prod）
 ├── docker-compose.prod.yml         # compose 路径清单（根级）
-├── images.lock                     # 镜像清单（image<TAB>来源），19 条
+├── prometheus.yml                  # compose 路径 prometheus 抓取配置（compose bind mount 源）
+├── deploy/                         # compose 路径 bind mount 源：mysql init SQL / redis.conf / seata 配置
+├── images.lock                     # 镜像清单（image<TAB>来源），19 条 + build_only_service 提示
 ├── jars.lock                       # jar 清单（jar<TAB>模块<TAB>sha256）
 ├── dependencies.lock               # 机器可读依赖清单（版本/JDK/清单入口/镜像/jar）
 ├── helm-render.yaml                # 以 values-prod 渲染出的**实际** manifests
@@ -147,6 +149,36 @@ bash scripts/ops/nc-task.sh compose-up   # 纳管启动；预检失败即拒绝
 > POSIX 主机需保证 UID 1000 可读 MPC 私钥与生产配置、UID 65532 可读签名客户端私钥（预检会拒绝属主不符）；
 > 镜像 UID 改版可用 `NEXUS_MPC_RUNTIME_UID` / `NEXUS_SIGNING_RUNTIME_UID` 覆盖。Windows mode 位不代表 ACL。compose 路径的镜像来自 `images.lock` 的 `compose:` 来源行；helm 路径来自 `helm:` 来源行。
 
+#### 4.2.1 冷加载实测步骤（2026-12-18 在本机 docker load 实测通过）
+
+交付包 v4 起已随包带上 compose 路径必需的文件（`prometheus.yml`、`deploy/` 的初始化 SQL / `redis.conf` / seata 配置），
+拿到包**无需源码树**即可整链起栈：
+
+```bash
+cd delivery-bundle-<ver>
+
+# 1) 导入全部镜像（19 个 tar；busybox 是 zstd manifest，需 -f）
+for t in images/*.tar; do docker load -i "$t" || docker load -i "$t"; done
+
+# 2) 准备环境（首次：从模板复制并按需填值；prod-prepare 会生成 MPC 证书链/密钥）
+cp .env.prod.example .env.prod
+bash scripts/prod-prepare.sh
+bash scripts/prod-check.sh
+
+# 3) 起栈（compose 路径；--no-build 表示只用包内镜像）
+docker compose -f docker-compose.prod.yml up -d --no-build
+
+# 4) 等待健康 + 自证
+until curl -sf -m 5 http://127.0.0.1:8080/actuator/health >/dev/null; do sleep 5; done
+bash scripts/acceptance-e2e.sh
+```
+
+> 实测结论（2026-12-18）：21 容器起栈，应用容器全部 `healthy`；`nc-task status` health 200；
+> 商户注册+验签 PASS；`acceptance-e2e` PASS=2 / FAIL=0 / SKIP=2（SKIP 为脚本在纯 compose 路径下跳过的 DB 直连步骤）。
+> **注意**：`NEX_SETTLEMENT_ENABLED` 缺省为 `true` 且需有效 `NEX_SETTLEMENT_PLATFORM_ADDRESS`，否则网关启动守卫 fail-closed；
+> 沙箱/无结算场景请在 `.env.prod` 显式写 `NEX_SETTLEMENT_ENABLED=false`。
+> `zk-groth16-service` 为 `build:` 专有服务、无预构建镜像，tar 路径不覆盖（见 §10）；需要 zk 链路时由构建机另行产出镜像。
+
 ### 4.3 裸进程路径（jar，客户机无 Docker / 无 Gradle）
 
 适用：客户机没有容器运行时，或不便离线构建镜像。交付包里的 `jars/` 就是为这条路径准备的。
@@ -211,15 +243,18 @@ curl -H "Authorization: Bearer $NEXUS_METRICS_TOKEN" http://<host>:<port>/actuat
 
 ## 10. 本包的已知缺口（诚实标注）
 
-1. **不产出 SBOM / CVE 状态**：仓库侧有 Trivy 门禁与基线（`config/trivy-baseline.json`），
-   交付包会带上**豁免账与基线**（`evidence/`），但**不带逐镜像漏洞报告**——
-   需要的话由交付方在有网侧跑扫描后随包提供。
+1. **SBOM / CVE 状态（2026-12-16 起随包，2026-12-18 实测核对）**：`--with-sbom` 会带上
+   CycloneDX 根包 SBOM（`evidence/sbom/`）、19 份逐镜像 OS 包层 Trivy 报告（`evidence/cve/`）
+   与 core 依赖 CVE 报告；免 BSD/MIT 等许可声明见 `evidence/`。注意：镜像 CVE **只覆盖 OS 包层**，
+   应用依赖层（jar 内第三方库）仅 core 走了 `dependency-check`，其余模块未全量扫。
 2. **不包含外部依赖**：PostgreSQL/MySQL、Redis、Nacos/Sentinel/Seata/Zipkin 不在包内，
    需按 §4.1 前提自行准备（这是有意为之：把数据库选型留给客户，不绑架）。
 3. **不保证形态 B 的平台侧实现**：本包只提供输入，纳管逻辑属平台侧。
-4. **真断网机未实测**：交付包生成 + **jar 裸进程整链**已在本机实测（§2.1，PASS 6 / FAIL 0 / SKIP 0），
-   但「宿主机完全断网」与「compose/helm 安装路径」两段**未实测**——
-   前者需交付方断网环境，后者需 Docker（本机 daemon 不可用）。
-5. **其他模块的 jar 未随包**：本地只构建了 `nexus-gateway` 一个 jar，
-   其余 5 个模块（core / signing / wallet / bridge / api-gateway）在生成时记 SKIP；
-   发包前需在构建机补齐（`./gradlew :nexus-core:bootJar …`）后重新生成包。
+4. **真断网机未实测**：交付包生成 + **jar 裸进程整链** + **compose 冷加载整链**均已在本机实测
+   （§2.1 jar 路径 PASS 6 / FAIL 0 / SKIP 0；§4.2.1 compose 路径 21 容器 healthy、acceptance PASS 2 / SKIP 2），
+   但「宿主机完全断网」一段**未实测**——需交付方在真断网环境复测（脚本本身不联网）。
+5. **jar 已补齐**：2026-12-16 起 `--with-jars` 随包 10 个 jar（gateway / core(-all) / signing / wallet /
+   bridge / api-gateway + settlement / analytics / compliance / oracle），不再只有 gateway 一个。
+6. **zk-groth16-service 无预构建镜像**：该服务在 compose 里只有 `build:`、无 `image:`，
+   tar 路径不覆盖；需要 zk 链路时由构建机 `docker build` 后另行产出镜像并补入 `images.lock`
+   （打包脚本已把这类 build-only 服务枚举进 `dependencies.lock` 的 `build_only_service=` 并记 SKIP，不再是静默缺口）。

@@ -140,6 +140,32 @@ if [ -f "$COMPOSE_FILE" ]; then
     add_image "$img" "compose:docker-compose.prod.yml"
   done
   echo "images: compose 路径已收录"
+
+  # compose 里「只有 build:、没有 image:」的服务（如 zk-groth16-service）：它们没有可 docker save 的
+  # 预构建镜像，tar 路径无法覆盖。这里显式枚举，并只保留「镜像清单里找不到同名仓库」的那些
+  # （nexus-core 等虽也 build:，但 helm 路径已有预构建镜像 ⇒ 不算缺失），记 SKIP 避免
+  # images.lock「看起来齐了、实际缺服务」误导交付方（2026-12-18 冷加载实测暴露）。
+  BUILD_ONLY_ALL="$(
+    awk '
+      /^  [A-Za-z0-9_.-]+:[[:space:]]*$/ { if (svc != "" && hasbuild && !hasimage) print svc; svc=$1; sub(":","",svc); hasbuild=0; hasimage=0; next }
+      /^[[:space:]]*build:/ { hasbuild=1 }
+      /^[[:space:]]*image:/ { hasimage=1 }
+      END { if (svc != "" && hasbuild && !hasimage) print svc }
+    ' "$COMPOSE_FILE" 2>/dev/null
+  )"
+  BUILD_ONLY_MISSING=""
+  for s in $BUILD_ONLY_ALL; do
+    # 归一化：去掉副本序号后缀（mpc-engine-0 → mpc-engine），再查镜像清单是否已有对应仓库
+    base="${s%-[0-9]*}"
+    grep -qE "(^|/)${base}(:|@)" "$IMAGES_FILE" || BUILD_ONLY_MISSING="$BUILD_ONLY_MISSING $s"
+  done
+  BUILD_ONLY_MISSING="$(printf '%s' "$BUILD_ONLY_MISSING" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+  if [ -n "$BUILD_ONLY_MISSING" ]; then
+    N_BO="$(printf '%s\n' "$BUILD_ONLY_MISSING" | wc -l | tr -d ' ')"
+    echo "images: compose 有 $N_BO 个仅源码构建且无预构建镜像的服务（tar 路径不覆盖）："
+    printf '  - %s\n' $BUILD_ONLY_MISSING
+    skip "compose build-only 服务需构建机产出镜像后方可离线：$(printf '%s ' $BUILD_ONLY_MISSING)"
+  fi
 fi
 
 N_IMAGES="$(wc -l < "$IMAGES_FILE" | tr -d ' ')"
@@ -168,6 +194,11 @@ DEP_FILE="$OUT/dependencies.lock"
   echo ""
   echo "# image<TAB>source"
   cat "$IMAGES_FILE"
+  if [ -n "${BUILD_ONLY_MISSING:-}" ]; then
+    echo ""
+    echo "# compose build-only 服务（无预构建镜像；离线前需在构建机产出镜像）"
+    printf '%s\n' "$BUILD_ONLY_MISSING" | sed 's/^/build_only_service=/'
+  fi
 } > "$DEP_FILE"
 
 # ---------------------------------------------------------------------------
@@ -225,10 +256,26 @@ fi
 N_SCRIPTS="$(find "$OUT/scripts" -type f 2>/dev/null | wc -l | tr -d ' ')"
 echo "scripts: 随包脚本 $N_SCRIPTS 个（含全部自检脚本与纳管入口）"
 
-# 根级交付件：env 模板 + compose 清单（交付方要照着填；prod-env 自检也靠它们）
-for f in .env.prod.example docker-compose.prod.yml; do
+# 根级交付件：env 模板 + compose 清单 + prometheus 配置（交付方要照着填；prod-env 自检也靠它们）
+# 注意：docker-compose.prod.yml 会 bind mount ./prometheus.yml 与 ./deploy/ 下的初始化脚本/配置
+# （mysql init、redis.conf、seata），不随包复制则客户机 compose 路径直接起不来（2026-12-18 冷加载实测暴露）。
+for f in .env.prod.example docker-compose.prod.yml prometheus.yml; do
   [ -f "$ROOT/$f" ] && cp "$ROOT/$f" "$OUT/$f" 2>/dev/null
 done
+
+# deploy/ 整目录：compose 的 bind mount 源（初始化 SQL / redis.conf / seata 配置等）。
+# 只复制存在且非空的文件；空目录记 SKIP，不冒充已交付。
+if [ -d "$ROOT/deploy" ]; then
+  (cd "$ROOT" && find deploy -type f -print0) | while IFS= read -r -d '' f; do
+    mkdir -p "$OUT/$(dirname "$f")" 2>/dev/null
+    cp "$ROOT/$f" "$OUT/$f" 2>/dev/null
+  done
+fi
+if [ -z "$(find "$OUT/deploy" -type f -print 2>/dev/null | head -1)" ]; then
+  skip "deploy/ 无可复制文件 ⇒ compose 路径的 mysql init / redis.conf / seata 配置缺失"
+else
+  echo "deploy: 随包配置 $(find "$OUT/deploy" -type f 2>/dev/null | wc -l | tr -d ' ') 个文件"
+fi
 
 # evidence/：许可证声明 + 已知风险/豁免账 + 依赖清单
 # （私有化交付必问「你们豁免了什么、许可怎么声明」——这些必须在包里，不能只在仓库里）
