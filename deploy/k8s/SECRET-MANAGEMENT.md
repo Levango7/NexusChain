@@ -65,12 +65,34 @@ kubectl apply -f /tmp/nexus-secrets.yml && rm /tmp/nexus-secrets.yml
 | `SPRING_DATA_REDIS_PASSWORD` | Redis requirepass（业务 Pod 经 envFrom 自动获得） | 强随机；须与 `30-infrastructure.yml` 的 Redis 一致 |
 | `NEX_API_KEYS` | API Gateway 商户 API Key 白名单 | 逗号分隔；缺失则 api-gateway 启动即 `PlaceholderResolutionException`（缺陷 #18） |
 
+### 平台热钱包 keystore 派生与交付（2026-12-18）
+
+平台热钱包只有一份 keystore（私钥只在 signing），而 gateway/wallet 需要的是**由它派生**
+的公钥与地址。持有方只需交付「keystore 文件 + 口令」，其余值不要手抄——用离线工具一次性
+派生并自校验（不生成/不轮换密钥、不联网、不落盘、不回显口令）：
+
+```bash
+./gradlew :nexus-sdk:java:platformWalletEnv \
+  --args="--keystore /secure/platform-keystore.json --password-file /secure/password.txt"
+```
+
+输出即为可直接粘贴进 `.env.prod` / `nexus-secrets` 的键值块，覆盖：
+`WALLET_KEYSTORE_JSON`、`WALLET_KEYSTORE_REQUIRED`、`NEX_GATEWAY_PLATFORM_PUBKEY`、
+`NEX_WALLET_PLATFORM_PUBKEY`、`NEX_GATEWAY_REFUND_PLATFORM_ADDRESS`、
+`NEX_WALLET_PLATFORM_ADDRESS`、`NEX_SETTLEMENT_PLATFORM_ADDRESS`
+（`WALLET_KEYSTORE_PASSWORD` 故意留空，由持有方填回）。
+
+> 不要自动生成/轮换平台热钱包：地址由 keystore 派生，换钥 = 资金迁移仪式（板 20261114-2228 §四）。
+> 若希望连公钥都不用下发，可落该板「机制 A：运行时发现」（signing 暴露只读
+> `platform-pubkey`，wallet/gateway 启动期拉取）——属独立排期，不替代本交付口径。
+
 ## 检查清单
 
 - [ ] 生产集群中 `nexus-secrets` 由上述方案之一注入，非仓库明文
 - [ ] `NEX_MASTER_KEY` 为合法 32 字节 BASE64
 - [ ] `NEXUS_MPC_KEK` 为合法 32 字节 BASE64（缺失则 signing-service 启动失败；compose 路径在 `.env.prod`）
 - [ ] `WALLET_KEYSTORE_JSON` + `WALLET_KEYSTORE_PASSWORD` 已注入且能解出平台热钱包私钥（缺失/口令错则 signing-service 启动失败；compose 路径在 `.env.prod`）
+- [ ] gateway/wallet 的平台公钥与地址由 keystore 派生（`platformWalletEnv` 任务），三处同源、非手抄
 - [ ] `NEXUS_MPC_TRANSPORT_AUTH_TOKEN` 非空且与 `MPC_AUTH_TOKEN` 不同（缺失则 signing-service 启动失败）
 - [ ] 轮换 Secret 后已重启相关 Pod
 - [ ] git 历史中无真实凭据（若有，用 `git filter-repo` 清理）

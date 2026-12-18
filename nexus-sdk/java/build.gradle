@@ -101,6 +101,18 @@ jacocoTestCoverageVerification {
 
 check.dependsOn jacocoTestCoverageVerification
 
+// === 平台热钱包部署变量派生（2026-12-18，prod 阻断项配套）===
+// 用法：./gradlew :nexus-sdk:java:platformWalletEnv --args="--keystore <path> [--password-file <path>]"
+// 输出 6 个部署变量（gateway/wallet 公钥与地址均由 keystore 派生），口令不回显、不落盘。
+// 注意：本任务只做离线派生与自校验，**不生成、不轮换**平台热钱包 keystore。
+tasks.register('platformWalletEnv', JavaExec) {
+    group = 'nexus'
+    description = '从平台热钱包 keystore 派生 gateway/wallet/signing 所需部署变量（离线，不生成密钥）'
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'org.nexus.sdk.wallet.PlatformWalletEnvTool'
+    standardInput = System.in
+}
+
 // === Maven Central 发布配置（P4-T9）===
 publishing {
     publications {
