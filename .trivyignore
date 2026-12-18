@@ -96,6 +96,20 @@ CVE-2026-113351
 CVE-2026-115506
 CVE-2026-137992
 
+# 2026-12-18 Trivy DB 增补：libc6 / libc-bin 2.41-12+deb13u6 新增
+# CVE-2026-146838（glibc MB_CUR_MAX 对 CP1255/CP1258 计算错误，yi_US locale
+# 下 wcrtomb/wcsrtombs 可致缓冲区溢出，HIGH）。Debian security tracker
+# 2026-12-18 实测：trixie 2.41-12+deb13u6 仍 vulnerable，修复版只在 sid
+# 2.44-6 / unstable 2.43-10，trixie 无 FixedVersion；distroless
+# java17-debian13 当前 digest 带 trixie 包，故 Trivy FixedVersion 为空。
+# 暴露面：Java 服务运行在 distroless 默认 locale，不启用 yi_US/CP1255
+# 字符集，也不直接调用 glibc wcrtomb；与 libexpat 条目同属 OS 基础镜像层。
+# 取证：PR #912 head 4e758586 Security run 50328054417 job 155248595715，
+# nexus-signing-service:scan (debian 13.8) 实扫 libc-bin/libc6 命中；
+# 基线已登记（config/trivy-baseline.json 两条目 fixable=none）。
+# 到期 2027-03-03；Debian trixie 发布修复版后随 distroless digest bump 移除。
+CVE-2026-146838
+
 # 2026-11-14 注销：CVE-2026-76844 豁免失效并移除（nex，随 CVE-2026-85091 根治收尾）。
 # 原豁免依据为「上游 zlib 修复仅存在于未发布 commit、无已发布修复版」，
 # 该前提随 Debian DSA-6613-1（trixie-security：1:1.3.dfsg+really1.3.1-1+deb13u1）
