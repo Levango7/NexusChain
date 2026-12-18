@@ -107,7 +107,7 @@ CVE-2026-137992
 # 取证：PR #912 head 4e758586 Security run 50328054417 job 155248595715，
 # nexus-signing-service:scan (debian 13.8) 实扫 libc-bin/libc6 命中；
 # 基线已登记（config/trivy-baseline.json 两条目 fixable=none）。
-# 到期 2027-03-03；Debian trixie 发布修复版后随 distroless digest bump 移除。
+# 到期 2027-03-18；Debian trixie 发布修复版后随 distroless digest bump 移除。
 CVE-2026-146838
 
 # 2026-11-14 注销：CVE-2026-76844 豁免失效并移除（nex，随 CVE-2026-85091 根治收尾）。
