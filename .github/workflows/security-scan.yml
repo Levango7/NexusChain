@@ -640,6 +640,18 @@ jobs:
           path: db-fingerprint-${{ matrix.module }}.json
           retention-days: 7
 
+      - name: Login to Docker Hub (optional; avoids anonymous BuildKit quota)
+        if: github.event_name == 'pull_request'
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          if [ -n "$DOCKERHUB_USERNAME" ] && [ -n "$DOCKERHUB_TOKEN" ]; then
+            printf '%s' "$DOCKERHUB_TOKEN" | docker login docker.io -u "$DOCKERHUB_USERNAME" --password-stdin
+          else
+            echo "::warning::DOCKERHUB_USERNAME/DOCKERHUB_TOKEN 未配置；PR 镜像扫描的 BuildKit 拉取走匿名配额，可能 toomanyrequests"
+          fi
+
       - name: Setup BuildKit for PR cache
         if: github.event_name == 'pull_request'
         uses: docker/setup-buildx-action@v3
