@@ -126,6 +126,26 @@
       "evidence": "2026-12-09 CI 实扫 gcr.io/distroless/java17-debian13:nonroot@sha256:cbbf140705ea2bd2157840d713ba54fe3435e84223aa450c6a8c2fec69fd8409（当前 tag 最新）：InstalledVersion=2.41-12+deb13u5，FixedVersion=2.41-12+deb13u6，Status=fixed；尚无包含 u6 的已发布 distroless 镜像"
     },
     {
+      "id": "CVE-2026-146838",
+      "package": "libc6",
+      "scope": "os",
+      "reason": "Debian trixie 2.41-12+deb13u6 受影响，trixie 无 FixedVersion（修复仅在 sid 2.44-6 / unstable 2.43-10）；distroless java17-debian13 带 trixie libc。漏洞条件是 CP1255/CP1258 与 yi_US locale 下的 glibc wcrtomb/wcsrtombs，Java 服务默认 locale 不启用该字符集，也不直接调用 glibc wcrtomb",
+      "fixable": "none",
+      "expires": "2027-03-18",
+      "addedAt": "2026-12-18",
+      "evidence": "2026-12-18 PR #912 head 4e758586 Security run 50328054417 job 155248595715，nexus-signing-service:scan (debian 13.8) 实扫 [NEW] CVE-2026-146838 / libc6 HIGH；Trivy 未给出 trixie FixedVersion；Debian security tracker 2026-12-18：trixie 2.41-12+deb13u6 vulnerable，fixed 仅 sid 2.44-6 / unstable 2.43-10"
+    },
+    {
+      "id": "CVE-2026-146838",
+      "package": "libc-bin",
+      "scope": "os",
+      "reason": "同 libc6 2.41-12+deb13u6：trixie 无 FixedVersion，distroless java17-debian13 带 trixie libc-bin；Java 服务不启用 yi_US/CP1255 locale，也不直接调用 glibc wcrtomb",
+      "fixable": "none",
+      "expires": "2027-03-18",
+      "addedAt": "2026-12-18",
+      "evidence": "同 libc6 条目：PR #912 Security job 155248595715 实扫 nexus-signing-service:scan (debian 13.8) 命中 libc-bin/libc6；Trivy FixedVersion 为空；Debian tracker trixie vulnerable、fixed 仅 sid/unstable"
+    },
+    {
       "id": "CVE-2026-102554",
       "package": "com.google.guava:guava",
       "scope": "app",
