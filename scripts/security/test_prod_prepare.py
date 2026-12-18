@@ -93,7 +93,7 @@ class ProdPrepareTests(unittest.TestCase):
 
     def test_environment_generation_is_complete_and_secret_safe(self) -> None:
         required = prod_prepare.required_keys(ROOT / "docker-compose.prod.yml")
-        self.assertEqual(len(required), 26)
+        self.assertEqual(len(required), 29)
         self.assertTrue(all(self.values.get(key) for key in required))
         self.assertRegex(self.values["MPC_STORAGE_KEY"], r"^[0-9a-f]{64}$")
         self.assertNotEqual(int(self.values["MPC_STORAGE_KEY"], 16), 0)
@@ -347,6 +347,12 @@ class ProdPrepareTests(unittest.TestCase):
         shutil.copytree(ROOT / "scripts", managed / "scripts")
         shutil.copy2(ROOT / "docker-compose.prod.yml", managed / "docker-compose.prod.yml")
         shutil.copy2(ROOT / ".env.prod.example", managed / ".env.prod.example")
+        version_dir = managed / "nexus-core" / "nexus-core" / "src" / "main" / "resources"
+        version_dir.mkdir(parents=True)
+        shutil.copy2(
+            ROOT / "nexus-core" / "nexus-core" / "src" / "main" / "resources" / "version.properties",
+            version_dir / "version.properties",
+        )
         fake_bin = managed / "bin"
         fake_bin.mkdir()
         marker = managed / "compose-called"
@@ -389,6 +395,12 @@ class ProdPrepareTests(unittest.TestCase):
         shutil.copytree(ROOT / "scripts", managed / "scripts")
         shutil.copy2(ROOT / "docker-compose.prod.yml", managed / "docker-compose.prod.yml")
         shutil.copy2(ROOT / ".env.prod.example", managed / ".env.prod.example")
+        version_dir = managed / "nexus-core" / "nexus-core" / "src" / "main" / "resources"
+        version_dir.mkdir(parents=True)
+        shutil.copy2(
+            ROOT / "nexus-core" / "nexus-core" / "src" / "main" / "resources" / "version.properties",
+            version_dir / "version.properties",
+        )
         fake_bin = managed / "bin"
         fake_bin.mkdir()
         marker = managed / "compose-called"

@@ -32,7 +32,7 @@ delivery-bundle-<时间戳>/
 ├── scripts/                        # 全量自检/验收/演练/纳管入口（数量以生成回执为准）——交付方拿到包即可自证
 ├── evidence/                       # LICENSE/NOTICE + .trivyignore + 安全基线 + 依赖清单 + SBOM + 逐镜像 CVE
 ├── images/*.tar                    # 镜像 tar（仅 --with-images 且本地已有镜像）
-├── .env.prod.example               # 22 个强制变量模板（生成器只写本机 .env.prod）
+├── .env.prod.example               # 29 个变量模板（含 NEX_IMAGE_REGISTRY/NEX_IMAGE_TAG/NEX_SETTLEMENT_ENABLED；生成器只写本机 .env.prod）
 ├── docker-compose.prod.yml         # compose 路径清单（根级）
 ├── prometheus.yml                  # compose 路径 prometheus 抓取配置（compose bind mount 源）
 ├── deploy/                         # compose 路径 bind mount 源：mysql init SQL / redis.conf / seata 配置
@@ -44,8 +44,10 @@ delivery-bundle-<时间戳>/
 └── SHA256SUMS                      # 逐文件校验和
 ```
 
-> **为什么必须带 `jars/`**：`docker-compose.prod.yml` 里 nexus-* 服务全是 `build:`（**从源码构建**），
-> 离线客户机若没有源码树 + Gradle/Rust 缓存就装不出来 ⇒ 交付包必须给**预构建产物**。
+> **为什么必须带 `jars/`**：`docker-compose.prod.yml` 里 nexus-* 服务同时声明 `build:` 与
+> `image: ${NEX_IMAGE_REGISTRY}/…:${NEX_IMAGE_TAG}`（2026-12-19 起）——**tar 安装机必须用
+> `up -d --no-build`**（无源码，build 必然失败）；image 引用指向包内 `images/*.tar` 导入的镜像。
+> 离线客户机没有源码树 + Gradle/Rust 缓存就 build 不出来 ⇒ 交付包必须给**预构建产物**。
 > 这也是「jar 裸进程路径」存在的原因（§4.3）。
 >
 > **为什么必须带 `evidence/`**：私有化交付必问「许可怎么声明、你们豁免了什么漏洞」——
@@ -178,6 +180,9 @@ bash scripts/acceptance-e2e.sh
 > **注意**：`NEX_SETTLEMENT_ENABLED` 缺省为 `true` 且需有效 `NEX_SETTLEMENT_PLATFORM_ADDRESS`，否则网关启动守卫 fail-closed；
 > 沙箱/无结算场景请在 `.env.prod` 显式写 `NEX_SETTLEMENT_ENABLED=false`。
 > `zk-groth16-service` 自 v5 起随包（`images.lock` 第 20 条），tar 路径可直接起 zk 链路。
+> **2026-12-19 复测**（`coldload-20261219`，v4 包 + 本次 image 引用修复后的 compose）：20/20 tar load OK；
+> gateway `/actuator/health` 200；`/actuator/prometheus` 无 token 401 / 错 token 401 / 正确 Bearer 200，
+> 导出 **36** 个 `nexus_*` 指标族（头必须是 `Authorization: Bearer`，不是 `X-Metrics-Token`）。
 
 ### 4.3 裸进程路径（jar，客户机无 Docker / 无 Gradle）
 
