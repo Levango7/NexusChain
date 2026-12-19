@@ -198,7 +198,7 @@ class NcTaskTest(unittest.TestCase):
         self.assertTrue(calls[3][2].endswith("docker-compose.prod.yml"))
         self.assertEqual(calls[3][3], "--env-file")
         self.assertTrue(calls[3][4].endswith(".env.prod"))
-        self.assertEqual(calls[3][5:], ["up", "-d"])
+        self.assertEqual(calls[3][5:], ["up", "-d", "--no-build"])
 
     def test_compose_down_does_not_pass_detach(self):
         result, receipt = self.run_task("compose-down")

@@ -151,7 +151,10 @@ case "$ACTION" in
     fi
     sub="up"; [ "$ACTION" = "compose-down" ] && sub="down"
     compose_args=(compose -f "$ROOT/docker-compose.prod.yml" --env-file "$env_file" "$sub")
-    [ "$ACTION" = "compose-up" ] && compose_args+=(-d)
+    # 交付包/tar 安装机没有源码树：compose 里的 build: 段在此不可用，
+    # 必须用预构建镜像（compose 的 image: 字段）。缺 --no-build 时 docker
+    # 会强行解析 build.context，在无源码目录直接 `lstat nexus-core: no such file`。
+    [ "$ACTION" = "compose-up" ] && compose_args+=(-d --no-build)
     echo "== nc-task: $ACTION =="
     docker "${compose_args[@]}" 2>&1 | tail -n 20
     rc="${PIPESTATUS[0]}"

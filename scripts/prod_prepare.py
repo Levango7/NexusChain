@@ -35,9 +35,14 @@ NON_SECRET_KEYS = {
     "GRAFANA_ADMIN_USER",
     "MYSQL_USER",
     "NACOS_USERNAME",
+    "NEX_IMAGE_REGISTRY",
+    "NEX_IMAGE_TAG",
+    "NEX_SETTLEMENT_ENABLED",
     "POSTGRES_USER",
     "SENTINEL_USERNAME",
 }
+VERSION_RE = re.compile(r"versionNumber='([^']+)'")
+SERVICE_BLOCK_RE = re.compile(r"(?m)^  ([a-z0-9][a-z0-9_-]*):\n(.*?)(?=^  [a-z0-9][a-z0-9_-]*:\n|\Z)", re.S)
 WINDOWS = os.name == "nt" or sys.platform.startswith(("msys", "cygwin"))
 
 
@@ -51,6 +56,17 @@ def required_keys(compose: Path) -> list[str]:
     if not compose.is_file():
         raise ProdError(f"缺少 compose 文件：{compose}", 2)
     return sorted(set(REQUIRED_RE.findall(compose.read_text(encoding="utf-8"))))
+
+
+def release_tag(root: Path) -> str:
+    """返回交付镜像 tag（v + version.properties 的 versionNumber）。"""
+    props = root / "nexus-core" / "nexus-core" / "src" / "main" / "resources" / "version.properties"
+    if not props.is_file():
+        raise ProdError(f"缺少版本文件：{props}", 2)
+    match = VERSION_RE.search(props.read_text(encoding="utf-8"))
+    if not match:
+        raise ProdError(f"无法从 {props} 解析 versionNumber", 1)
+    return "v" + match.group(1)
 
 
 def parse_env(path: Path) -> dict[str, str]:
@@ -166,11 +182,14 @@ def validate_env(values: dict[str, str], required: list[str]) -> None:
         verify_rpc_token(token, app_id, app_secret)
 
 
-def generate_values(required: list[str], ttl_days: int) -> dict[str, str]:
+def generate_values(required: list[str], ttl_days: int, tag: str) -> dict[str, str]:
     app_id = secrets.token_hex(16)
     app_secret = secrets.token_hex(32)
     rpc_token, _ = generate_rpc_token(app_id, app_secret, ttl_days)
     generated = {
+        "NEX_IMAGE_REGISTRY": "ghcr.io/levango7/nexuschain",
+        "NEX_IMAGE_TAG": tag,
+        "NEX_SETTLEMENT_ENABLED": "false",
         "MPC_STORAGE_KEY": secrets.token_hex(32),
         "NEX_MASTER_KEY": base64.b64encode(secrets.token_bytes(32)).decode("ascii"),
         "NEXUS_MPC_KEK": base64.b64encode(secrets.token_bytes(32)).decode("ascii"),
@@ -231,7 +250,7 @@ def prepare_env(root: Path, output: Path, ttl_days: int) -> int:
         return 0
     if not output.parent.is_dir():
         raise ProdError(f"输出目录不存在：{output.parent}", 2)
-    values = generate_values(required, ttl_days)
+    values = generate_values(required, ttl_days, release_tag(root))
     order: list[str] = []
     for raw in example.read_text(encoding="utf-8").splitlines():
         match = ENV_RE.match(raw.strip())
@@ -412,7 +431,19 @@ def validate_compose(root: Path) -> None:
     signing_block = text.split("  nexus-signing-service:", 1)[1].split("\n  nexus-wallet-service:", 1)[0]
     if "node-A/key.pem" in signing_block or "client-signing/key.pem" not in signing_block:
         raise ProdError("签名服务必须使用独立 client-signing 身份，不得复用 MPC 节点私钥", 1)
+    missing_image = [
+        name
+        for name, block in SERVICE_BLOCK_RE.findall(text)
+        if re.search(r"(?m)^    build:", block) and not re.search(r"(?m)^    image:", block)
+    ]
+    if missing_image:
+        raise ProdError(
+            "production compose 中声明 build: 的服务缺 image: 引用，tar/无源码安装机无法起栈："
+            + ", ".join(missing_image),
+            1,
+        )
     print("[PASS] production compose 使用最小权限证书 bind mount，未挂载 CA.key 或签名服务复用节点私钥")
+    print("[PASS] 每个 build: 服务都带 image: 引用（离线 tar 安装可用预构建镜像）")
 
 
 def check(root: Path, env_file: Path, certs_dir: Path, config_dir: Path, skip_openssl: bool) -> int:

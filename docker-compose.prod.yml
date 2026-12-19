@@ -33,6 +33,7 @@ services:
   nexus-gateway:
     # 2026-10-18：Java 模块构建上下文必须是 repo 根（Dockerfile 需根级 gradlew/
     # settings.gradle/build.gradle 解析 project() 依赖），此前指向模块目录会直接构建失败。
+    image: ${NEX_IMAGE_REGISTRY:?}/nexus-gateway:${NEX_IMAGE_TAG:?}
     build:
       context: .
       dockerfile: nexus-gateway/Dockerfile
@@ -85,9 +86,9 @@ services:
       #   - NEX_SETTLEMENT_ENABLED=false + 有地址：正常启动，仍不执行（开关优先）；
       #   - NEX_SETTLEMENT_ENABLED=true + 有效地址：正常结算；
       #   - NEX_SETTLEMENT_ENABLED=true + 空地址/占位符：启动失败（守卫点名键与解法）。
-      # 注意：不写 NEX_SETTLEMENT_ENABLED 等于开启（Spring 默认 true），会走启动校验；
-      # 想关闭结算必须显式写 false。
-      - NEX_SETTLEMENT_ENABLED=${NEX_SETTLEMENT_ENABLED:-true}
+      # 注意：2026-12-19 起此键在 compose 里是**必填**（:? 强制）。出厂 .env.prod
+      # 由 prod-prepare 写成 false；生产要开结算时显式改 true 并同时配地址。
+      - NEX_SETTLEMENT_ENABLED=${NEX_SETTLEMENT_ENABLED:?prod 必需：true 必须同时配 NEX_SETTLEMENT_PLATFORM_ADDRESS；纯交付/验收环境置 false}
       - NEX_SETTLEMENT_PLATFORM_ADDRESS=${NEX_SETTLEMENT_PLATFORM_ADDRESS:-}
     healthcheck:
       # 2026-12-10 J4 起栈实测：总 /actuator/health 包含外部 PSP 连接器与
@@ -115,6 +116,7 @@ services:
         condition: service_healthy
 
   nexus-core:
+    image: ${NEX_IMAGE_REGISTRY:?}/nexus-core:${NEX_IMAGE_TAG:?}
     build:
       context: .
       dockerfile: nexus-core/Dockerfile
@@ -156,6 +158,7 @@ services:
 
   # === 签名服务（端口 8082，TCC 分布式事务） ===
   nexus-signing-service:
+    image: ${NEX_IMAGE_REGISTRY:?}/nexus-signing-service:${NEX_IMAGE_TAG:?}
     build:
       context: .
       dockerfile: nexus-signing-service/Dockerfile
@@ -246,6 +249,7 @@ services:
 
   # === 钱包管理服务（端口 8083，提现审批 TCC） ===
   nexus-wallet-service:
+    image: ${NEX_IMAGE_REGISTRY:?}/nexus-wallet-service:${NEX_IMAGE_TAG:?}
     build:
       context: .
       dockerfile: nexus-wallet-service/Dockerfile
@@ -298,6 +302,7 @@ services:
 
   # === 桥接服务（端口 8084，REQ-29 修正：原 8082→8084） ===
   nexus-bridge:
+    image: ${NEX_IMAGE_REGISTRY:?}/nexus-bridge:${NEX_IMAGE_TAG:?}
     build:
       context: .
       dockerfile: nexus-bridge/Dockerfile
@@ -343,6 +348,7 @@ services:
 
   # === API 网关（端口 8085，统一入口 Spring Cloud Gateway） ===
   nexus-api-gateway:
+    image: ${NEX_IMAGE_REGISTRY:?}/nexus-api-gateway:${NEX_IMAGE_TAG:?}
     build:
       context: .
       dockerfile: nexus-api-gateway/Dockerfile
@@ -386,6 +392,7 @@ services:
   # （见 nexus-explorer/Dockerfile；前端 API 基址编译期留空 → 相对路径，无需跨源配置）。
   # 需要 repo 根上下文（COPY nexus-explorer/ 的两个 workspace）。
   nexus-explorer:
+    image: ${NEX_IMAGE_REGISTRY:?}/nexus-explorer:${NEX_IMAGE_TAG:?}
     build:
       context: .
       dockerfile: nexus-explorer/Dockerfile
@@ -421,6 +428,7 @@ services:
   mpc-engine-0:
     # 构建上下文 = 仓库根（同 docker-compose.yml 的说明：Dockerfile 依赖
     # /app/mpc-engine 路径布局；context 给子目录会构建失败）
+    image: ${NEX_IMAGE_REGISTRY:?}/mpc-engine:${NEX_IMAGE_TAG:?}
     build:
       context: .
       dockerfile: mpc-engine/Dockerfile
@@ -470,6 +478,7 @@ services:
   mpc-engine-1:
     # 构建上下文 = 仓库根（同 docker-compose.yml 的说明：Dockerfile 依赖
     # /app/mpc-engine 路径布局；context 给子目录会构建失败）
+    image: ${NEX_IMAGE_REGISTRY:?}/mpc-engine:${NEX_IMAGE_TAG:?}
     build:
       context: .
       dockerfile: mpc-engine/Dockerfile
@@ -515,6 +524,7 @@ services:
   mpc-engine-2:
     # 构建上下文 = 仓库根（同 docker-compose.yml 的说明：Dockerfile 依赖
     # /app/mpc-engine 路径布局；context 给子目录会构建失败）
+    image: ${NEX_IMAGE_REGISTRY:?}/mpc-engine:${NEX_IMAGE_TAG:?}
     build:
       context: .
       dockerfile: mpc-engine/Dockerfile
