@@ -47,10 +47,14 @@ SCAN_GLOBS = [
 ]
 
 # 这些路径下的 System.out 是**合理**的：示例代码本就该打印到控制台
+# PlatformWalletEnvTool 是 CLI 工具，其产品就是写到 stdout 的键值块
+# （供粘贴进 .env.prod / nexus-secrets），且 nexus-sdk/java 无 slf4j
+# 绑定，改 logger 会让输出静默丢失，故按 /tools/ 同类例外放行。
 SYSTEM_OUT_ALLOWLIST = (
     '/examples/',
     '/tools/',
     '/test/',
+    '/wallet/PlatformWalletEnvTool.java',
 )
 
 RULE_PRINT_STACK_TRACE = 'printStackTrace'
