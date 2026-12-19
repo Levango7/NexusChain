@@ -203,6 +203,14 @@ nexus:
   # Token symbol used across the platform
   token-symbol: NEX
 
+  # === 商户入驻结算地址分配（默认 DISABLED fail-closed） ===
+  # 真实钱包服务地址分配接口未实现；默认拒绝审核通过（不生成 0x<uuid> 假地址）。
+  # SIMULATED 仅在 dev/test/local/sandbox profile 下允许：生成合法 Base58 地址但
+  # 无私钥，仅用于本地/沙箱打通入驻与下单链路，绝不能用于真实收款。
+  onboarding:
+    settlement-address:
+      mode: ${NEX_ONBOARDING_SETTLEMENT_ADDRESS_MODE:DISABLED}
+
   # === 结算开关与平台出款地址（启动期 fail-closed） ===
   # enabled 默认 true（结算开启）。只有部署方主动写 false（推荐环境变量
   # NEX_SETTLEMENT_ENABLED=false）才跳过地址校验；此时调度器不执行，
