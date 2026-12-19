@@ -3,6 +3,7 @@ package org.nexus.gateway.clearing;
 import org.nexus.gateway.account.*;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -28,6 +29,13 @@ import java.util.UUID;
 public class SettlementTransferService {
 
     private static final Logger log = LoggerFactory.getLogger(SettlementTransferService.class);
+
+    /**
+     * DEBIT 划拨默认拒绝：当前没有生产生产者/出款闸门，若库中存在存量 PENDING
+     * DEBIT 行，调度器会直接 withdraw 商户余额。需要显式开启并先接好出款闸门。
+     */
+    @Value("${nexus.settlement-transfer.debit-enabled:false}")
+    private boolean debitEnabled = false;
 
     private final ClearingSettlementRecordRepository recordRepository;
     private final AccountService accountService;
@@ -106,6 +114,14 @@ public class SettlementTransferService {
                                                                String batchNo, String direction) {
         if (amount == null || amount.compareTo(BigDecimal.ZERO) <= 0) {
             throw new IllegalArgumentException("划拨金额必须大于 0");
+        }
+        if ("DEBIT".equalsIgnoreCase(direction) && !debitEnabled) {
+            // 与 legacy cold paths / batch settlement 同款防误接闸门：
+            // 余额变更前 fail-closed，绝不因库中存量 PENDING DEBIT 行直接扣款。
+            throw new IllegalStateException(
+                    "DEBIT settlement transfer is disabled (no approved payout path); "
+                            + "set nexus.settlement-transfer.debit-enabled=true only after "
+                            + "wiring an approved payout gate");
         }
 
         log.info("执行结算划拨: merchantId={}, amount={}, batchNo={}, direction={}",

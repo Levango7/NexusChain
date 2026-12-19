@@ -53,7 +53,7 @@
 | 6 | 提现审批链不校验/不冻结托管余额 | 理论上可超额提现 | **已修**（2026-12-04）：签名广播前校验币种（仅托管资产）与 HOT 余额，不足 fail-closed；`EXECUTED/EXECUTED_UNVERIFIED` 同事务幂等扣 HOT（`custody_withdrawal_debits`，V9），余额不足留 PENDING 重试，不扣成负数。 |
 | 7 | 大额提现（≥1 万）在 signing 侧转人工审批后，wallet 侧直接置 FAILED | 语义错（不是失败而是待审批），两条审批流未打通 | **未修**（建议：识别 2001/PENDING 语义，新增 `PENDING_MANUAL_REVIEW` 而非 FAILED） |
 | 8 | `ManualPayoutExecutor` 的"台账"只在进程内存 | 重启失忆、无核销端点 | **未修**（建议：落库 `payout_tasks` + 核销端点） |
-| 9 | `SettlementTransferService` DEBIT 分支不经出款闸门 | 若库中存在存量 PENDING 行会直接扣账 | **未修**（无生产者；建议加与 #2 同款防误接闸门） |
+| 9 | `SettlementTransferService` DEBIT 分支不经出款闸门 | 若库中存在存量 PENDING 行会直接扣账 | **已加闸门**（2026-12-19）：`nexus.settlement-transfer.debit-enabled=false` 默认 fail-closed，DEBIT 在落记录/动账前抛错；显式开启后才走既有 withdraw 路径；CREDIT 不受影响。 |
 
 ### 3.1 冷钱包出款/调拨拆分（关键前提：当前 gateway 只能热钱包签名）
 
