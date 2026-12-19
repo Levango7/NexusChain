@@ -86,6 +86,21 @@ class SigningApprovalWhitelistVisibilityTest {
         assertTrue(messages(Level.WARN).findAny().isEmpty(), "已配置时不能打未配置 WARN");
     }
 
+    @Test
+    @DisplayName("DB 已登记审批人 → INFO 而非 WARN（'已可运维'与'已锁死'要在日志里可分）")
+    void registeredApproverTurnsWarnIntoInfo() {
+        SigningApprovalService service = serviceWithWhitelist(null);
+        InMemoryApproverRegistry registry = new InMemoryApproverRegistry();
+        registry.add("alice@nexus", null, "ops-admin");
+        ReflectionTestUtils.setField(service, "approverRegistry", registry);
+
+        service.logApproverWhitelistVisibility();
+
+        assertTrue(messages(Level.INFO).anyMatch(m -> m.contains("审批人白名单已配置")));
+        assertTrue(messages(Level.WARN).findAny().isEmpty(),
+                "DB 登记后不能再打'审批人白名单未配置'的 WARN");
+    }
+
     private static SigningApprovalService serviceWithWhitelist(String whitelist) {
         SigningApprovalService service = new SigningApprovalService(
                 mock(MpcApprovalPolicy.class),

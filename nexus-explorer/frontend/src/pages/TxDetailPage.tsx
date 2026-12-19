@@ -66,6 +66,16 @@ const TxDetailPage: React.FC = () => {
     tx.status === "success" ? "success" : tx.status === "failed" ? "danger" : "warning";
   const batchItems = tx.typeName === "BATCH_TRANSFER" ? parseBatchTransferItems(tx.data) : [];
 
+  // 状态枚举走 i18n，避免中文界面直接暴露 success/failed 等后端枚举。
+  const statusLabel =
+    tx.status === "success"
+      ? t("tx.statusSuccess")
+      : tx.status === "failed"
+        ? t("tx.statusFailed")
+        : tx.status === "pending"
+          ? t("tx.statusPending")
+          : t("tx.statusUnknown", { status: orDash(tx.status) });
+
   // 字段与后端 toRpcTransaction 严格对齐：type/typeName/fee/nonce 只作为
   // BATCH_TRANSFER 的可选增量出现；旧交易缺失时仍不渲染空标签。
   const rows: [string, React.ReactNode][] = [
@@ -73,7 +83,7 @@ const TxDetailPage: React.FC = () => {
     [
       t("tx.status"),
       <Badge tone={statusTone} outlined>
-        {String(orDash(tx.status)).toUpperCase()}
+        {statusLabel}
       </Badge>,
     ],
     [

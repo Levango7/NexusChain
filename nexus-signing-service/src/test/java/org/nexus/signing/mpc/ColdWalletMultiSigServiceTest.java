@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.nexus.signing.controller.NodeController;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.math.BigDecimal;
 import java.util.List;
@@ -42,6 +43,8 @@ public class ColdWalletMultiSigServiceTest {
         approvalPolicy.addToWhitelist("whitelisted-addr");
         service = new ColdWalletMultiSigService(
                 signer, aggregator, approvalPolicy, nodeController);
+        // 单元测试显式开启 skeleton（生产默认 fail-closed，由专门用例覆盖）
+        ReflectionTestUtils.setField(service, "allowSkeleton", true);
     }
 
     private MpcWallet newWallet(String walletId, int threshold) {
@@ -159,6 +162,38 @@ public class ColdWalletMultiSigServiceTest {
         // signer 是 mock，runSigningRounds 是 no-op，session 仍处于 PENDING/CREATED
         // 不抛异常即视为成功
         assertNotNull(service.getSessionStatus(sessionId));
+    }
+
+    // ==================== 生产 fail-closed（禁止 FROZEN 伪签名） ====================
+
+    @Test
+    public void testParticipantSignRejectsSkeletonByDefault() {
+        ColdWalletMultiSigService production = new ColdWalletMultiSigService(
+                signer, aggregator, approvalPolicy, nodeController);
+        production.registerWallet(newWallet("w1", 3));
+        String sessionId = production.initMultiSigTransfer(
+                "w1", "from", "whitelisted-addr",
+                new BigDecimal("50000"), "NEX", "req",
+                threeOnlineParticipants());
+
+        MpcProtocolException ex = assertThrows(MpcProtocolException.class,
+                () -> production.participantSign(sessionId));
+        assertTrue(ex.getMessage().contains("禁止 FROZEN 伪签名"));
+    }
+
+    @Test
+    public void testAggregateRejectsSkeletonByDefault() {
+        ColdWalletMultiSigService production = new ColdWalletMultiSigService(
+                signer, aggregator, approvalPolicy, nodeController);
+        production.registerWallet(newWallet("w1", 3));
+        String sessionId = production.initMultiSigTransfer(
+                "w1", "from", "whitelisted-addr",
+                new BigDecimal("50000"), "NEX", "req",
+                threeOnlineParticipants());
+
+        MpcProtocolException ex = assertThrows(MpcProtocolException.class,
+                () -> production.aggregateAndBroadcast(sessionId));
+        assertTrue(ex.getMessage().contains("禁止 FROZEN 伪签名"));
     }
 
     // ==================== aggregateAndBroadcast ====================

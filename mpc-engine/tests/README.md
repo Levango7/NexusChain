@@ -11,14 +11,15 @@
 | 文件 | 验证内容 |
 |------|----------|
 | `cggmp_dkg_sim.rs` | 三方 keygen 仿真：批量 `IncompleteKeyShare` 产出与 `validate` 通过 |
-| `cggmp_threshold_e2e.rs` | 三方 keygen → aux → assembleShare → **2-of-3 sign** → 验签里程碑 |
+| `cggmp_threshold_e2e.rs` | 三方 keygen → aux → assembleShare → **2-of-3 sign** → 验签里程碑；门限份额 refresh 必须被拒 |
+| `cggmp_refresh_e2e.rs` | **n-of-n key refresh**：非门限 DKG → 刷新（公钥逐字节不变）→ 刷新后仍可签名并验签 |
 | `cggmp_rpc_e2e.rs` | 进程内起 3 个 tonic server，经 `MpcCryptoService` RPC 面（`Cg*` + relay）跑全链路 |
 | `cggmp_persistence_recovery.rs` | 份额落盘（NXC1 信封）→ "重启"（同 StorageCtx 新实例）→ 恢复 → 签名 |
 
 ```bash
 cd mpc-engine
 cargo test --features tls --test cggmp_dkg_sim --test cggmp_threshold_e2e \
-  --test cggmp_rpc_e2e --test cggmp_persistence_recovery
+  --test cggmp_refresh_e2e --test cggmp_rpc_e2e --test cggmp_persistence_recovery
 ```
 
 CI：`build-and-test` job 的「MPC CGGMP21 E2E (in-process protocol tests)」步骤

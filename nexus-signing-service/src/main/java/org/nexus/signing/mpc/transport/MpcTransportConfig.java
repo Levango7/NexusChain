@@ -1,10 +1,9 @@
 package org.nexus.signing.mpc.transport;
 
-import jakarta.annotation.PostConstruct;
-import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
@@ -40,10 +39,17 @@ import org.springframework.context.annotation.Configuration;
  *
  * <h2>生命周期</h2>
  * <ul>
- *   <li>{@link #initTransport}（{@link PostConstruct}）：若 real-grpc-enabled=true，
- *       启动 {@link MpcTransportGrpcServer}。</li>
- *   <li>{@link #destroyTransport}（{@link PreDestroy}）：关闭 gRPC server。</li>
+ *   <li>{@link #mpcTransportGrpcServer}（{@code @Bean(initMethod="start")}，
+ *       仅 {@code real-grpc-enabled=true} 时创建）：启动 {@link MpcTransportGrpcServer}；
+ *       容器关闭时走 {@code destroyMethod="stop"}。</li>
  * </ul>
+ *
+ * <p><b>为什么不用 {@code @PostConstruct}（2026-12-18）</b>：原实现在本配置类的
+ * {@code @PostConstruct} 里调用自己的 {@code @Bean mpcTransport()} 方法取实例，
+ * 而此刻配置类本身仍在创建中 ⇒ Spring 报 "requested bean is currently in creation"
+ * 循环依赖，{@code real-grpc-enabled=true} 的进程直接起不来（dev/prod 实测均可复现）。
+ * 改成独立的 {@code @Bean(initMethod="start")} 后，server 在 transport bean 就绪后创建，
+ * 依赖方向单向，也顺带消除了"同一 stub 被 new 两次"的浪费。</p>
  *
  * @see GrpcMpcTransportStub
  * @see InMemoryMpcTransport
@@ -92,8 +98,37 @@ public class MpcTransportConfig {
     @Value("${mpc.transport.auth-token:}")
     private String authToken;
 
-    /** gRPC server 实例（real-grpc-enabled=true 时创建）。 */
-    private MpcTransportGrpcServer grpcServer;
+    /**
+     * 创建并启动本节点 gRPC server（仅 {@code real-grpc-enabled=true} 时存在）。
+     *
+     * <p>MPC-P0-02：服务端 mTLS 使用 client-cert/client-key 作为服务端证书
+     * （P2P 场景下每个节点既是客户端也是服务端，证书复用）；TLS 三项不全且
+     * {@code use-plaintext=false} 时 {@link MpcTransportGrpcServer#start()} 直接抛错，
+     * 本 Bean 创建失败 ⇒ 应用启动失败（fail-closed，绝不以明文监听）。</p>
+     *
+     * <p>MPC-P1-03：传入 {@link #authToken}，非空时 server 校验每个请求的
+     * {@code Authorization: Bearer <token>} 头。</p>
+     *
+     * @param transport 由 {@link #mpcTransport()} 提供的传输实现
+     * @return 已启动（{@code initMethod="start"}）的 server
+     */
+    @Bean(initMethod = "start", destroyMethod = "stop")
+    @ConditionalOnProperty(prefix = "mpc.transport", name = "real-grpc-enabled",
+            havingValue = "true")
+    public MpcTransportGrpcServer mpcTransportGrpcServer(MpcTransport transport) {
+        if (!(transport instanceof GrpcMpcTransportStub stub)) {
+            throw new IllegalStateException(
+                    "mpc.transport.real-grpc-enabled=true but MpcTransport bean is "
+                            + transport.getClass().getName());
+        }
+        log.info("Creating MpcTransportGrpcServer: port={}, plaintext={}, tls={}, authToken={}",
+                localPort, usePlaintext,
+                !usePlaintext && GrpcTlsContextFactory.isTlsConfigComplete(
+                        tlsTrustCertPath, tlsClientCertPath, tlsClientKeyPath),
+                authToken != null && !authToken.isEmpty() ? "(set)" : "(empty)");
+        return new MpcTransportGrpcServer(stub, localPort, usePlaintext,
+                tlsTrustCertPath, tlsClientCertPath, tlsClientKeyPath, authToken);
+    }
 
     /**
      * 创建 {@link MpcTransport} Bean。
@@ -120,50 +155,5 @@ public class MpcTransportConfig {
         }
         log.info("Creating InMemoryMpcTransport (development mode)");
         return new InMemoryMpcTransport();
-    }
-
-    /**
-     * 初始化传输层：若 real-grpc-enabled=true，启动 gRPC server。
-     *
-     * <p>MPC-P1-03 修复：将 {@link #authToken} 传入 {@link MpcTransportGrpcServer}，
-     * 非空时 server 会校验每个请求的 {@code Authorization: Bearer <token>} 头。</p>
-     *
-     * @throws Exception 若 gRPC server 启动失败（端口绑定失败等）
-     */
-    @PostConstruct
-    public void initTransport() throws Exception {
-        if (!realGrpcEnabled) {
-            return;
-        }
-        MpcTransport transport = mpcTransport();
-        if (!(transport instanceof GrpcMpcTransportStub)) {
-            return;
-        }
-        GrpcMpcTransportStub stub = (GrpcMpcTransportStub) transport;
-        try {
-            // MPC-P0-02: 服务端 mTLS 使用 client-cert/client-key 作为服务端证书
-            // （P2P 场景下每个节点既是客户端也是服务端，证书复用）
-            // MPC-P1-03: 传入 authToken 用于校验 Authorization 头
-            grpcServer = new MpcTransportGrpcServer(stub, localPort, usePlaintext,
-                    tlsTrustCertPath, tlsClientCertPath, tlsClientKeyPath, authToken);
-            grpcServer.start();
-            log.info("MpcTransport gRPC server started on port {} (authToken={})",
-                    localPort, authToken != null && !authToken.isEmpty() ? "enabled" : "disabled");
-        } catch (Exception e) {
-            log.error("Failed to start MpcTransport gRPC server on port {}: {}",
-                    localPort, e.getMessage(), e);
-            throw e;
-        }
-    }
-
-    /**
-     * 销毁传输层：关闭 gRPC server。
-     */
-    @PreDestroy
-    public void destroyTransport() {
-        if (grpcServer != null) {
-            grpcServer.stop();
-            log.info("MpcTransport gRPC server stopped");
-        }
     }
 }

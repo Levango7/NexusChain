@@ -16,8 +16,8 @@
 #   kubectl apply -f deploy/istio/authorization-policies.yaml -n nexus
 #
 # 验证：
-#   kubectl exec -n nexus deploy/nexus-gateway -- curl nexus-signing-service:8082/api/v1/signing/health
-#   # 期望：200（允许的签名健康检查）
+#   kubectl exec -n nexus deploy/nexus-gateway -- curl nexus-signing-service:8082/api/v1/transfers/capability
+#   # 期望：200（网关健康探针实际调用的端点）
 #   kubectl exec -n nexus deploy/nexus-gateway -- curl nexus-signing-service:8082/api/v1/wallet/balance
 #   # 期望：403（签名服务不允许钱包路径）
 # ============================================================================
@@ -76,6 +76,21 @@ spec:
               - POST
               - GET
             paths:
+              # === 2026-12-18 修正（board 20261024-0609-istio-signing-path-mismatch） ===
+              # 原清单只有 /api/v1/signing/*，但 signing-service 的真实路由是
+              # transfers / mpc（见各 controller 的 @RequestMapping）：
+              #   TxController              → /api/v1/transfers/{sign,sign/approved,capability,status}
+              #   MpcColdWalletController   → /api/v1/mpc/{dkg,...}
+              #   MpcWhitelistController    → /api/v1/mpc/whitelist
+              #   SigningApprovalController → /api/v1/signing/approvals/**
+              #   BusinessApprovalController→ /api/v1/signing/business-approvals/**
+              #   SigningApprovalApproverController → /api/v1/signing/approvers
+              # 策略一旦生效，原清单会把网关对签名服务的**全部真实调用**拒掉
+              # （health 之外一条不剩），资金主链路直接 403。此处按实际路由补齐。
+              # 根路径遗留端点（/ClientToTransferAccount、/getNoncePool、
+              # /fromPassword 等）不在网关调用面内，刻意不放行。
+              - /api/v1/transfers/*
+              - /api/v1/mpc/*
               - /api/v1/signing/*
               - /actuator/health
               - /actuator/health/readiness

@@ -210,13 +210,9 @@ public class ChainRpcClient {
             ResponseEntity<Map> resp = restTemplate.postForEntity(url, request, Map.class);
 
             if (resp.getBody() == null) return false;
-            // Core returns APIResult {code, message, data}. Success code for a verified
-            // and accepted transfer is 2000.
-            Object code = resp.getBody().get("code");
-            if (code instanceof Number) {
-                return ((Number) code).intValue() == 2000;
-            }
-            return false;
+            // Core 返回 APIResult，文档（nexus-rpc-doc §二）的键是 statusCode，
+            // 历史实现只认 code ⇒ 真实节点受理也被判失败。统一走 NodeRpcCodes。
+            return NodeRpcCodes.isSuccess(resp.getBody());
         } catch (RuntimeException e) {
             log.warn("Failed to broadcast transaction: {}", e.getMessage());
             return false;

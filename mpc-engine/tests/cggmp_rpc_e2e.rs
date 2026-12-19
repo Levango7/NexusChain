@@ -23,7 +23,7 @@
 use mpc_engine::proto::mpc_crypto::{
     mpc_crypto_service_client::MpcCryptoServiceClient, CgPumpRequest, CgPumpResponse,
     CgRelayMessage, CgRelayPullRequest, CgSessionOnly, CgStartAuxRequest, CgStartKeygenRequest,
-    CgStartSignRequest, CgStatusResponse, CgVerifyRequest, CgVerifyResponse,
+    CgStartRefreshRequest, CgStartSignRequest, CgStatusResponse, CgVerifyRequest, CgVerifyResponse,
 };
 use tonic::transport::{Channel, Endpoint};
 use tonic::Request;
@@ -103,6 +103,7 @@ async fn cggmp_rpc_e2e_full_lifecycle_over_grpc() {
                 my_index: i,
                 total_parties: n,
                 threshold: t,
+                non_threshold: false,
             }))
             .await
             .expect("CgStartKeygen rpc")
@@ -383,4 +384,70 @@ async fn run_protocol_over_relay(
         }
         states = next;
     }
+}
+
+/// key refresh RPC 面接线验收（快速，无密码学开销）：
+/// 证明 `CgStartRefresh` / `CgPumpRefresh` 经 proto/tonic/拦截器可达，且
+/// **无既有份额时 fail-closed**（不静默成功——刷新必须基于已完成的 DKG）。
+///
+/// 真实刷新的密码学闭环（公钥不变 + 刷新后可签名）由 `cggmp_refresh_e2e.rs`
+/// 在驱动层验证；本用例只覆盖"新 RPC 是否正确接出去"这一层。
+#[tokio::test]
+async fn cg_refresh_rpc_wired_and_fail_closed_without_share() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("local addr");
+    let service = mpc_engine::server::MpcCryptoServiceImpl::with_independent_cggmp_driver();
+    tokio::spawn(async move {
+        tonic::transport::Server::builder()
+            .add_service(
+                mpc_engine::proto::mpc_crypto::mpc_crypto_service_server::MpcCryptoServiceServer::new(
+                    service,
+                ),
+            )
+            .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener))
+            .await
+            .expect("tonic server");
+    });
+    let channel = Endpoint::from_shared(format!("http://{addr}"))
+        .expect("endpoint")
+        .connect()
+        .await
+        .expect("connect");
+    let mut client = MpcCryptoServiceClient::new(channel);
+
+    let sid = "rpc-refresh-no-share".to_string();
+    let start = client
+        .cg_start_refresh(Request::new(CgStartRefreshRequest {
+            session_id: sid.clone(),
+            counter: 0,
+            my_index: 0,
+            total_parties: 3,
+        }))
+        .await
+        .expect("CgStartRefresh rpc")
+        .into_inner();
+    assert!(!start.success, "refresh without key share must fail-closed");
+    assert!(
+        start.error.contains("key_share missing"),
+        "unexpected error: {}",
+        start.error
+    );
+
+    // 未 Start 的 PumpRefresh 同样 fail-closed（不 panic、不静默成功）
+    let pump = client
+        .cg_pump_refresh(Request::new(CgPumpRequest {
+            session_id: sid,
+            incoming: vec![],
+        }))
+        .await
+        .expect("CgPumpRefresh rpc")
+        .into_inner();
+    assert!(!pump.success);
+    assert!(
+        pump.error.contains("session"),
+        "unexpected error: {}",
+        pump.error
+    );
 }

@@ -241,10 +241,10 @@ public class DefaultCustodyService implements CustodyService {
                     "insufficient cold balance: have=" + currentCold + ", need=" + amount);
         }
         // 多签审批闸门：approvalId 必须对应审批流中一条已 APPROVED 的记录。
-        // executeApprovedWithdrawal 对「不存在」的审批抛 IllegalArgumentException，
-        // 对「未达审批阈值（非 APPROVED）」的审批抛 IllegalStateException——拒绝放行；
-        // 对已批准的审批则置为 EXECUTED——消耗该审批，防止同一 approvalId 重放。
-        // 余额校验在前，余额不足时不会消耗审批。
+        // executeApprovedWithdrawal 对「不存在」的审批抛 WithdrawalNotFoundException
+        // （2026-12-17 起语义为 404），对「未达审批阈值（非 APPROVED）」抛
+        // IllegalStateException——两者都拒绝放行；对已批准的审批则置为 EXECUTED——
+        // 消耗该审批，防止同一 approvalId 重放。余额校验在前，余额不足时不会消耗审批。
         WithdrawalRequest executed = withdrawalApprovalService.executeApprovedWithdrawal(approvalId);
 
         // 2026-10-27（打捞自 #280，板 20261027-1830）：executeApprovedWithdrawal

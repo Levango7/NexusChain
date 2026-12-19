@@ -59,7 +59,9 @@ import java.util.concurrent.TimeUnit;
  * <ul>
  *   <li>{@code usePlaintext=true}：使用明文 gRPC（仅开发环境，记录警告）</li>
  *   <li>{@code usePlaintext=false} + TLS 配置完整：使用 mTLS（服务端证书 + 强制客户端认证）</li>
- *   <li>{@code usePlaintext=false} + TLS 配置不完整：记录错误并回退到明文（容错启动）</li>
+ *   <li>{@code usePlaintext=false} + TLS 配置不完整：抛出 {@link IllegalStateException}
+ *       拒绝启动（fail-closed；2026-12-18 起与客户端 {@link GrpcMpcTransportStub#connect}
+ *       同口径——原实现"记录 ERROR 后回退明文"，等于让一次配置漏项把生产监听口降级成明文）</li>
  * </ul>
  *
  * <h2>应用层 token 认证（MPC-P1-03 修复）</h2>
@@ -178,11 +180,6 @@ public class MpcTransportGrpcServer {
         this.tlsServerCertPath = tlsServerCertPath;
         this.tlsServerKeyPath = tlsServerKeyPath;
         this.authToken = authToken;
-        // MPC-P1-03: token 为空且 usePlaintext=false 时记录 WARN
-        if (!usePlaintext && (authToken == null || authToken.isEmpty())) {
-            log.warn("MpcTransportGrpcServer: authToken is empty but usePlaintext=false "
-                    + "(MPC-P1-03: production should set mpc.transport.auth-token)");
-        }
     }
 
     /**
@@ -209,13 +206,16 @@ public class MpcTransportGrpcServer {
      * <p>MPC-P0-02 修复：当 {@code usePlaintext=false} 且 TLS 配置完整时，
      * 使用 {@link NettyServerBuilder#sslContext(SslContext)} 配置服务端 mTLS
      * （服务端证书 + 强制客户端认证 {@code ClientAuth.REQUIRE}）。
-     * 若 TLS 配置不完整，记录错误并回退到明文（容错启动）。</p>
+     * 若 TLS 配置不完整则<b>拒绝启动</b>（fail-closed，与客户端
+     * {@link GrpcMpcTransportStub#connect} 同口径）：本监听口一旦起来就长期在线，
+     * 把"配置漏项"降级成明文监听是最坏的失败方向——攻击者只需等运维漏配一次。</p>
      *
      * <p>MPC-P1-03 修复：当 {@code authToken} 非空时，添加
      * {@link AuthTokenServerInterceptor} 校验每个请求的 Authorization 头。</p>
      *
      * @throws IOException 若端口绑定失败（端口被占用等）
-     * @throws IllegalStateException 若 server 已启动
+     * @throws IllegalStateException 若 server 已启动，或 {@code usePlaintext=false}
+     *                               但 TLS 配置不完整（fail-closed）
      */
     public void start() throws IOException {
         if (server != null && !server.isShutdown()) {
@@ -234,9 +234,21 @@ public class MpcTransportGrpcServer {
 
         boolean tlsEnabled = false;
         if (!usePlaintext) {
-            // MPC-P0-02: usePlaintext=false → 尝试配置服务端 mTLS
+            // MPC-P0-02: usePlaintext=false → 必须配置完整的服务端 mTLS
             if (GrpcTlsContextFactory.isTlsConfigComplete(
                     tlsTrustCertPath, tlsServerCertPath, tlsServerKeyPath)) {
+                // 2026-12-18（MPC-P1-03 收口）：token 从"仅 WARN"升级为强制。
+                // mTLS 证明"对端是哪张证书"，token 才是"哪个调用方"；prod 此前
+                // NEX_MPC_TRANSPORT_AUTH_TOKEN 从未注入，这个应长期在线的 P2P 口
+                // 等于只有证书一层。放在 SslContext 构建之前校验，缺 token 时报错
+                // 直指配置项（而不是先报证书文件问题）。
+                if (authToken == null || authToken.isBlank()) {
+                    throw new IllegalStateException(
+                            "MPC transport gRPC server requires an application auth token when "
+                                    + "mpc.transport.use-plaintext=false: set "
+                                    + "mpc.transport.auth-token (env NEX_MPC_TRANSPORT_AUTH_TOKEN). "
+                                    + "(MPC-P1-03 fail-closed)");
+                }
                 SslContext sslContext = GrpcTlsContextFactory.buildServerSslContext(
                         tlsTrustCertPath, tlsServerCertPath, tlsServerKeyPath);
                 builder.sslContext(sslContext);
@@ -245,10 +257,17 @@ public class MpcTransportGrpcServer {
                         + "(trustCert={}, serverCert={})",
                         port, tlsTrustCertPath, tlsServerCertPath);
             } else {
-                log.error("MpcTransportGrpcServer: use-plaintext=false but TLS config "
-                        + "incomplete (trust-cert-path/client-cert-path/client-key-path "
-                        + "all required) — falling back to PLAINTEXT on port {} "
-                        + "(MPC-P0-02: this is a security risk, fix TLS config)", port);
+                // 2026-12-18 fail-closed：原实现只打 ERROR 然后照常明文监听。prod 的
+                // Helm 面板设了 real-grpc-enabled=true 却没配 transport TLS ⇒ 生产会
+                // 静默起一个明文 gRPC 口，日志里只有一行 ERROR。与客户端 connect()
+                // 的 fail-closed 口径对齐后，配置漏项变成启动失败，不可能上线。
+                throw new IllegalStateException(
+                        "MPC transport gRPC server refuses to start in PLAINTEXT: "
+                                + "mpc.transport.use-plaintext=false but TLS config is incomplete "
+                                + "(mpc.transport.tls.trust-cert-path / client-cert-path / "
+                                + "client-key-path all required). Set complete TLS config, "
+                                + "or explicitly set mpc.transport.use-plaintext=true for "
+                                + "development only. (MPC-P0 fail-closed)");
             }
         } else {
             log.warn("MpcTransportGrpcServer: PLAINTEXT on port {} (dev mode, MPC-P0-02)", port);

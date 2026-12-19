@@ -156,6 +156,7 @@ async fn cggmp_persistence_restart_recovery_full() {
                 my_index: i,
                 total_parties: n,
                 threshold: t,
+                non_threshold: false,
             }))
             .await
             .expect("start keygen")
@@ -263,6 +264,7 @@ async fn cggmp_persistence_restart_recovery_full() {
             my_index: 0,
             total_parties: n,
             threshold: t,
+            non_threshold: false,
         }))
         .await
         .expect("start keygen after restart")
@@ -439,6 +441,7 @@ async fn cggmp_persistence_tampered_share_fails_closed() {
             my_index: 0,
             total_parties: 3,
             threshold: 2,
+            non_threshold: false,
         }))
         .await
         .expect("rpc")

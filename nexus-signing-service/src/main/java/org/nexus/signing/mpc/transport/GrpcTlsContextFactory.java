@@ -119,7 +119,13 @@ public final class GrpcTlsContextFactory {
         File serverKey = requireReadableFile(serverKeyPath, "server-key-path");
 
         try {
-            SslContextBuilder builder = SslContextBuilder.forServer(serverCert, serverKey)
+            // 2026-12-18：必须用 GrpcSslContexts.forServer(...) 而不是
+            // SslContextBuilder.forServer(...)——前者才会打开 ALPN 并声明 h2 协议、
+            // 套用 gRPC 的密码套件。此前用裸 builder，NettyServerBuilder.sslContext()
+            // 直接抛 "ALPN must be enabled and list HTTP/2 as a supported protocol"
+            // ⇒ use-plaintext=false 的 gRPC server 永远起不来（客户端侧一直是对的，
+            // 因为用的是 GrpcSslContexts.forClient()）。
+            SslContextBuilder builder = GrpcSslContexts.forServer(serverCert, serverKey)
                     .trustManager(trustCert)
                     .clientAuth(ClientAuth.REQUIRE);
             SslContext ctx = builder.build();

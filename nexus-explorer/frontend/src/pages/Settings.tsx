@@ -6,6 +6,7 @@ import { useAuth } from "../auth/useAuth";
 import { useTheme } from "../hooks/useTheme";
 import { Button, Card, Modal } from "../components/ui";
 import { PageHeader } from "../components/layout/PageHeader";
+import { displayErrorMessage } from "../utils/displayError";
 
 /**
  * Secret 视觉掩码：仅用于在输入框中遮蔽已存在的 secret，不参与逻辑判断。
@@ -103,7 +104,9 @@ const Settings: React.FC = () => {
           savedTimerRef.current = null;
         }, 3000);
       } catch (err) {
-        setError(err instanceof Error ? err.message : t("settings.errSaveFailed"));
+        // 不能直接渲染 err.message：localStorage 不可用/配额满时抛的是浏览器原始英文串
+        // （如 "Failed to fetch" / "QuotaExceededError: ..."），中文界面不该出现。
+        setError(displayErrorMessage(err, t, "settings.errSaveFailed"));
       }
     },
     [keyInput, secretInput, secretIsPlaceholder, apiSecret, setCredentials, t, clearSavedTimer],
@@ -183,6 +186,7 @@ const Settings: React.FC = () => {
               type="button"
               variant={theme === "dark" ? "primary" : "ghost"}
               size="md"
+              aria-pressed={theme === "dark"}
               onClick={() => setTheme("dark")}
             >
               {t("settings.themeDark")}
@@ -191,6 +195,7 @@ const Settings: React.FC = () => {
               type="button"
               variant={theme === "light" ? "primary" : "ghost"}
               size="md"
+              aria-pressed={theme === "light"}
               onClick={() => setTheme("light")}
             >
               {t("settings.themeLight")}
@@ -217,7 +222,7 @@ const Settings: React.FC = () => {
                 placeholder={t("settings.apiKeyPlaceholder")}
                 autoComplete="off"
                 spellCheck={false}
-                className="w-full bg-surface border border-border rounded-md px-3 py-2 text-sm text-fg placeholder-muted focus:outline-none focus:border-accent focus:ring-1 focus:ring-accent/30 transition-colors duration-base ease-standard font-mono"
+                className="w-full bg-surface border border-border-strong rounded-md px-3 py-2 text-sm text-fg placeholder-muted focus:outline-none focus:border-accent focus:ring-1 focus:ring-accent/30 transition-colors duration-base ease-standard font-mono"
               />
               <p className="text-xs text-muted mt-1">{t("settings.apiKeyHeader")}</p>
             </div>
@@ -241,7 +246,7 @@ const Settings: React.FC = () => {
                   placeholder={t("settings.apiSecretPlaceholder")}
                   autoComplete="off"
                   spellCheck={false}
-                  className="w-full bg-surface border border-border rounded-md px-3 py-2 pr-10 text-sm text-fg placeholder-muted focus:outline-none focus:border-accent focus:ring-1 focus:ring-accent/30 transition-colors duration-base ease-standard font-mono"
+                  className="w-full bg-surface border border-border-strong rounded-md px-3 py-2 pr-10 text-sm text-fg placeholder-muted focus:outline-none focus:border-accent focus:ring-1 focus:ring-accent/30 transition-colors duration-base ease-standard font-mono"
                 />
                 <button
                   type="button"

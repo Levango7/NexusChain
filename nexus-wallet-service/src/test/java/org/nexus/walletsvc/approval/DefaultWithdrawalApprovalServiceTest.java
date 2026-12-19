@@ -349,11 +349,14 @@ class DefaultWithdrawalApprovalServiceTest {
     }
 
     @Test
-    void approve_unknownRequestThrows() {
-        IllegalArgumentException ex = assertThrows(
-                IllegalArgumentException.class,
+    void approve_unknownRequest_throwsNotFound() {
+        // 2026-12-17：与 reconcile 对齐——单号不存在是「资源不存在」(404)，
+        // 不是参数非法(400)；调用方据状态码区分「拿错单号」与「参数写错」
+        WithdrawalNotFoundException ex = assertThrows(
+                WithdrawalNotFoundException.class,
                 () -> service.approve("WD-nonexistent", "approver-1"));
         assertTrue(ex.getMessage().contains("not found"));
+        assertTrue(ex.getMessage().contains("WD-nonexistent"));
     }
 
     @Test
@@ -423,8 +426,10 @@ class DefaultWithdrawalApprovalServiceTest {
 
     @Test
     void reject_unknownRequestThrows() {
-        assertThrows(IllegalArgumentException.class,
+        // 2026-12-17：单号不存在 → WithdrawalNotFoundException（404），不再混作参数错误
+        WithdrawalNotFoundException ex = assertThrows(WithdrawalNotFoundException.class,
                 () -> service.reject("WD-nonexistent", "approver-1", "reason"));
+        assertTrue(ex.getMessage().contains("not found"));
     }
 
     @Test
@@ -588,8 +593,8 @@ class DefaultWithdrawalApprovalServiceTest {
 
     @Test
     void execute_unknownRequestThrows() {
-        IllegalArgumentException ex = assertThrows(
-                IllegalArgumentException.class,
+        WithdrawalNotFoundException ex = assertThrows(
+                WithdrawalNotFoundException.class,
                 () -> service.executeApprovedWithdrawal("WD-nonexistent"));
         assertTrue(ex.getMessage().contains("not found"));
     }
@@ -728,6 +733,112 @@ class DefaultWithdrawalApprovalServiceTest {
     @Test
     void getRequest_nullReturnsNull() {
         assertNull(service.getRequest(null));
+    }
+
+    // ==================== reconcileUnverified / listUnverified（2026-12-17 人工核对入口） ====================
+
+    /**
+     * 造一条 EXECUTED_UNVERIFIED：signing 降级返回 null（读超时/熔断，可能已广播）。
+     */
+    private WithdrawalRequest seedUnverified(String amount) {
+        WithdrawalRequest request = service.requestWithdrawal(WHITELISTED_ADDR, new BigDecimal(amount), "NEX");
+        service.approve(request.getRequestId(), "approver-1");
+        when(signingServiceClient.signTransfer(any(), any(), any())).thenReturn(null);
+        WithdrawalRequest executed = service.executeApprovedWithdrawal(request.getRequestId());
+        assertEquals(WithdrawalRequest.WithdrawalStatus.EXECUTED_UNVERIFIED, executed.getStatus());
+        return executed;
+    }
+
+    @Test
+    void reconcile_unverifiedToExecuted_setsTxHashAndClearsReason() {
+        WithdrawalRequest unverified = seedUnverified("100");
+        String txHash = "0xreconciledtxhash000000000000000000";
+
+        WithdrawalRequest reconciled = service.reconcileUnverified(
+                unverified.getRequestId(), true, txHash, "链上已确认，区块 1024", "ops-admin");
+
+        assertEquals(WithdrawalRequest.WithdrawalStatus.EXECUTED, reconciled.getStatus());
+        assertEquals(txHash, reconciled.getChainTxHash());
+        assertNotNull(reconciled.getExecutedAt());
+        assertNull(reconciled.getRejectionReason(), "核对通过后不应再挂着「结果不明」原因");
+    }
+
+    @Test
+    void reconcile_unverifiedToFailed_requiresAndKeepsNote() {
+        WithdrawalRequest unverified = seedUnverified("100");
+
+        WithdrawalRequest reconciled = service.reconcileUnverified(
+                unverified.getRequestId(), false, null, "链上无此交易，已确认未出账", "ops-admin");
+
+        assertEquals(WithdrawalRequest.WithdrawalStatus.FAILED, reconciled.getStatus());
+        assertEquals("链上无此交易，已确认未出账", reconciled.getRejectionReason());
+        assertNull(reconciled.getExecutedAt());
+        assertNull(reconciled.getChainTxHash());
+    }
+
+    @Test
+    void reconcile_executedWithoutTxHash_isRejected() {
+        WithdrawalRequest unverified = seedUnverified("100");
+
+        assertThrows(IllegalArgumentException.class, () ->
+                service.reconcileUnverified(unverified.getRequestId(), true, "  ", null, "ops-admin"));
+        // 状态必须保持不变，交给下一位核对人
+        assertEquals(WithdrawalRequest.WithdrawalStatus.EXECUTED_UNVERIFIED,
+                requestStore.get(unverified.getRequestId()).getStatus());
+    }
+
+    @Test
+    void reconcile_failedWithoutNote_isRejected() {
+        WithdrawalRequest unverified = seedUnverified("100");
+
+        assertThrows(IllegalArgumentException.class, () ->
+                service.reconcileUnverified(unverified.getRequestId(), false, null, "", "ops-admin"));
+        assertEquals(WithdrawalRequest.WithdrawalStatus.EXECUTED_UNVERIFIED,
+                requestStore.get(unverified.getRequestId()).getStatus());
+    }
+
+    @Test
+    void reconcile_alreadyExecuted_isRejected() {
+        WithdrawalRequest request = service.requestWithdrawal(WHITELISTED_ADDR, new BigDecimal("100"), "NEX");
+        service.approve(request.getRequestId(), "approver-1");
+        when(signingServiceClient.signTransfer(any(), any(), any())).thenReturn(okResp("0xsignedtx"));
+        service.executeApprovedWithdrawal(request.getRequestId());
+
+        // 必须是有状态明确语义的 WithdrawalStateException（→ 409），不能被当成普通
+        // IllegalStateException 落到 500 兜底
+        WithdrawalStateException ex = assertThrows(WithdrawalStateException.class, () ->
+                service.reconcileUnverified(request.getRequestId(), true, "0xother", null, "ops-admin"));
+        assertTrue(ex.getMessage().contains("status=EXECUTED"), "应回显当前状态，便于前端提示刷新");
+        assertEquals(WithdrawalRequest.WithdrawalStatus.EXECUTED,
+                requestStore.get(request.getRequestId()).getStatus());
+    }
+
+    @Test
+    void reconcile_unknownRequest_throwsNotFound() {
+        WithdrawalNotFoundException ex = assertThrows(WithdrawalNotFoundException.class, () ->
+                service.reconcileUnverified("WD-nonexistent", false, null, "不存在", "ops-admin"));
+        assertTrue(ex.getMessage().contains("WD-nonexistent"), "错误信息应带上单号，便于排查");
+        assertTrue(ex.getMessage().contains("not found"));
+    }
+
+    @Test
+    void listUnverified_returnsOnlyUnverifiedRequests() {
+        WithdrawalRequest unverified = seedUnverified("100");
+        // 另造一条已执行的，确保列表只回 EXECUTED_UNVERIFIED
+        WithdrawalRequest executedReq = service.requestWithdrawal(WHITELISTED_ADDR, new BigDecimal("200"), "NEX");
+        service.approve(executedReq.getRequestId(), "approver-1");
+        when(signingServiceClient.signTransfer(any(), any(), any())).thenReturn(okResp("0xsignedtx2"));
+        service.executeApprovedWithdrawal(executedReq.getRequestId());
+
+        when(withdrawalRequestRepository.findByStatusOrderByCreatedAtDesc(
+                WithdrawalRequest.WithdrawalStatus.EXECUTED_UNVERIFIED))
+                .thenAnswer(inv -> requestStore.values().stream()
+                        .filter(e -> e.getStatus() == WithdrawalRequest.WithdrawalStatus.EXECUTED_UNVERIFIED)
+                        .collect(java.util.stream.Collectors.toList()));
+
+        List<WithdrawalRequest> list = service.listUnverified();
+        assertEquals(1, list.size());
+        assertEquals(unverified.getRequestId(), list.get(0).getRequestId());
     }
 
     /** 契约修正（2026-09-10）：signTransfer 真实响应形状 {statusCode, data, message} 的成功响应构造器。 */

@@ -79,7 +79,10 @@ const BlockDetailPage: React.FC = () => {
       t("block.parentHash"),
       <code className="break-all text-xs text-muted">{orDash(block.parentHash)}</code>,
     ],
-    [t("block.proposer"), <code className="text-xs text-fg">{orDash(block.proposer)}</code>],
+    [
+      t("block.proposer"),
+      <code className="text-xs text-fg break-all">{orDash(block.proposer)}</code>,
+    ],
     [t("block.timestamp"), formatAbsoluteTime(block.timestamp, i18n.language)],
     [t("block.transactions"), `${orDash(block.txCount)}`],
   ];

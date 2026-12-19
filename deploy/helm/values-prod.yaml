@@ -60,6 +60,16 @@ nexus-gateway:
   # 部署命令示例：--set nexus-gateway.extraEnv.NEX_SETTLEMENT_PLATFORM_ADDRESS=<真实地址>
   # 若确需在 prod 关闭结算（不推荐），显式加 NEX_SETTLEMENT_ENABLED: "false"。
   # CI 侧由 k8s-sync-check「结算平台出款地址注入位门禁」保证该键非占位符。
+  # === 平台热钱包公钥（2026-12-18 prod 部署阻断项）===
+  # 必须与 signing 的 WALLET_KEYSTORE_JSON 同源（signTransfer 的 fromPubkey）。
+  # 这里**故意不写 CHANGE_ME 占位**：本文件不提供默认值，缺失时
+  # OnChainExecutionModeGuard 启动期直接拒绝（若写占位符反而会"通过守卫"、
+  # 每笔结算才在 signing 侧 pubkey_mismatch）。
+  # 部署命令示例：--set nexus-gateway.extraEnv.NEX_GATEWAY_PLATFORM_PUBKEY=<完整公钥hex>
+  # 同时建议 --set nexus-gateway.extraEnv.NEX_GATEWAY_REFUND_PLATFORM_ADDRESS=<平台地址>
+  # （退款执行前 fail-closed，缺省="未配置"）。
+  # ⚠ 不要设置 NEX_GATEWAY_ALLOW_SIMULATED_EXECUTION=true：那会让结算/退款以
+  # SIMULATED- 假哈希"成功"，prod 只允许 dev/sandbox 打开。
   # === 防重放存储（审计 B1，2026-11-08 记录 / 2026-11-10 收口）===
   # nexus-gateway 的 replicaCount 是 3（见本文件顶部），而 nexus.security.replay-store
   # 在 base/prod 的默认值是 memory：进程内 nonce 表在多副本下**不共享**，
@@ -134,6 +144,20 @@ nexus-signing-service:
   # 提供（部署前注入 mTLS CA/客户端证书，见 SECRET-MANAGEMENT.md）。
   extraEnv:
     NEX_MPC_TRANSPORT_GRPC: "true"
+    # 2026-12-18（prod 部署阻断项）：Java P2P 传输层**自身**的 mTLS。此前只设了上面这个
+    # 开关、没配 transport.tls.* ⇒ MpcTransportGrpcServer 在 use-plaintext=false 下
+    # 回退明文，生产会静默监听起来一个 50052 明文 gRPC 口（只在日志留一行 ERROR）。
+    # 代码侧已改为 fail-closed：缺这三项直接拒绝启动；本处补齐让 prod 能正常起。
+    # 证书复用 nexus-mpc-certs（下方 extraVolumes 挂载到 /etc/mpc/certs）——P2P 场景
+    # 每个节点既是客户端也是服务端，同一份节点证书两用（与 engine 客户端那三项一致）。
+    NEX_MPC_TRANSPORT_TLS_TRUST_CERT: "/etc/mpc/certs/ca/CA.pem"
+    NEX_MPC_TRANSPORT_TLS_CLIENT_CERT: "/etc/mpc/certs/node-A/cert.pem"
+    NEX_MPC_TRANSPORT_TLS_CLIENT_KEY: "/etc/mpc/certs/node-A/key.pem"
+    # 另需 NEXUS_MPC_TRANSPORT_AUTH_TOKEN（该 P2P 口的 Bearer token）：本 chart 的
+    # extraEnv 只支持字面量，token 走共享 Secret nexus-secrets（deploy/k8s/
+    # 00-namespace-config.yml 已列出该键）。use-plaintext=false 时缺失即拒绝启动
+    # （MPC-P1-03，2026-12-18 由 WARN 升级为 fail-closed）；取值勿与
+    # NEX_MPC_ENGINE_AUTH_TOKEN 相同。
     NEX_MPC_ENGINE_ENDPOINTS: "mpc-engine-0.mpc-engine-headless:50051,mpc-engine-1.mpc-engine-headless:50051,mpc-engine-2.mpc-engine-headless:50051"
     NEX_MPC_ENGINE_TLS_TRUST_CERT: "/etc/mpc/certs/ca/CA.pem"
     NEX_MPC_ENGINE_TLS_CLIENT_CERT: "/etc/mpc/certs/node-A/cert.pem"
@@ -149,6 +173,17 @@ nexus-signing-service:
     #     若运维改用含 Pod DNS SAN 的证书，本项须置空。
     # 另需 NEX_MPC_ENGINE_AUTH_TOKEN（与 mpc-engine 的 MPC_AUTH_TOKEN 同值），
     # 经 <chart>-secret（envFrom secretRef）注入，禁止明文入仓。
+    # ⚠ 另需 NEXUS_MPC_KEK（signing-service 本地 MPC 份额的 AES-256 加密主钥，
+    #   base64 32 字节）：本 chart 的 extraEnv 只支持字面量，故不能写在这里；必须由
+    #   共享 Secret nexus-secrets 提供（deploy/k8s/00-namespace-config.yml 已列出该键，
+    #   注入方案见 deploy/k8s/SECRET-MANAGEMENT.md）。EncryptedFileKeyShareStore 在
+    #   **构造期**校验它，缺失即 BeanCreationException → Pod 起不来（2026-12-18 实测）。
+    # ⚠ 平台热钱包 keystore（2026-12-18 prod 部署阻断项）：WALLET_KEYSTORE_JSON +
+    #   WALLET_KEYSTORE_PASSWORD 同样只能走 nexus-secrets（envFrom）或 Nacos dataId
+    #   nexus-signing-service.yaml——缺它时 /api/v1/transfers/sign、结算/退款/TCC 出款
+    #   全部 500 'No signing key available'；PlatformKeystore 现按 prod 档 fail-closed，
+    #   解不出私钥即拒绝启动（口令错/JSON 截断同样拦在启动期）。确实不做链上出款的
+    #   部署用 extraEnv 显式置 WALLET_KEYSTORE_REQUIRED: "false" 关闭守卫。
     NEX_MPC_ENGINE_DISTRIBUTED: "true"
     NEX_MPC_ENGINE_CGGMP_ENABLED: "true"
     NEX_MPC_ENGINE_CGGMP_SIGNERS: "0,1"

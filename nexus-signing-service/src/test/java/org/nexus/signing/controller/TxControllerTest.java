@@ -135,6 +135,7 @@ public class TxControllerTest {
         nonce.addProperty("code", 2000);
         nonce.addProperty("data", 0L);
         when(nodeController.getNonce(anyString())).thenReturn(nonce);
+        stubSuccessfulBroadcast();
 
         String toPubkeyHash = WalletUtils.pubkeyStrToPubkeyHashStr(pubkey);
         mockMvc.perform(post("/api/v1/transfers/sign")
@@ -164,6 +165,7 @@ public class TxControllerTest {
         nonce.addProperty("code", 2000);
         nonce.addProperty("data", 0L);
         when(nodeController.getNonce(anyString())).thenReturn(nonce);
+        stubSuccessfulBroadcast();
 
         String toPubkeyHash = WalletUtils.pubkeyStrToPubkeyHashStr(pubkey);
         mockMvc.perform(post("/ClientToTransferAccount")
@@ -176,6 +178,13 @@ public class TxControllerTest {
                 .andExpect(jsonPath("$.data").isNotEmpty());
 
         verify(noncePool).add(anyString(), any(NonceState.class));
+    }
+
+    private void stubSuccessfulBroadcast() {
+        JsonObject broadcast = new JsonObject();
+        broadcast.addProperty("code", 2000);
+        broadcast.addProperty("data", "broadcast-ok");
+        when(nodeController.sendTransaction(anyString())).thenReturn(broadcast);
     }
 
     private static String repeat(char c, int n) {

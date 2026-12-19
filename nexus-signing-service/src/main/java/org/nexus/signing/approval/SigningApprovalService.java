@@ -18,6 +18,8 @@ import java.time.Instant;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Iterator;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -60,9 +62,13 @@ import java.util.stream.Collectors;
  *          开关预留扩展点，留待 P3 阶段实现 DB 持久化）</li>
  *   <li>✗ 审批人通知：未实现（需集成消息队列 / 邮件 / 钉钉，
  *         留待 P3 阶段；当前仅记录审计日志，运维通过日志监控发现待审批）</li>
- *   <li>✓ 审批人白名单：通过 {@code nexus.approval.approver-whitelist} 配置逗号分隔的
- *         审批人标识集合。<b>fail-closed</b>：空值/未配置 ⇒ 任何人都不能批（2026-10-17 改掉
- *         旧的"空值不限制"，见 {@link #approverDenialReason}）。要启用人工审批必须显式列名单</li>
+ *   <li>✓ 审批人白名单：两个来源取并集——启动配置 {@code nexus.approval.approver-whitelist}
+ *         （逗号分隔）与 DB 登记表 {@code signing_approval_approver}
+ *         （ADMIN 通过 {@code POST /api/v1/signing/approvers} 维护，V7）。
+ *         <b>fail-closed</b>：两个来源都为空 ⇒ 任何人都不能批（2026-10-17 改掉
+ *         旧的"空值不限制"，见 {@link #approverDenialReason}）。
+ *         DB 来源是为 #129 补的运维写入路径：此前只有启动配置，而 prod 两套拓扑都没设该
+ *         变量 ⇒ 所有决策被拒、大额签名的人工审批实际不可用</li>
  *   <li>✓ 过期清理：{@link #cleanupExpiredRequests} 定时任务（@Scheduled，每分钟执行）
  *         将 PENDING+过期请求标记为 EXPIRED，并清理终态过期请求释放内存</li>
  * </ul></p>
@@ -102,17 +108,40 @@ public class SigningApprovalService {
     private int minRequiredApprovers;
 
     /**
-     * 审批人白名单（逗号分隔的审批人地址列表）。
+     * 审批人白名单——<b>启动配置来源</b>（逗号分隔的审批人标识列表）。
      * <p>从 {@code nexus.approval.approver-whitelist} 配置读取，默认空字符串。
-     * <b>空值 = fail-closed</b>：所有 approve/reject 决策都会被拒绝，原因为
+     * <b>空值 = fail-closed</b>：与 DB 登记表 {@link #approverRegistry} 同时为空时，
+     * 所有 approve/reject 决策都会被拒绝，原因为
      * {@code approver_whitelist_not_configured}（#129）；非空时仅允许列表中的
-     * 地址提交审批决策。</p>
+     * 标识提交审批决策。</p>
      * <p>示例：{@code approver-whitelist=alice@nexus,bob@nexus,carol@nexus}</p>
      * <p>注意：本字段是 {@code @Value} 字段注入，构造器执行时尚未赋值，
      * 因此可见性检查放在 {@link #logApproverWhitelistVisibility()}（{@code @PostConstruct}）。</p>
      */
     @Value("${nexus.approval.approver-whitelist:}")
     private String approverWhitelist;
+
+    /**
+     * 审批人白名单——<b>DB 登记来源</b>（{@code signing_approval_approver} 表，V7）。
+     *
+     * <p>生效清单 = 本字段（配置）∪ 该登记表。DB 来源是 #129 的运维写入路径：
+     * 此前只有启动配置，而 prod 两套部署拓扑都没设 {@code NEX_APPROVAL_WHITELIST}
+     * ⇒ 所有决策被 fail-closed 拒死，且改一次名单就要改部署资产 + 滚动发布。</p>
+     *
+     * <p>Spring 运行时由 {@link #setApproverRegistry} 注入
+     * {@link JpaApproverRegistry}（跨副本共享、重启不丢）；非 Spring 构造（单元测试）
+     * 保持默认的内存实现，既有构造方式与测试语义不变。</p>
+     */
+    private ApproverRegistry approverRegistry = new InMemoryApproverRegistry();
+
+    /**
+     * 注入 DB 审批人登记表（{@code required}：缺 bean 直接启动失败，不静默回退内存——
+     * 那会让 3 个副本各持一份名单，"在 pod A 登记、在 pod B 被拒"）。
+     */
+    @org.springframework.beans.factory.annotation.Autowired
+    void setApproverRegistry(ApproverRegistry approverRegistry) {
+        this.approverRegistry = Objects.requireNonNull(approverRegistry, "approverRegistry");
+    }
 
     /**
      * 是否使用数据库持久化审批请求（多实例部署共享状态）——遗留开关。
@@ -327,33 +356,43 @@ public class SigningApprovalService {
      * 审批人白名单的启动期可见性检查。
      *
      * <p>必须放在 {@code @PostConstruct}：{@code approverWhitelist} 是 {@code @Value}
-     * 字段注入，构造器执行时它还是 {@code null}，构造期打印出来的"是否配置"恒为 false。</p>
+     * 字段注入，构造器执行时它还是 {@code null}，构造期打印出来的"是否配置"恒为 false。
+     * DB 登记来源（{@link #approverRegistry}）由 setter 注入，同样在 @PostConstruct 之前就绪。</p>
      *
-     * <p>未配置时是 fail-closed（#129）：所有决策被拒、大额签名的人工审批实际不可用。
+     * <p>两个来源都为空时是 fail-closed（#129）：所有决策被拒、大额签名的人工审批实际不可用。
      * 这必须是一条独立 WARN，否则运维会把一连串 403 误读成"权限配错了"，而不是
-     * "这个功能没启用"。</p>
+     * "这个功能没启用"。反过来说，DB 登记了第一个审批人之后这条 WARN 就该消失——
+     * 否则"已可运维"与"已锁死"在日志里无法区分。</p>
      */
     @PostConstruct
     void logApproverWhitelistVisibility() {
-        int count = configuredApproverCount();
-        if (count > 0) {
+        Set<String> configured = configuredApprovers();
+        List<ApproverRegistry.Entry> registered = approverRegistry.list();
+        Set<String> effective = new LinkedHashSet<>(configured);
+        registered.forEach(entry -> effective.add(entry.approver()));
+        if (!effective.isEmpty()) {
             // 只记数量，不回显地址（审批人身份属运营信息）
-            log.info("审批人白名单已配置（{} 项）：大额签名人工审批可用", count);
+            log.info("审批人白名单已配置（{} 项：启动配置 {} / DB 登记 {}）：大额签名人工审批可用",
+                    effective.size(), configured.size(), registered.size());
         } else {
             log.warn("审批人白名单未配置（或没有任何有效项）"
-                    + "（nexus.approval.approver-whitelist / NEX_APPROVAL_WHITELIST）："
-                    + "所有 approve/reject 决策都会被拒绝，大额签名人工审批实际不可用（fail-closed，见 #129）");
+                    + "（nexus.approval.approver-whitelist / NEX_APPROVAL_WHITELIST 为空，"
+                    + "且 signing_approval_approver 表无登记）："
+                    + "所有 approve/reject 决策都会被拒绝，大额签名人工审批实际不可用（fail-closed，见 #129）；"
+                    + "运维可通过 POST /api/v1/signing/approvers（ADMIN）登记审批人，"
+                    + "或在启动配置中补 approver-whitelist");
         }
     }
 
-    private int configuredApproverCount() {
+    /** 启动配置来源的审批人集合（逗号分隔，去空白、忽略空项）。 */
+    private Set<String> configuredApprovers() {
         if (approverWhitelist == null || approverWhitelist.trim().isEmpty()) {
-            return 0;
+            return Set.of();
         }
-        return (int) Arrays.stream(approverWhitelist.split(","))
+        return Arrays.stream(approverWhitelist.split(","))
                 .map(String::trim)
                 .filter(s -> !s.isEmpty())
-                .count();
+                .collect(Collectors.toCollection(LinkedHashSet::new));
     }
 
     /**
@@ -525,10 +564,11 @@ public class SigningApprovalService {
      * {@code true}（"不限制"），于是"谁能审批大额签名"这件事的默认答案是<b>任何调用方</b>。
      * 大额签名的审批是资金路径上的最后一道人工闸门，缺配置必须等于"没人能批"，
      * 而不是"谁都能批"。要启用审批必须显式配置
-     * {@code nexus.approval.approver-whitelist}（prod 两套拓扑此前都未设置该变量，见 #112）。</p>
+     * {@code nexus.approval.approver-whitelist}（prod 两套拓扑此前都未设置该变量，见 #112），
+     * 或在 DB 登记表里登记审批人（{@code POST /api/v1/signing/approvers}，V7——#129 的运维路径）。</p>
      *
      * <p>拒绝原因分成三种可区分的字符串，是为了让审计里"没配"与"不在名单"不被混成一条：
-     * 前者要运维去补配置，后者要排查调用方身份。</p>
+     * 前者要运维去补配置/登记，后者要排查调用方身份。</p>
      *
      * <p>刻意保持 private：身份只能由本类从 {@link SecurityContextHolder} 取
      * （见 {@link #currentApprover()}），调用方无权提交审批人标识。</p>
@@ -537,17 +577,18 @@ public class SigningApprovalService {
      * @return {@code null} 表示允许；否则为可进审计的拒绝原因
      */
     private String approverDenialReason(String approverAddress) {
-        if (approverWhitelist == null || approverWhitelist.trim().isEmpty()) {
+        Set<String> configured = configuredApprovers();
+        List<ApproverRegistry.Entry> registered = approverRegistry.list();
+        if (configured.isEmpty() && registered.isEmpty()) {
             return "approver_whitelist_not_configured";
         }
         if (approverAddress == null || approverAddress.isBlank()) {
             return "approver_identity_missing";
         }
-        Set<String> whitelist = Arrays.stream(approverWhitelist.split(","))
-                .map(String::trim)
-                .filter(s -> !s.isEmpty())
-                .collect(Collectors.toSet());
-        return whitelist.contains(approverAddress.trim()) ? null : "approver_not_in_whitelist";
+        String candidate = approverAddress.trim();
+        boolean allowed = configured.contains(candidate)
+                || registered.stream().anyMatch(entry -> candidate.equals(entry.approver()));
+        return allowed ? null : "approver_not_in_whitelist";
     }
 
     private SigningApprovalRequest updateRequest(String requestId, String actor,

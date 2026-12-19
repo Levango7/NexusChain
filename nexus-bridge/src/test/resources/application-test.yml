@@ -57,3 +57,6 @@ nexus:
     validator-public-keys:
       - 302a300506032b65700321004d0fe4ccc01fcf50880797f51265c843b096b85e65e2003f6ada9c41f6121f9f
       - 302a300506032b6570032100cddc01e2bc06777cfabde2409c44a8b1f01396074aed624bada5e235f57e3653
+    # 测试环境无真实源链 RPC：关闭源链回执校验（专项单测直接构造 verifier 覆盖校验逻辑）。
+    source-verification:
+      enabled: false

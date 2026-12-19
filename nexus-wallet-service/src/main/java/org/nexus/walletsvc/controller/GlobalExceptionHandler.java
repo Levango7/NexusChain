@@ -1,5 +1,7 @@
 package org.nexus.walletsvc.controller;
 
+import org.nexus.walletsvc.approval.WithdrawalNotFoundException;
+import org.nexus.walletsvc.approval.WithdrawalStateException;
 import org.nexus.walletsvc.custody.CustodyAdjustmentConflictException;
 import org.nexus.walletsvc.custody.CustodyTransferAwaitingApprovalException;
 import org.nexus.walletsvc.custody.CustodyTransferUnverifiedException;
@@ -69,14 +71,47 @@ public class GlobalExceptionHandler {
     }
 
     /**
-     * 方法安全拒绝（403）：{@code @PreAuthorize} 抛出的 AccessDeniedException
-     * 发生在 handler 调用处，此前会落入兜底变成 500「Internal error」。
-     * 返回 403 让调用方/监控能区分「没权限」与「服务故障」。
+     * 提现单不存在（404）。
+     *
+     * <p>2026-12-17 状态码细分：人工核对（reconcile）此前把「单号不存在」也归到
+     * 状态冲突 409，调用方无法区分「ID 拿错了」与「别人已经裁决」——
+     * 前者重试/刷新都无意义，应回 404 并要求核对单号来源。</p>
+     */
+    @ExceptionHandler(WithdrawalNotFoundException.class)
+    public ResponseEntity<Object> handleWithdrawalNotFound(WithdrawalNotFoundException e) {
+        log.warn("Withdrawal not found: {}", e.getMessage());
+        return error(HttpStatus.NOT_FOUND, e.getMessage());
+    }
+
+    /**
+     * 提现单状态冲突（409）：重复审批、非 PENDING 审批/执行、非 EXECUTED_UNVERIFIED 核对等。
+     *
+     * <p>2026-12-17 实测发现这类分支此前抛 {@link IllegalStateException}，被兜底吞成
+     * 500「Internal error」，运营无法区分「单号状态不对」与「服务故障」。</p>
+     *
+     * <p><b>刻意只映射 {@link WithdrawalStateException}，而不是所有
+     * {@link IllegalStateException}</b>：后者在托管/策略代码里也用于余额行未初始化、
+     * 签名审批未完成等基础设施不一致，那些必须继续是 500；一律 409 会让监控误判、
+     * 并诱导调用方做无意义重试。</p>
+     */
+    @ExceptionHandler(WithdrawalStateException.class)
+    public ResponseEntity<Object> handleWithdrawalState(WithdrawalStateException e) {
+        log.warn("Withdrawal state conflict: {}", e.getMessage());
+        return error(HttpStatus.CONFLICT, e.getMessage());
+    }
+
+    /**
+     * 权限不足（403）。
+     *
+     * <p>2026-12-17 实测发现：方法级 {@code @PreAuthorize} 拒绝后抛出的
+     * {@code AuthorizationDeniedException}（继承自 {@link AccessDeniedException}）
+     * 被兜底处理器接住，返回 500「Internal error」——客户端无法区分「没权限」和
+     * 「服务故障」，BFF/前端也只能按系统错误处理。</p>
      */
     @ExceptionHandler(AccessDeniedException.class)
     public ResponseEntity<Object> handleAccessDenied(AccessDeniedException e) {
         log.warn("Access denied: {}", e.getMessage());
-        return error(HttpStatus.FORBIDDEN, "Forbidden");
+        return error(HttpStatus.FORBIDDEN, "权限不足：当前身份无权执行该操作");
     }
 
     /**
@@ -138,7 +173,6 @@ public class GlobalExceptionHandler {
     public ResponseEntity<Object> handleDataIntegrity(DataIntegrityViolationException e) {
         log.warn("Data integrity conflict: {}", e.getMostSpecificCause().getMessage());
         return error(HttpStatus.CONFLICT, "data conflict; retry with the same requestId");
-    }
 
     /** 兜底（500）：堆栈只进服务端日志。 */
     @ExceptionHandler(Exception.class)

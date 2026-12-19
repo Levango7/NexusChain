@@ -77,12 +77,17 @@ const AddressPage: React.FC = () => {
             <div>
               <div className="text-xs text-muted">{t("address.balance")}</div>
               <div className="text-lg font-semibold text-success mt-1">
-                {orDash(account.balance)}
+                {account.balance != null ? `${account.balance} NEX` : "—"}
               </div>
             </div>
             <div>
               <div className="text-xs text-muted">{t("address.transactions")}</div>
-              <div className="text-lg font-mono text-fg mt-1">{orDash(account.txCount)}</div>
+              <div className="text-lg font-mono text-fg mt-1">
+                {/* null = 节点未返回该值（BFF 部分成功降级），与「0 笔」区分 */}
+                {account.txCount == null
+                  ? t("address.txCountUnavailable")
+                  : orDash(account.txCount)}
+              </div>
             </div>
           </div>
         )}

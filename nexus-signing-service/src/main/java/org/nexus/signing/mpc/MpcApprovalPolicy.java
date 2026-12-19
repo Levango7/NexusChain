@@ -1,14 +1,15 @@
 package org.nexus.signing.mpc;
 
 import org.nexus.sdk.signing.ApprovalPolicy;
+import org.nexus.signing.mpc.whitelist.AddressWhitelistStore;
+import org.nexus.signing.mpc.whitelist.InMemoryAddressWhitelistStore;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.math.BigDecimal;
 import java.util.Objects;
-import java.util.Set;
-import java.util.concurrent.CopyOnWriteArraySet;
 
 /**
  * MPC-aware approval policy implementing {@link ApprovalPolicy}.
@@ -38,18 +39,35 @@ public class MpcApprovalPolicy implements ApprovalPolicy {
     /** Total participants in the cold-wallet MPC pool. */
     private static final int COLD_WALLET_MPC_TOTAL = 5;
 
-    /** Whitelist of permitted withdrawal addresses. */
-    private final Set<String> whitelist = new CopyOnWriteArraySet<>();
+    /**
+     * 出金地址白名单存储（V6）。
+     *
+     * <p>此前是本类的进程内 {@code Set}，且 {@code addToWhitelist} 无调用方
+     * ⇒ 白名单恒为空、{@code /cold-wallet/transfers} 必 409（prod 阻断项）。
+     * 现改为存储端口：Spring 注入 DB 实现（跨实例共享、重启不丢），
+     * 无 Spring 构造（单元测试）回落内存实现。</p>
+     */
+    private final AddressWhitelistStore whitelistStore;
 
     /** Threshold policy for the cold-wallet MPC pool. */
     private final ThresholdPolicy coldWalletPolicy =
             new ThresholdPolicy(COLD_WALLET_MPC_THRESHOLD, COLD_WALLET_MPC_TOTAL);
 
     /**
-     * Default constructor.
+     * 无 Spring 容器场景（单元测试 / 非托管构造）：内存白名单。
      */
     public MpcApprovalPolicy() {
-        log.info("MpcApprovalPolicy initialised: coldWalletPolicy={}", coldWalletPolicy);
+        this(new InMemoryAddressWhitelistStore());
+    }
+
+    /**
+     * Spring 运行时构造：白名单走存储端口（prod/dev = DB 实现）。
+     */
+    @Autowired
+    public MpcApprovalPolicy(AddressWhitelistStore whitelistStore) {
+        this.whitelistStore = Objects.requireNonNull(whitelistStore, "whitelistStore");
+        log.info("MpcApprovalPolicy initialised: coldWalletPolicy={}, whitelistStore={}",
+                coldWalletPolicy, whitelistStore.getClass().getSimpleName());
     }
 
     @Override
@@ -66,7 +84,7 @@ public class MpcApprovalPolicy implements ApprovalPolicy {
 
     @Override
     public boolean isAddressWhitelisted(String address) {
-        return address != null && whitelist.contains(address);
+        return address != null && !address.isBlank() && whitelistStore.contains(address);
     }
 
     /**
@@ -109,11 +127,14 @@ public class MpcApprovalPolicy implements ApprovalPolicy {
     /**
      * Add an address to the whitelist.
      *
+     * <p>非 Spring 场景（内存实现）的便捷入口；生产写入路径是
+     * {@code POST /api/v1/mpc/whitelist}（ADMIN，DB 持久化）。</p>
+     *
      * @param address wallet address
      */
     public void addToWhitelist(String address) {
-        if (address != null && !address.isEmpty()) {
-            whitelist.add(address);
+        if (address != null && !address.isBlank()) {
+            whitelistStore.add(address, null, "internal");
         }
     }
 
@@ -124,7 +145,7 @@ public class MpcApprovalPolicy implements ApprovalPolicy {
      */
     public void removeFromWhitelist(String address) {
         if (address != null) {
-            whitelist.remove(address);
+            whitelistStore.remove(address);
         }
     }
 }

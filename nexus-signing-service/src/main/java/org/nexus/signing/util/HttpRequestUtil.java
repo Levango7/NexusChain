@@ -59,23 +59,46 @@ public class HttpRequestUtil {
     }
 
     /**
-     * 发送 POST 请求（表单体，无 Content-Type，与改造前
-     * {@code URLConnection} 行为一致）。
+     * 发送 POST 请求（表单体）。
+     *
+     * <p><b>必须显式带 {@code application/x-www-form-urlencoded}</b>（2026-12-18 真实链联调实证）：
+     * 改造前的 {@link java.net.URLConnection} 在 {@code doOutput=true} 时由 JDK 隐式补上该
+     * Content-Type，节点侧 {@code @RequestParam} 才能从 body 取到参数；改用
+     * {@link java.net.http.HttpClient} 后该隐式头消失，节点直接回
+     * {@code 400 {"Code":4000,"message":"Missing parameter: pubkeyhash"}}，
+     * 表现为 signing 侧 {@code nonce_fetch_failed} → 502，提现永远到不了链。
+     * 本方法只被 {@code NodeController} 的 {@code /sendNonce}、{@code /sendTransaction}
+     * 使用，两者都是表单端点，故在方法内统一补头。</p>
      *
      * @param url   完整地址
-     * @param param 请求体字符串
+     * @param param 请求体字符串（{@code k=v} 形式）
      * @return 响应体；失败时返回统一错误 JSON
      */
     public static String sendPost(String url, String param) {
-        HttpRequest request = HttpRequest.newBuilder(URI.create(url))
+        return sendPost(url, param, null);
+    }
+
+    /**
+     * 发送 POST 请求（表单体），可附带链节点要求的 {@code token} 头。
+     *
+     * @param url   完整地址
+     * @param param 请求体字符串（{@code k=v} 形式）
+     * @param token 节点 JWT；为 null/空时不带该头（core 关闭 localonly 时的旧行为）
+     * @return 响应体；失败时返回统一错误 JSON
+     */
+    public static String sendPost(String url, String param, String token) {
+        HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(url))
                 .timeout(Duration.ofMillis(READ_TIMEOUT_MS))
                 .header("accept", "*/*")
                 .header("user-agent", USER_AGENT)
+                .header("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
                 .method("POST",
                         HttpRequest.BodyPublishers.ofString(
-                                param == null ? "" : param, StandardCharsets.UTF_8))
-                .build();
-        return execute(request, url);
+                                param == null ? "" : param, StandardCharsets.UTF_8));
+        if (token != null && !token.isEmpty()) {
+            builder.header("token", token);
+        }
+        return execute(builder.build(), url);
     }
 
     /**
@@ -86,14 +109,28 @@ public class HttpRequestUtil {
      * @return 响应体；失败时返回统一错误 JSON
      */
     public static String sendGet(String url, String param) {
+        return sendGet(url, param, null);
+    }
+
+    /**
+     * 发送 GET 请求，可附带链节点要求的 {@code token} 头。
+     *
+     * @param url   基础地址
+     * @param param 查询参数（{@code k=v}）
+     * @param token 节点 JWT；为 null/空时不带该头
+     * @return 响应体；失败时返回统一错误 JSON
+     */
+    public static String sendGet(String url, String param, String token) {
         String urlNameString = url + "?" + param;
-        HttpRequest request = HttpRequest.newBuilder(URI.create(urlNameString))
+        HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(urlNameString))
                 .timeout(Duration.ofMillis(READ_TIMEOUT_MS))
                 .header("accept", "*/*")
                 .header("user-agent", USER_AGENT)
-                .GET()
-                .build();
-        return execute(request, urlNameString);
+                .GET();
+        if (token != null && !token.isEmpty()) {
+            builder.header("token", token);
+        }
+        return execute(builder.build(), urlNameString);
     }
 
     private static String execute(HttpRequest request, String url) {

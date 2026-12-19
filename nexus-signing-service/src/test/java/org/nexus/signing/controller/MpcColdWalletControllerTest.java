@@ -260,6 +260,92 @@ class MpcColdWalletControllerTest {
         verify(coldWalletService, times(2)).registerWallet(any(MpcWallet.class));
     }
 
+    // ==================== 钱包 key refresh（R1：仅 n-of-n） ====================
+
+    @Test
+    @DisplayName("key refresh：n-of-n 钱包刷新成功 → 公钥不变 + 记录轮换时间")
+    void refreshWalletHappyPath() {
+        MpcWallet wallet = wallet(WALLET_ID, 3); // threshold == n → 可刷新
+        when(walletRepository.findById(WALLET_ID)).thenReturn(Optional.of(wallet));
+        CggmpMpcCryptoEngine engine = mock(CggmpMpcCryptoEngine.class);
+        when(engine.isCggmpEnabled()).thenReturn(true);
+        when(engine.healthCheck()).thenReturn(true);
+        when(cggmpEngineProvider.getIfAvailable()).thenReturn(engine);
+        when(engine.refresh(
+                eq(CggmpMpcCryptoEngine.walletSessionId(WALLET_ID)), eq(3), eq(AGG_PK)))
+                .thenReturn(new CggmpMpcCryptoEngine.RefreshResult(true, "", AGG_PK));
+
+        ResponseEntity<Map<String, Object>> resp = controller.refreshWallet(WALLET_ID);
+
+        assertEquals(HttpStatus.OK, resp.getStatusCode());
+        assertEquals(2000, resp.getBody().get("statusCode"));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> data = (Map<String, Object>) resp.getBody().get("data");
+        assertEquals(Boolean.TRUE, data.get("refreshed"));
+        assertEquals(Boolean.TRUE, data.get("publicKeyUnchanged"));
+        assertEquals(AGG_PK, data.get("publicKey"));
+        assertTrue(wallet.getLastRotatedAt() != null, "轮换时间必须写入");
+        verify(walletRepository, times(1)).save(wallet);
+        verify(coldWalletService, times(2)).registerWallet(wallet); // 入口回灌 + 刷新后刷新内存态
+    }
+
+    @Test
+    @DisplayName("key refresh：t<n 门限钱包 → ILLEGAL_STATE（409 语义，不调引擎）")
+    void refreshWalletRejectsThresholdBelowN() {
+        when(walletRepository.findById(WALLET_ID)).thenReturn(Optional.of(wallet(WALLET_ID, 2)));
+
+        org.nexus.signing.mpc.MpcProtocolException e = assertThrows(
+                org.nexus.signing.mpc.MpcProtocolException.class,
+                () -> controller.refreshWallet(WALLET_ID));
+        assertEquals(org.nexus.signing.mpc.MpcProtocolException.Reason.ILLEGAL_STATE, e.getReason());
+        assertTrue(e.getMessage().contains("n-of-n"), e.getMessage());
+        verify(cggmpEngineProvider, never()).getIfAvailable();
+    }
+
+    @Test
+    @DisplayName("key refresh：集群不可用 → 503 fail-closed")
+    void refreshWalletClusterUnavailable() {
+        MpcWallet wallet = wallet(WALLET_ID, 3);
+        when(walletRepository.findById(WALLET_ID)).thenReturn(Optional.of(wallet));
+        CggmpMpcCryptoEngine engine = mock(CggmpMpcCryptoEngine.class);
+        when(engine.isCggmpEnabled()).thenReturn(true);
+        when(engine.healthCheck()).thenReturn(false);
+        when(cggmpEngineProvider.getIfAvailable()).thenReturn(engine);
+
+        ResponseEntity<Map<String, Object>> resp = controller.refreshWallet(WALLET_ID);
+
+        assertEquals(HttpStatus.SERVICE_UNAVAILABLE, resp.getStatusCode());
+        assertEquals(5030, resp.getBody().get("statusCode"));
+    }
+
+    @Test
+    @DisplayName("key refresh：引擎刷新失败 → ILLEGAL_STATE（不落库）")
+    void refreshWalletEngineFailureRejected() {
+        MpcWallet wallet = wallet(WALLET_ID, 3);
+        when(walletRepository.findById(WALLET_ID)).thenReturn(Optional.of(wallet));
+        CggmpMpcCryptoEngine engine = mock(CggmpMpcCryptoEngine.class);
+        when(engine.isCggmpEnabled()).thenReturn(true);
+        when(engine.healthCheck()).thenReturn(true);
+        when(cggmpEngineProvider.getIfAvailable()).thenReturn(engine);
+        when(engine.refresh(anyString(), anyInt(), anyString()))
+                .thenReturn(new CggmpMpcCryptoEngine.RefreshResult(
+                        false, "refresh changed aggregate public key", null));
+
+        org.nexus.signing.mpc.MpcProtocolException e = assertThrows(
+                org.nexus.signing.mpc.MpcProtocolException.class,
+                () -> controller.refreshWallet(WALLET_ID));
+        assertEquals(org.nexus.signing.mpc.MpcProtocolException.Reason.ILLEGAL_STATE, e.getReason());
+        verify(walletRepository, never()).save(any(MpcWallet.class));
+    }
+
+    @Test
+    @DisplayName("key refresh：未知钱包 → 404")
+    void refreshWalletUnknown() {
+        when(walletRepository.findById("nope")).thenReturn(Optional.empty());
+        ResponseEntity<Map<String, Object>> resp = controller.refreshWallet("nope");
+        assertEquals(HttpStatus.NOT_FOUND, resp.getStatusCode());
+    }
+
     // ==================== 夹具 ====================
 
     private static MpcWallet wallet(String walletId, int threshold) {

@@ -42,11 +42,16 @@ import java.util.concurrent.ConcurrentMap;
  * </ol>
  *
  * <h3>sandbox 模式</h3>
- * <p>仅当 {@code nexus.chain.sandbox-enabled=true} 或
- * {@code nexus.chain.skip-confirmation=true} 时进入 sandbox 模式，不调用真实
+ * <p>当 {@code nexus.exchange-wallet.platform-pubkey} 未配置（空）或
+ * {@code nexus.chain.skip-confirmation=true}，<b>且</b>
+ * {@code nexus.chain.allow-simulated-execution=true} 时进入 sandbox 模式，不调用真实
  * 签名服务与链上节点，返回 "SIMULATED-..." 形式的模拟交易哈希，便于本地与
  * 测试环境运行。结果以 {@link TransactionResult#isSimulated()} = true 标记。
  * “platformPubkey 为空”不再隐式进入 sandbox：生产漏配公钥必须失败。</p>
+ *
+ * <p>2026-12-18 起 {@code allow-simulated-execution} base 默认 false（dev/sandbox/test
+ * 档显式 true）：prod 若缺平台公钥或开着 skip-confirmation，启动期即被
+ * {@code OnChainExecutionModeGuard} 拒绝；运行期本类再兜底抛错，绝不返回假成功。</p>
  *
  * <h3>幂等性</h3>
  * <p>基于 {@link TransactionRequest#getRequestId()} 在进程内缓存<b>已拿到 txHash</b> 的执行结果；
@@ -200,19 +205,39 @@ public class DefaultOnChainExecutionChannel implements OnChainExecutionChannel {
     /**
      * 判定是否进入 sandbox / mock 模式：
      * platformPubkey 未配置 或 skipConfirmation=true。
+     *
+     * <p>2026-12-18（prod 部署阻断项）：只有在 {@code nexus.chain.allow-simulated-execution=true}
+     * 时才允许进入。此前该判定无条件生效，而它的触发条件（platform-pubkey 未配置）
+     * 恰好是 prod 的常态（配置项当时没有 env 注入位）⇒ 结算返回 SIMULATED- 假哈希，
+     * {@code DefaultClearingEngine} 以 {@code isSuccess()} 落 SETTLED 并回写假 txHash，
+     * 退款链路同样把假哈希当成功。现在为 false 时直接抛错（启动期已由
+     * {@code OnChainExecutionModeGuard} 拦截，这里是运行期兜底）。</p>
      */
     private boolean isSandboxMode() {
-        // 只有显式开关才允许模拟成功。历史上“platformPubkey 为空即 sandbox”
-        // 使 prod 漏配公钥时静默返回 SIMULATED 成功，资金账实分离；该隐式路径已移除。
-        boolean sandboxEnabled = gatewayConfig.getChain().isSandboxEnabled();
+        String platformPubkey = gatewayConfig.getExchangeWallet().getPlatformPubkey();
+        boolean pubkeyMissing = platformPubkey == null || platformPubkey.isBlank();
         boolean skipConfirm = gatewayConfig.getChain().isSkipConfirmation();
-        if (sandboxEnabled) {
-            log.debug("sandbox mode active: nexus.chain.sandbox-enabled=true");
+        boolean sandboxRequested = pubkeyMissing || skipConfirm;
+        if (!sandboxRequested) {
+            return false;
+        }
+        if (!gatewayConfig.getChain().isAllowSimulatedExecution()) {
+            throw new IllegalStateException(
+                    "模拟执行已禁用（nexus.chain.allow-simulated-execution=false），但当前配置会触发模拟分支："
+                            + (pubkeyMissing
+                                    ? "nexus.exchange-wallet.platform-pubkey 未配置（环境变量 NEX_GATEWAY_PLATFORM_PUBKEY）"
+                                    : "nexus.chain.skip-confirmation=true")
+                            + "。该状态下结算会以 SIMULATED- 假哈希落 SETTLED、退款会假成功。"
+                            + "请注入平台热钱包公钥并关闭 skip-confirmation；仅 dev/sandbox 可显式设置 "
+                            + "NEX_GATEWAY_ALLOW_SIMULATED_EXECUTION=true。");
+        }
+        if (pubkeyMissing) {
+            log.warn("sandbox mode active: platformPubkey not configured (allow-simulated-execution=true)");
         }
         if (skipConfirm) {
-            log.debug("sandbox mode active: skipConfirmation=true");
+            log.warn("sandbox mode active: skipConfirmation=true (allow-simulated-execution=true)");
         }
-        return sandboxEnabled || skipConfirm;
+        return true;
     }
 
     /**

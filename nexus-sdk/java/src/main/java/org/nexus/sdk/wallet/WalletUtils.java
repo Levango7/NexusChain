@@ -22,6 +22,7 @@ import org.nexus.keystore.wallet.Crypto;
 import org.nexus.keystore.wallet.Kdfparams;
 import org.nexus.keystore.wallet.Keystore;
 import org.nexus.keystore.wallet.KeystoreAction;
+import org.nexus.keystore.wallet.KeystoreJson;
 import org.nexus.util.ByteUtil;
 
 import java.io.BufferedWriter;
@@ -53,9 +54,14 @@ public class WalletUtils {
     /**
      * Parse a keystore JSON string into a {@link Keystore} bean.
      * Replaces {@code Gson.fromJson} with Jackson {@code ObjectMapper.readValue}.
+     *
+     * <p>历史 keystore 文件把 {@code crypto} / {@code crypto.cipherparams} 写成
+     * 字符串化 JSON 文本，Jackson 直接反序列化会失败（crypto 是 STRING 而非对象），
+     * 导致 {@code generateKeystore} 写出的文件读不回来。这里先经
+     * {@link KeystoreJson#normalize(String)} 展开为嵌套对象（写侧格式保持不变）。</p>
      */
     public static Keystore unmarshal(String in) {
-        return JsonUtils.fromJson(in, Keystore.class);
+        return JsonUtils.fromJson(KeystoreJson.normalize(in), Keystore.class);
     }
 
     /**
@@ -241,7 +247,7 @@ public class WalletUtils {
      */
     public static String keystoreToAddress(String ksJson, String password) {
         try {
-            Keystore ks = JsonUtils.fromJson(ksJson, Keystore.class);
+            Keystore ks = unmarshal(ksJson);
             return ks.address;
         } catch (Exception e) {
             return "";
@@ -253,7 +259,7 @@ public class WalletUtils {
      */
     public static String keystoreToPubkey(String ksJson, String password) {
         try {
-            Keystore ks = JsonUtils.fromJson(ksJson, Keystore.class);
+            Keystore ks = unmarshal(ksJson);
             String privateKey = KeystoreAction.obtainPrikey(ks, password);
             return KeystoreAction.prikeyToPubkey(privateKey);
         } catch (Exception e) {
@@ -266,7 +272,7 @@ public class WalletUtils {
      */
     public static String keystoreToPubkeyHash(String ksJson, String password) {
         try {
-            Keystore ks = JsonUtils.fromJson(ksJson, Keystore.class);
+            Keystore ks = unmarshal(ksJson);
             String privateKey = KeystoreAction.obtainPrikey(ks, password);
             String pubkey = KeystoreAction.prikeyToPubkey(privateKey);
             byte[] pub256 = SHA3Utility.keccak256(Hex.decodeHex(pubkey.toCharArray()));
@@ -282,7 +288,7 @@ public class WalletUtils {
      */
     public static String obtainPrikey(String ksJson, String password) {
         try {
-            Keystore ks = JsonUtils.fromJson(ksJson, Keystore.class);
+            Keystore ks = unmarshal(ksJson);
             return Hex.encodeHexString(KeystoreAction.decrypt(ks, password));
         } catch (Exception e) {
             return "";

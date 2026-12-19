@@ -15,6 +15,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -65,11 +66,11 @@ class CggmpClusterSessionDriverTest {
     }
 
     private void stubKeygenImmediate(String aggPk) {
-        when(c0.startKeygen(anyString(), anyInt(), anyInt(), anyInt(), anyInt()))
+        when(c0.startKeygen(anyString(), anyInt(), anyInt(), anyInt(), anyInt(), anyBoolean()))
                 .thenReturn(finished(aggPk));
-        when(c1.startKeygen(anyString(), anyInt(), anyInt(), anyInt(), anyInt()))
+        when(c1.startKeygen(anyString(), anyInt(), anyInt(), anyInt(), anyInt(), anyBoolean()))
                 .thenReturn(finished(aggPk));
-        when(c2.startKeygen(anyString(), anyInt(), anyInt(), anyInt(), anyInt()))
+        when(c2.startKeygen(anyString(), anyInt(), anyInt(), anyInt(), anyInt(), anyBoolean()))
                 .thenReturn(finished(aggPk));
     }
 
@@ -155,9 +156,9 @@ class CggmpClusterSessionDriverTest {
     @Test
     @DisplayName("setup：keygen start 失败 → 短路返回，不进入 aux")
     void setupKeygenStartFailureShortCircuits() {
-        when(c0.startKeygen(anyString(), anyInt(), anyInt(), anyInt(), anyInt()))
+        when(c0.startKeygen(anyString(), anyInt(), anyInt(), anyInt(), anyInt(), anyBoolean()))
                 .thenReturn(finished("AGG"));
-        when(c1.startKeygen(anyString(), anyInt(), anyInt(), anyInt(), anyInt()))
+        when(c1.startKeygen(anyString(), anyInt(), anyInt(), anyInt(), anyInt(), anyBoolean()))
                 .thenReturn(CgPumpResult.failure("engine boom"));
 
         CggmpClusterSessionDriver.SetupOutcome outcome =
@@ -171,12 +172,12 @@ class CggmpClusterSessionDriverTest {
     @Test
     @DisplayName("setup：keygen 传输抖动（HTTP status code）重试一次成功")
     void setupKeygenTransportGlitchRetriedOnce() {
-        when(c0.startKeygen(anyString(), anyInt(), anyInt(), anyInt(), anyInt()))
+        when(c0.startKeygen(anyString(), anyInt(), anyInt(), anyInt(), anyInt(), anyBoolean()))
                 .thenReturn(CgPumpResult.failure("gRPC CgStartKeygen failed: HTTP status code 200"),
                         finished("AGG"));
-        when(c1.startKeygen(anyString(), anyInt(), anyInt(), anyInt(), anyInt()))
+        when(c1.startKeygen(anyString(), anyInt(), anyInt(), anyInt(), anyInt(), anyBoolean()))
                 .thenReturn(finished("AGG"));
-        when(c2.startKeygen(anyString(), anyInt(), anyInt(), anyInt(), anyInt()))
+        when(c2.startKeygen(anyString(), anyInt(), anyInt(), anyInt(), anyInt(), anyBoolean()))
                 .thenReturn(finished("AGG"));
         stubAuxImmediate();
         stubAssembleOk();
@@ -185,18 +186,18 @@ class CggmpClusterSessionDriverTest {
                 driver.runKeygenAuxAssemble(SID, 0, 3, 2);
 
         assertTrue(outcome.isSuccess(), outcome.getError());
-        verify(c0, times(2)).startKeygen(anyString(), anyInt(), anyInt(), anyInt(), anyInt());
-        verify(c1, times(1)).startKeygen(anyString(), anyInt(), anyInt(), anyInt(), anyInt());
+        verify(c0, times(2)).startKeygen(anyString(), anyInt(), anyInt(), anyInt(), anyInt(), anyBoolean());
+        verify(c1, times(1)).startKeygen(anyString(), anyInt(), anyInt(), anyInt(), anyInt(), anyBoolean());
     }
 
     @Test
     @DisplayName("setup：keygen 聚合公钥跨方不一致 → failure")
     void setupKeygenAggPkMismatch() {
-        when(c0.startKeygen(anyString(), anyInt(), anyInt(), anyInt(), anyInt()))
+        when(c0.startKeygen(anyString(), anyInt(), anyInt(), anyInt(), anyInt(), anyBoolean()))
                 .thenReturn(finished("AGG"));
-        when(c1.startKeygen(anyString(), anyInt(), anyInt(), anyInt(), anyInt()))
+        when(c1.startKeygen(anyString(), anyInt(), anyInt(), anyInt(), anyInt(), anyBoolean()))
                 .thenReturn(finished("AGG"));
-        when(c2.startKeygen(anyString(), anyInt(), anyInt(), anyInt(), anyInt()))
+        when(c2.startKeygen(anyString(), anyInt(), anyInt(), anyInt(), anyInt(), anyBoolean()))
                 .thenReturn(finished("OTHER"));
 
         CggmpClusterSessionDriver.SetupOutcome outcome =
@@ -220,11 +221,11 @@ class CggmpClusterSessionDriverTest {
     @DisplayName("setup：keygen 泵循环 publish→pull→pump 直至 finished")
     void setupKeygenPumpLoop() {
         CgRelayMessageDto m = new CgRelayMessageDto(SID, 0, 1, "{}", false);
-        when(c0.startKeygen(anyString(), anyInt(), anyInt(), anyInt(), anyInt()))
+        when(c0.startKeygen(anyString(), anyInt(), anyInt(), anyInt(), anyInt(), anyBoolean()))
                 .thenReturn(unfinished(List.of(m)));
-        when(c1.startKeygen(anyString(), anyInt(), anyInt(), anyInt(), anyInt()))
+        when(c1.startKeygen(anyString(), anyInt(), anyInt(), anyInt(), anyInt(), anyBoolean()))
                 .thenReturn(finished("AGG"));
-        when(c2.startKeygen(anyString(), anyInt(), anyInt(), anyInt(), anyInt()))
+        when(c2.startKeygen(anyString(), anyInt(), anyInt(), anyInt(), anyInt(), anyBoolean()))
                 .thenReturn(finished("AGG"));
         when(c0.publishRelay(m)).thenReturn(true);
         when(c0.pumpKeygen(eq(SID), any())).thenReturn(finished("AGG"));
@@ -245,11 +246,11 @@ class CggmpClusterSessionDriverTest {
     @DisplayName("setup：relay publish 失败 → failure 短路")
     void setupKeygenPublishFailure() {
         CgRelayMessageDto m = new CgRelayMessageDto(SID, 0, 1, "{}", false);
-        when(c0.startKeygen(anyString(), anyInt(), anyInt(), anyInt(), anyInt()))
+        when(c0.startKeygen(anyString(), anyInt(), anyInt(), anyInt(), anyInt(), anyBoolean()))
                 .thenReturn(unfinished(List.of(m)));
-        when(c1.startKeygen(anyString(), anyInt(), anyInt(), anyInt(), anyInt()))
+        when(c1.startKeygen(anyString(), anyInt(), anyInt(), anyInt(), anyInt(), anyBoolean()))
                 .thenReturn(finished("AGG"));
-        when(c2.startKeygen(anyString(), anyInt(), anyInt(), anyInt(), anyInt()))
+        when(c2.startKeygen(anyString(), anyInt(), anyInt(), anyInt(), anyInt(), anyBoolean()))
                 .thenReturn(finished("AGG"));
         when(c0.publishRelay(m)).thenReturn(false);
 
@@ -263,11 +264,11 @@ class CggmpClusterSessionDriverTest {
     @Test
     @DisplayName("setup：keygen pump 失败 → failure 短路")
     void setupKeygenPumpFailure() {
-        when(c0.startKeygen(anyString(), anyInt(), anyInt(), anyInt(), anyInt()))
+        when(c0.startKeygen(anyString(), anyInt(), anyInt(), anyInt(), anyInt(), anyBoolean()))
                 .thenReturn(unfinished(Collections.emptyList()));
-        when(c1.startKeygen(anyString(), anyInt(), anyInt(), anyInt(), anyInt()))
+        when(c1.startKeygen(anyString(), anyInt(), anyInt(), anyInt(), anyInt(), anyBoolean()))
                 .thenReturn(finished("AGG"));
-        when(c2.startKeygen(anyString(), anyInt(), anyInt(), anyInt(), anyInt()))
+        when(c2.startKeygen(anyString(), anyInt(), anyInt(), anyInt(), anyInt(), anyBoolean()))
                 .thenReturn(finished("AGG"));
         when(c0.pumpKeygen(eq(SID), any())).thenReturn(CgPumpResult.failure("pump boom"));
 
@@ -281,11 +282,11 @@ class CggmpClusterSessionDriverTest {
     @Test
     @DisplayName("setup：keygen 停滞 200 轮 → failure 含诊断信息")
     void setupKeygenStuckAfterMaxRounds() {
-        when(c0.startKeygen(anyString(), anyInt(), anyInt(), anyInt(), anyInt()))
+        when(c0.startKeygen(anyString(), anyInt(), anyInt(), anyInt(), anyInt(), anyBoolean()))
                 .thenReturn(unfinished(Collections.emptyList()));
-        when(c1.startKeygen(anyString(), anyInt(), anyInt(), anyInt(), anyInt()))
+        when(c1.startKeygen(anyString(), anyInt(), anyInt(), anyInt(), anyInt(), anyBoolean()))
                 .thenReturn(unfinished(Collections.emptyList()));
-        when(c2.startKeygen(anyString(), anyInt(), anyInt(), anyInt(), anyInt()))
+        when(c2.startKeygen(anyString(), anyInt(), anyInt(), anyInt(), anyInt(), anyBoolean()))
                 .thenReturn(finished("AGG"));
         when(c0.pumpKeygen(eq(SID), any())).thenReturn(unfinished(Collections.emptyList()));
         when(c1.pumpKeygen(eq(SID), any())).thenReturn(unfinished(Collections.emptyList()));
@@ -609,5 +610,79 @@ class CggmpClusterSessionDriverTest {
 
         assertSame(st, withCoord.status(SID));
         verify(c0, never()).status(anyString());
+    }
+
+    // ============================================================
+    // key refresh（R1：仅 n-of-n 钱包；公钥不变是硬不变量）
+    // ============================================================
+
+    private static final String PK = "02" + "ab".repeat(32);
+
+    private void stubRefreshStart(CgPumpResult r0, CgPumpResult r1, CgPumpResult r2) {
+        when(c0.startRefresh(anyString(), anyInt(), anyInt(), anyInt())).thenReturn(r0);
+        when(c1.startRefresh(anyString(), anyInt(), anyInt(), anyInt())).thenReturn(r1);
+        when(c2.startRefresh(anyString(), anyInt(), anyInt(), anyInt())).thenReturn(r2);
+    }
+
+    @Test
+    @DisplayName("refresh：三方完成且公钥不变 → success 携带（不变的）聚合公钥")
+    void refreshHappyPathKeepsPublicKey() {
+        stubRefreshStart(finished(PK), finished(PK), finished(PK));
+
+        CggmpClusterSessionDriver.SetupOutcome outcome = driver.runRefresh(SID, 7, 3, PK);
+
+        assertTrue(outcome.isSuccess(), outcome.getError());
+        assertEquals(PK, outcome.getAggregatePublicKeyHex());
+        verify(c0, never()).pumpRefresh(anyString(), any());
+    }
+
+    @Test
+    @DisplayName("refresh：公钥被改变 → failure（拒绝登记为新份额）")
+    void refreshPublicKeyMismatchRejected() {
+        String changed = "02" + "cd".repeat(32);
+        stubRefreshStart(finished(changed), finished(changed), finished(changed));
+
+        CggmpClusterSessionDriver.SetupOutcome outcome = driver.runRefresh(SID, 7, 3, PK);
+
+        assertFalse(outcome.isSuccess());
+        assertTrue(outcome.getError().contains("changed aggregate public key"),
+                outcome.getError());
+    }
+
+    @Test
+    @DisplayName("refresh：n 与驱动 client 数不一致 → ILLEGAL_ARGUMENT")
+    void refreshRejectsPartyMismatch() {
+        assertThrows(MpcProtocolException.class, () -> driver.runRefresh(SID, 0, 2, PK));
+    }
+
+    @Test
+    @DisplayName("refresh：任一方 start 失败 → failure（短路）")
+    void refreshStartFailureShortCircuits() {
+        stubRefreshStart(CgPumpResult.failure("refresh boom"), finished(PK), finished(PK));
+
+        CggmpClusterSessionDriver.SetupOutcome outcome = driver.runRefresh(SID, 7, 3, PK);
+
+        assertFalse(outcome.isSuccess());
+        assertTrue(outcome.getError().contains("refresh start party 0 failed"),
+                outcome.getError());
+    }
+
+    @Test
+    @DisplayName("refresh：pump 失败 → failure")
+    void refreshPumpFailure() {
+        stubRefreshStart(
+                unfinished(Collections.emptyList()),
+                unfinished(Collections.emptyList()),
+                unfinished(Collections.emptyList()));
+        when(c0.publishRelay(any())).thenReturn(true);
+        when(c0.pullRelay(eq(SID), anyInt())).thenReturn(Collections.emptyList());
+        when(c1.pullRelay(eq(SID), anyInt())).thenReturn(Collections.emptyList());
+        when(c2.pullRelay(eq(SID), anyInt())).thenReturn(Collections.emptyList());
+        when(c0.pumpRefresh(eq(SID), any())).thenReturn(CgPumpResult.failure("refresh pump boom"));
+
+        CggmpClusterSessionDriver.SetupOutcome outcome = driver.runRefresh(SID, 7, 3, PK);
+
+        assertFalse(outcome.isSuccess());
+        assertTrue(outcome.getError().contains("pump party 0 failed"), outcome.getError());
     }
 }

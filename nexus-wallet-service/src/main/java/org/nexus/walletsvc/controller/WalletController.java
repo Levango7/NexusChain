@@ -40,6 +40,8 @@ import java.util.Map;
  *   <li>{@code POST /api/v1/wallet/withdrawal/reject}：拒绝提现</li>
  *   <li>{@code POST /api/v1/wallet/withdrawal/execute}：执行已审批提现</li>
  *   <li>{@code GET /api/v1/wallet/withdrawal/pending}：列出待审批提现</li>
+ *   <li>{@code GET /api/v1/wallet/withdrawal/unverified}：列出待人工核对的提现</li>
+ *   <li>{@code POST /api/v1/wallet/withdrawal/reconcile}：人工核对裁决（EXECUTED/FAILED）</li>
  *   <li>{@code GET /api/v1/wallet/withdrawal/anomalies}：提现异常只读报告（对账索引）</li>
  *   <li>{@code GET /api/v1/wallet/custody/balance}：托管余额查询</li>
  *   <li>{@code POST /api/v1/wallet/custody/sweep}：手工 HOT→COLD 归集（幂等）</li>
@@ -287,6 +289,52 @@ public class WalletController {
                     defaultValue = WithdrawalAnomalyReportService.DEFAULT_STALE_MINUTES_PARAM)
             int staleMinutes) {
         return withdrawalAnomalyReportService.report(staleMinutes);
+    }
+
+    /**
+     * 列出待人工核对（{@code EXECUTED_UNVERIFIED}）的提现。
+     *
+     * <p>补端点（2026-12-17）：执行腿返回「结果不明」时落 {@code EXECUTED_UNVERIFIED}
+     * ——可能已上链、也可能没动账，不能自动重试也不能压成 FAILED（否则会二次出款）。
+     * 此前该状态只写进日志和审计，系统内没有可发现、可处置的入口。</p>
+     *
+     * <p>SECURITY：只读；{@code OPERATOR} 做资金核对、{@code APPROVER} 需要可见性。</p>
+     *
+     * @return EXECUTED_UNVERIFIED 状态的提现请求（最新优先）
+     */
+    @PreAuthorize("hasAnyRole('" + SecurityRoles.APPROVER + "', '" + SecurityRoles.OPERATOR + "')")
+    @GetMapping("/withdrawal/unverified")
+    public List<WithdrawalRequest> listUnverifiedWithdrawals() {
+        return withdrawalApprovalService.listUnverified();
+    }
+
+    /**
+     * 人工核对裁决端点：把 {@code EXECUTED_UNVERIFIED} 落成 {@code EXECUTED} 或 {@code FAILED}。
+     *
+     * <p>资金安全性要求「带证据裁决」：</p>
+     * <ul>
+     *   <li>{@code executed=true} 必须提供 {@code txHash}（链上可查的凭据）；</li>
+     *   <li>{@code executed=false} 必须提供 {@code note}（判定未出账的依据）。</li>
+     * </ul>
+     *
+     * <p>SECURITY：裁决直接决定资金归属（放行/作废），仅 {@code ADMIN} 可调用；
+     * 操作人身份取自认证上下文，不接受请求参数自报。状态流转为原子抢占，
+     * 同一条记录只能被裁决一次。</p>
+     *
+     * @param approvalId 提现申请 ID
+     * @param executed   true=已出账（需 txHash）；false=未出账（需 note）
+     * @param txHash     链上交易哈希（executed=true 时必填）
+     * @param note       核对说明（executed=false 时必填）
+     * @return 裁决后的提现请求
+     */
+    @PreAuthorize("hasRole('" + SecurityRoles.ADMIN + "')")
+    @PostMapping("/withdrawal/reconcile")
+    public WithdrawalRequest reconcileWithdrawal(@RequestParam("approvalId") String approvalId,
+                                                 @RequestParam("executed") boolean executed,
+                                                 @RequestParam(value = "txHash", required = false) String txHash,
+                                                 @RequestParam(value = "note", required = false) String note) {
+        String operatorId = SecurityContextHolder.getContext().getAuthentication().getName();
+        return withdrawalApprovalService.reconcileUnverified(approvalId, executed, txHash, note, operatorId);
     }
 
     @PreAuthorize("hasRole('" + SecurityRoles.OPERATOR + "')")

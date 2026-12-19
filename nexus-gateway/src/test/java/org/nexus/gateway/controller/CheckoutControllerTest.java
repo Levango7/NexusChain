@@ -71,7 +71,7 @@ class CheckoutControllerTest {
     }
 
     @Test
-    @DisplayName("/status 返回订单状态与链上交易哈希")
+    @DisplayName("/status 返回订单状态（未支付时无链上交易哈希）")
     void statusReturnsPollingFields() throws Exception {
         when(orderService.findByCheckoutToken(TOKEN)).thenReturn(Optional.of(order()));
 
@@ -86,7 +86,8 @@ class CheckoutControllerTest {
     @DisplayName("/qr 由后端生成二维码，前端无需 qrCodeToken")
     void qrReturnsServerGeneratedImage() throws Exception {
         when(orderService.findByCheckoutToken(TOKEN)).thenReturn(Optional.of(order()));
-        when(qrCodeService.generatePaymentQrCode(1001L)).thenReturn("nexus:pay?orderId=1001&token=qr-token");
+        when(qrCodeService.generatePaymentQrCode(1001L))
+                .thenReturn("nexus:pay?orderId=1001&token=qr-token");
         when(qrCodeService.generateQrCodeImage(eq("nexus:pay?orderId=1001&token=qr-token"), eq(300)))
                 .thenReturn("base64-png");
 

@@ -9,6 +9,7 @@ import org.nexus.signing.controller.NodeController;
 import org.nexus.signing.keystore.PlatformKeystore;
 import org.nexus.signing.pool.NonceAllocator;
 import org.nexus.signing.pool.NoncePool;
+import org.nexus.signing.util.NodeRpcStatus;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -107,8 +108,8 @@ public class SigningTccActionImpl implements SigningTccAction {
         try {
             nonce = nonceAllocator.claim(address, () -> {
                 JsonObject rpc = nodeController.getNonce(frompubhash);
-                int code = rpc != null && rpc.has("code") ? rpc.get("code").getAsInt() : 0;
-                if (rpc == null || code == 5000 || !rpc.has("data")) {
+                Integer code = NodeRpcStatus.statusOf(rpc);
+                if (rpc == null || (code != null && code != NodeRpcStatus.SUCCESS) || !rpc.has("data")) {
                     throw new NonceAllocator.NonceAllocationException(
                             "RPC getNonce failed: frompubhash=" + frompubhash + ", code=" + code);
                 }
@@ -176,9 +177,8 @@ public class SigningTccActionImpl implements SigningTccAction {
         if (traninfo != null && !traninfo.isEmpty()) {
             try {
                 JsonObject broadcastResp = nodeController.sendTransaction(traninfo);
-                int bCode = broadcastResp != null && broadcastResp.has("code")
-                        ? broadcastResp.get("code").getAsInt() : 0;
-                if (bCode == 2000) {
+                Integer bCode = NodeRpcStatus.statusOf(broadcastResp);
+                if (NodeRpcStatus.isSuccess(broadcastResp)) {
                     log.info("[TCC-Confirm] xid={} broadcast SUCCESS: txHash={}", xid, txHash);
                 } else {
                     // 广播失败不阻塞 Confirm（签名已完成，nonce 已使用；广播可由对账任务重试）

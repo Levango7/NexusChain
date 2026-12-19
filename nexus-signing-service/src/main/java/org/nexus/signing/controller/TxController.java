@@ -10,6 +10,7 @@ import org.nexus.signing.pool.NoncePool;
 import org.nexus.signing.pool.NonceAllocator;
 import org.nexus.signing.pool.NonceState;
 import org.nexus.signing.keystore.PlatformKeystore;
+import org.nexus.signing.util.NodeRpcStatus;
 import org.nexus.signing.config.SecurityRoles;
 import org.nexus.signing.audit.AuditEvent;
 import org.nexus.signing.audit.AuditLogService;
@@ -56,6 +57,7 @@ import java.util.TreeMap;
 public class TxController {
 
     private static final Logger log = LoggerFactory.getLogger(TxController.class);
+
 
     @Autowired
     NoncePool noncePool;
@@ -179,6 +181,29 @@ public class TxController {
                         && !platformKeystore.getPubkey().isBlank());
         result.setData(data);
         return JsonUtil.GSON.fromJson(JsonUtil.GSON.toJson(result), HashMap.class);
+    }
+
+    /**
+     * 查询签名交易的链上确认状态（广播→回执闭环）。
+     *
+     * <p>签名端点在广播成功后返回 {@code broadcastStatus=SUBMITTED}；
+     * 调用方/运维用本端点按 txHash 查询节点确认结果，避免把"已提交"
+     * 误当成"已确认"。只读，强制 {@code ROLE_READ} 鉴权。</p>
+     */
+    @PreAuthorize("hasRole('" + SecurityRoles.READ + "')")
+    @RequestMapping(value = "/api/v1/transfers/status", method = RequestMethod.GET)
+    public Object transferStatus(@RequestParam(value = "txHash") String txHash) {
+        JsonObject confirmed = nodeController.getTransactionConfirmed(txHash);
+        APIResult result = new APIResult();
+        if (confirmed == null) {
+            result.setStatusCode(5030);
+            result.setMessage("node rpc unavailable");
+            return result;
+        }
+        result.setStatusCode(2000);
+        result.setMessage("OK");
+        result.setData(confirmed);
+        return result;
     }
 
     /**
@@ -463,8 +488,8 @@ public class TxController {
             try {
                 nownonce = nonceAllocator.claim(address, () -> {
                     JsonObject rpc = nodeController.getNonce(frompubhash);
-                    int code = rpc != null && rpc.has("code") ? rpc.get("code").getAsInt() : 0;
-                    if (rpc == null || code == 5000 || !rpc.has("data")) {
+                    Integer code = NodeRpcStatus.statusOf(rpc);
+                    if (rpc == null || (code != null && code != NodeRpcStatus.SUCCESS) || !rpc.has("data")) {
                         throw new NonceAllocator.NonceAllocationException(
                                 "播种需要链上 nonce，但 RPC 获取失败: frompubhash=" + frompubhash + ", code=" + code);
                     }
@@ -487,7 +512,34 @@ public class TxController {
                 // 旧实现会把 ObjectNode 序列化成 _children/_nodeFactory 内部字段，
                 // 导致响应丢失 data（交易哈希）且 noncePool 记录空哈希。
                 String texhash = data.get("data").asText();
+                // P0：TxUtils 只构造并签名，签名后的原始交易在 message 字段；
+                // 此前从不提交节点，等于"提现成功但链上没有交易"。这里必须真正广播。
+                String signedTxHex = data.has("message") ? data.get("message").asText() : null;
+                if (signedTxHex == null || signedTxHex.isBlank()) {
+                    span.attr("signing.error", "signed_tx_missing").error(null);
+                    auditSignFailure(actor, sourceIp, "signed_tx_missing", amount);
+                    return failResponse(HttpStatus.INTERNAL_SERVER_ERROR, "Signed transaction payload is empty");
+                }
+                JsonObject broadcastResult;
+                try {
+                    broadcastResult = nodeController.sendTransaction(signedTxHex);
+                } catch (RuntimeException broadcastError) {
+                    span.attr("signing.error", "broadcast_exception").error(broadcastError);
+                    auditSignFailure(actor, sourceIp, "broadcast_exception", amount);
+                    return failResponse(HttpStatus.BAD_GATEWAY,
+                            "Broadcast failed: " + broadcastError.getMessage());
+                }
+                if (!NodeRpcStatus.isSuccess(broadcastResult)) {
+                    String broadcastMessage = broadcastResult == null ? "node rpc returned null"
+                            : broadcastResult.has("message")
+                            ? broadcastResult.get("message").getAsString() : "unknown node rpc error";
+                    span.attr("signing.error", "broadcast_rejected").error(null);
+                    auditSignFailure(actor, sourceIp, "broadcast_rejected", amount);
+                    return failResponse(HttpStatus.BAD_GATEWAY,
+                            "Broadcast rejected: " + broadcastMessage);
+                }
                 data.put("statusCode", 2000);
+                data.put("broadcastStatus", "SUBMITTED");
                 nownonce++;
                 NonceState nonceState=new NonceState(texhash,nownonce,new Date().getTime());
                 noncePool.add(address,nonceState);

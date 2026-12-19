@@ -6,6 +6,8 @@ import { Button, Card, Badge, Loading, type BadgeTone } from "../components/ui";
 import { PageHeader } from "../components/layout/PageHeader";
 import { useAuth } from "../auth/useAuth";
 import { ApiError } from "../api/client";
+import { displayErrorMessage } from "../utils/displayError";
+import { formatDateTime } from "../utils/format";
 import {
   getMyFundDashboard,
   type AnomalyMonitorDto,
@@ -71,10 +73,19 @@ const FundDashboardPage: React.FC = () => {
           setError(
             err.status === 401
               ? t("fund.authInvalid")
-              : t("fund.loadFailedWithStatus", { status: err.status, message: err.message }),
+              : t("fund.loadFailedWithStatus", {
+                  status: err.status,
+                  // 2026-12-17：此前直接拼 err.message，而本地兜底文本是
+                  // `Request failed: 500 Internal Server Error` 这类英文技术串。
+                  // displayErrorMessage 优先取服务端中文文案，取不到再给 i18n 文案，
+                  // HTTP 状态码单独保留（对排障有用，且不是英文句子）。
+                  message: displayErrorMessage(err, t, "fund.loadFailed"),
+                }),
           );
         } else {
-          setError(err instanceof Error ? err.message : t("fund.loadFailed"));
+          // 网络失败/超时（TypeError「Failed to fetch」/ TimeoutError）也全是 Error 实例，
+          // 直接透传 err.message 会让中文界面出现原始英文串（审计 B5 同类问题）。
+          setError(displayErrorMessage(err, t, "fund.loadFailed"));
         }
       } finally {
         if (seq === seqRef.current) {
@@ -100,8 +111,7 @@ const FundDashboardPage: React.FC = () => {
     return n.toLocaleString(i18n.language);
   };
 
-  const fmtTime = (v: string | null | undefined): string =>
-    v ? new Date(v).toLocaleString(i18n.language) : "—";
+  const fmtTime = (v: string | null | undefined): string => formatDateTime(v, i18n.language);
 
   /** 后端枚举名 → 本地化文案；未知值原样显示（不隐藏，便于发现新枚举）。 */
   const fmtDirection = (v: string | undefined): string => {
@@ -173,7 +183,10 @@ const FundDashboardPage: React.FC = () => {
 
         {/* === 错误横幅 === */}
         {error && (
-          <div className="mb-6 px-4 py-3 rounded-md border border-danger/60 bg-danger/10 text-danger text-sm flex items-center gap-2">
+          <div
+            role="alert"
+            className="mb-6 px-4 py-3 rounded-md border border-danger/60 bg-danger/10 text-danger text-sm flex items-center gap-2"
+          >
             <AlertTriangle size={16} strokeWidth={2} aria-hidden="true" />
             {error}
           </div>
@@ -191,7 +204,7 @@ const FundDashboardPage: React.FC = () => {
             <h2 className="text-sm font-semibold text-fg-2 uppercase tracking-caps mb-3">
               {t("fund.overview")}
             </h2>
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
               {[
                 { key: "balance", label: t("fund.balance"), value: overview.balance },
                 { key: "frozen", label: t("fund.frozen"), value: overview.frozen },
@@ -200,7 +213,10 @@ const FundDashboardPage: React.FC = () => {
               ].map((c) => (
                 <div key={c.key} className="bg-surface border border-border rounded-lg px-4 py-3">
                   <div className="text-xs text-muted uppercase tracking-caps">{c.label}</div>
-                  <div className="text-lg font-medium text-fg mt-1 font-mono">
+                  <div
+                    className="text-lg font-medium text-fg mt-1 font-mono truncate"
+                    title={fmtAmount(c.value)}
+                  >
                     {fmtAmount(c.value)}
                   </div>
                 </div>
