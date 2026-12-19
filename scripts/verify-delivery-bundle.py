@@ -171,13 +171,41 @@ def v4_config(bundle: str):
     for l in open(lp, encoding='utf-8'):
         if l.strip():
             lock.add(l.split('\t')[0].strip())
+    # compose 的 image: 引用允许 ${NEX_IMAGE_REGISTRY:?}/name:${NEX_IMAGE_TAG:?} 模板
+    # （#915 起所有服务显式 image:）。展开规则：env 优先，缺省 tag 取 manifest appVersion
+    # 的 v 前缀形式，registry 则以「lock 里能按 <registry>/name:<tag> 唯一命中」为准。
+    mf = os.path.join(bundle, 'manifest.json')
+    app_version = ''
+    if os.path.isfile(mf):
+        try:
+            app_version = json.load(open(mf, encoding='utf-8')).get('appVersion', '')
+        except Exception:
+            pass
+    def expand(ref: str) -> set:
+        m = re.fullmatch(r'\$\{NEX_IMAGE_REGISTRY(:\??[^}]*)?\}/([^:]+):\$\{NEX_IMAGE_TAG(:\??[^}]*)?\}', ref)
+        if not m:
+            return {ref}
+        name = m.group(2)
+        tag = os.environ.get('NEX_IMAGE_TAG') or (f'v{app_version}' if app_version else None)
+        if not tag:
+            return {ref}
+        hit = {e for e in lock if re.search(r'/' + re.escape(name) + ':' + re.escape(tag) + r'$', e)}
+        if hit:
+            return hit
+        reg = os.environ.get('NEX_IMAGE_REGISTRY')
+        return {f'{reg}/{name}:{tag}'} if reg else {ref}
     for fname in ('docker-compose.prod.yml', 'helm-render.yaml'):
         p = os.path.join(bundle, fname)
         if not os.path.isfile(p):
             record(f'V4 {fname}', SKIP, '文件不存在'); continue
         text = open(p, encoding='utf-8', errors='replace').read()
-        refs = set(re.findall(r'image:\s*["\']?([^\s"\']+)', text))
-        missing = sorted(r for r in refs if r not in lock)
+        # 跳过注释行（compose/helm 渲染产物里的说明文字不是真实引用）
+        body = '\n'.join(l for l in text.splitlines() if not l.lstrip().startswith('#'))
+        refs = set(re.findall(r'image:\s*["\']?([^\s"\']+)', body))
+        expanded = set()
+        for r in refs:
+            expanded |= expand(r)
+        missing = sorted(r for r in expanded if r not in lock)
         record(f'V4 {fname}', PASS if not missing else FAIL,
                f'{len(refs)} 引用，{len(missing)} 未登记' + (f': {missing[:5]}' if missing else ''))
 
