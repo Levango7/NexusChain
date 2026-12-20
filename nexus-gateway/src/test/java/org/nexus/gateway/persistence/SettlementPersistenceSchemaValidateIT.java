@@ -43,7 +43,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
         "spring.flyway.enabled=false",
         // 1) DataSource 初始化期执行生产 V18 DDL（先于 JPA validate）
         "spring.sql.init.mode=always",
-        "spring.sql.init.schema-locations=classpath:db/migration/V18__settlement_persistence.sql",
+        "spring.sql.init.schema-locations=classpath:db/migration/V18__settlement_persistence.sql,classpath:db/migration/V120__clearing_claimed_at.sql",
         // 2) JPA 只校验不建表：表必须与实体逐列一致
         "spring.jpa.hibernate.ddl-auto=validate"
 })

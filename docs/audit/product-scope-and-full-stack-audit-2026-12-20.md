@@ -688,8 +688,32 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
   `V2ApiIntegrationTest` 22/22。BUILD SUCCESSFUL。
 - **边界**：有账本分录的 PROCESSING 仍需人工/后续对账处理（没有自动冲正或重放）；
   stale 阈值依赖调度单实例锁与时间假设（晚于阈值且记账前长时间卡住的批次可能被回收，
-  但需符合 ShedLock 与配置前提）；未新增人工恢复 API 或报警指标；`claimedAt` 迁移需
+ 但需符合 ShedLock 与配置前提）；未新增人工恢复 API 或报警指标；`claimedAt` 迁移需
   在部署前执行 V120。
+
+### 9.19 收尾全量复验（2026-12-21）
+
+- **Windows 本地全量测试（独立 Gradle home / JDK17）**：
+  - `:nexus-gateway:test`：**344 suites / 3094 tests / 0 failures / 0 errors / 0 skipped**，
+    BUILD SUCCESSFUL（耗时约 5 分钟）。
+  - `:nexus-settlement:test`：**40 suites / 350 tests / 0 failures / 0 errors / 0 skipped**。
+  - `:nexus-api-gateway:test`：**3 suites / 35 tests / 0 failures / 0 errors / 0 skipped**。
+  - `:nexus-wallet-service:test`：**52 suites / 476 tests / 0 failures / 0 errors / 7 skipped**。
+  - `:nexus-gateway:integrationTest --tests V2ApiIntegrationTest`：**22/22**（Spring 完整
+    context + outbox/claim/refund 的建表与 SQL 检查；V120 claimed_at 由下文 schema
+    validation 测试覆盖）。
+- **首轮全量发现并已修复的 3 个失败（都是测试期望/防线配置，不是新增产品逻辑失败）**：
+  ① `SettlementPersistenceSchemaValidateIT` 只加载 V18 DDL 做 validate，未含 V120 的
+  `claimed_at` 列 → 测试改为在同一 H2 中按顺序加载 V18 + V120 后再 ddl-auto=validate；
+  ② `AlipayE2ETest` 仍断言旧 connectorPaymentId 为 trade_no → 更新为 9.5 已确定的
+  `out_trade_no` 合约（原 query/refund 路径即按 out_trade_no 查找）。
+- **Explorer 前端**：在 `--maxWorkers=1` 下全量 **25 files / 238 tests 通过**（含执行前
+  二次确认新增用例）；此前该机资源压力下一次性 check 的 Vitest fork 启动会超时，现
+  单 worker 全量通过；`npm run lint` 0 errors、`npm run build` 通过。
+- **其他**：`scripts/check-version-consistency.sh` 通过（2.78.1）。release.yml 的
+  `release-preflight` 仅做了 YAML 解析和本地版本检查，**未在 GitHub runner 实跑**。
+- **结论口径**：上述是本地可重复的回归证据，不等于线上已验收；§10 的剩余阻断仍存在，
+  不能把本地全绿解释为生产可用或可承载真实资金。
 
 ## 10. 本轮收尾时仍存在的发布阻断（不能说“已经全部解决”）
 

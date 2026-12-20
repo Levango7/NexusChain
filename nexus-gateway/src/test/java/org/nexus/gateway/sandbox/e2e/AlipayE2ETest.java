@@ -94,8 +94,8 @@ class AlipayE2ETest {
         assertNotNull(result.getRedirectUrl(), "应返回 qr_code（扫码链接）");
         assertTrue(result.getRedirectUrl().startsWith("https://qr.alipay.com/"),
                 "qr_code 应以 https://qr.alipay.com/ 开头，实际: " + result.getRedirectUrl());
-        assertEquals("alipay_tx_mock_001", result.getConnectorPaymentId(),
-                "trade_no 应为 WireMock 模拟返回的值");
+        assertEquals("e2e_alipay_order_001", result.getConnectorPaymentId(),
+                "connectorPaymentId 应为 out_trade_no，供后续 query/refund 按商户订单号查找");
     }
 
     @Test
