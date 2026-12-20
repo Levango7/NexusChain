@@ -470,6 +470,47 @@ class WeChatPayConnectorTest {
         assertTrue(first.length() <= 64);
     }
 
+    @Test
+    @DisplayName("real queryRefund：SUCCESS → ok，PROCESSING → pending")
+    void real_queryRefund_successAndProcessing() throws Exception {
+        WeChatPayConnector c = newConnector();
+        setRealMode(c);
+        RestTemplate rt = injectRestTemplate(c);
+        when(rt.exchange(anyString(), eq(HttpMethod.GET), any(HttpEntity.class), eq(Map.class)))
+                .thenReturn(new ResponseEntity<>(Map.of("refund_id", "r_q1", "status", "SUCCESS"),
+                                HttpStatus.OK))
+                .thenReturn(new ResponseEntity<>(Map.of("refund_id", "r_q2", "status", "PROCESSING"),
+                                HttpStatus.OK));
+
+        ConnectorRefundResult success = c.queryRefund("pay_1", 1000L);
+        assertTrue(success.isSuccess());
+        assertEquals("r_q1", success.getRefundId());
+
+        ConnectorRefundResult processing = c.queryRefund("pay_2", 1000L);
+        assertFalse(processing.isSuccess());
+        assertTrue(processing.isPending());
+    }
+
+    @Test
+    @DisplayName("real queryRefund：CLOSED/ABNORMAL → fail；网络异常 → pending 等待重试")
+    void real_queryRefund_closedAndNetworkFailure() throws Exception {
+        WeChatPayConnector c = newConnector();
+        setRealMode(c);
+        RestTemplate rt = injectRestTemplate(c);
+        when(rt.exchange(anyString(), eq(HttpMethod.GET), any(HttpEntity.class), eq(Map.class)))
+                .thenReturn(new ResponseEntity<>(Map.of("refund_id", "r_closed", "status", "CLOSED"),
+                                HttpStatus.OK))
+                .thenThrow(new RuntimeException("network down"));
+
+        ConnectorRefundResult closed = c.queryRefund("pay_1", 1000L);
+        assertFalse(closed.isSuccess());
+        assertFalse(closed.isPending());
+
+        ConnectorRefundResult unknown = c.queryRefund("pay_2", 1000L);
+        assertTrue(unknown.isPending());
+        assertFalse(unknown.isSuccess());
+    }
+
     // ==================== Real 模式：健康检查 ====================
 
     @Test

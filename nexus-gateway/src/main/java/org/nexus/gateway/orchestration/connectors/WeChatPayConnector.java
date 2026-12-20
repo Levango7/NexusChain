@@ -32,7 +32,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * <p>性能优化（任务 #310）：注入共享的连接池化 RestTemplate。</p>
  */
 @Component
-public class WeChatPayConnector implements PaymentConnector {
+public class WeChatPayConnector implements PaymentConnector, RefundStatusQuery {
 
     private static final Logger log = LoggerFactory.getLogger(WeChatPayConnector.class);
     private static final String DEFAULT_WECHAT_API_BASE = "https://api.mch.weixin.qq.com";
@@ -330,6 +330,47 @@ public class WeChatPayConnector implements PaymentConnector {
             return "nxr_" + HexFormat.of().formatHex(digest).substring(0, 32);
         } catch (java.security.NoSuchAlgorithmException e) {
             throw new IllegalStateException("SHA-256 unavailable", e);
+        }
+    }
+
+    /**
+     * Query an asynchronous refund by the same deterministic out_refund_no used
+     * for the original request. Network/unknown responses stay pending so the
+     * reconciler retries; only SUCCESS/CLOSED/ABNORMAL finalize a state.
+     */
+    @Override
+    public ConnectorRefundResult queryRefund(String connectorPaymentId, long amount) {
+        if (isDryRun()) {
+            String refundId = "wechat_refund_" + connectorPaymentId;
+            PaymentStatus state = localState.get(connectorPaymentId);
+            return state == PaymentStatus.REFUNDED
+                    ? ConnectorRefundResult.ok(refundId)
+                    : ConnectorRefundResult.pending(refundId, null);
+        }
+        try {
+            String apiPath = "/v3/refund/domestic/refunds/"
+                    + deterministicRefundNo(connectorPaymentId, amount);
+            HttpHeaders headers = buildSignedHeaders("GET", apiPath, "");
+            ResponseEntity<Map> resp = restTemplate.exchange(
+                    apiBase + apiPath, HttpMethod.GET, new HttpEntity<>(headers), Map.class);
+            if (resp == null || resp.getBody() == null) {
+                return ConnectorRefundResult.pending(null, null);
+            }
+            String refundId = resp.getBody().get("refund_id") != null
+                    ? String.valueOf(resp.getBody().get("refund_id")) : null;
+            String refundStatus = String.valueOf(resp.getBody().getOrDefault("status", ""));
+            if ("SUCCESS".equals(refundStatus)) {
+                localState.put(connectorPaymentId, PaymentStatus.REFUNDED);
+                return ConnectorRefundResult.ok(refundId);
+            }
+            if ("CLOSED".equals(refundStatus) || "ABNORMAL".equals(refundStatus)) {
+                return ConnectorRefundResult.fail("WeChat Pay refund status: " + refundStatus);
+            }
+            // PROCESSING, unknown or empty status: still awaiting PSP finality.
+            return ConnectorRefundResult.pending(refundId, null);
+        } catch (Exception e) {
+            log.warn("[WeChat] refund query pending/failed for {}: {}", connectorPaymentId, e.getMessage());
+            return ConnectorRefundResult.pending(null, null);
         }
     }
 

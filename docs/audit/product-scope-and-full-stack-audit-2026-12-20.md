@@ -715,6 +715,27 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
 - **结论口径**：上述是本地可重复的回归证据，不等于线上已验收；§10 的剩余阻断仍存在，
   不能把本地全绿解释为生产可用或可承载真实资金。
 
+### 9.20 第十八批：退款 PENDING_CONFIRMATION 推进器（2026-12-21）
+
+- 新增可选连接器能力 `RefundStatusQuery.queryRefund(connectorPaymentId, amount)`；
+  `WeChatPayConnector` 实现：按与退款相同的确定性 `out_refund_no` 调用
+  `GET /v3/refund/domestic/refunds/<out_refund_no>`（签名 GET），SUCCESS → ok，
+  PROCESSING/未知/空/网络异常 → pending（不完成），CLOSED/ABNORMAL → fail。
+- 新增 `OrchestratedRefundConfirmationReconciler`：ShedLock 保护的定时任务（默认每
+  60s，可用 `nexus.refund.confirmation-poll-interval-ms` 配置）扫描
+  `PENDING_CONFIRMATION` 退款（每次 100 条，按 updatedAt 升序），通过 registry 取
+  connector，找不到 `RefundStatusQuery` 能力则保持 pending；reconcile 只调用现有
+  `OrchestratedRefundStateService.succeed/fail` 短事务，成功才把 payment 改为
+  REFUNDED；异常只记日志不终结退款。
+- **验证**：`OrchestratedRefundConfirmationReconcilerTest` **4/4**（成功终结、pending
+  不终结、CLOSED/ABNORMAL fail、无能力 connector 跳过）；`WeChatPayConnectorTest`
+  **36/36**（新增 queryRefund SUCCESS/PROCESSING 与 CLOSED/网络异常测试）；
+  `V2ApiIntegrationTest` 通过（Spring context 启动无循环）。BUILD SUCCESSFUL。
+- **仍未完成**：PENDING_APPROVAL（大额签名审批）仍没有推进/对账器；WeChat 查询仅以
+  out_refund_no + deterministic amount 定位，不支持按 refund_id 查询的旧/部分退款
+  场景；调度轮询没有告警指标；PROCESSING 退款进程崩溃仍可能停在 PENDING（同 request
+  重试不重调，需人工/未来重试策略）。
+
 ## 10. 本轮收尾时仍存在的发布阻断（不能说“已经全部解决”）
 
 以下不是遗漏的小修，而是仍需要架构/数据模型决策或跨服务改造；本批不能把它们标成完成：
@@ -735,10 +756,10 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
 5. **编排全额退款已闭环但退款产品化仍未完成（B8 残留）**：新增
    `POST /api/v1/payments/{id}/refund` 带 request_id+全额校验、并发锁与
    SUCCEEDED→payment REFUNDED 状态闭环；但部分退款账本未实现、PENDING_APPROVAL 无
-   推进/对账器、WeChat 的 `PENDING_CONFIRMATION` 无结果轮询推进器、PROCESSING 中途
-   崩溃无自动恢复；旧 `RefundController`/旧 PaymentOrder 路径仍独立且仅支持 NEX（已
-  fail-closed，但未统一迁移），WeChat 部分退款的 amount.total 也未改；退款不写
-  清分/对账流水。
+   推进/对账器、PENDING_CONFIRMATION 已加 ShedLock 推进器但无告警指标、PROCESSING
+   中途崩溃无自动恢复；旧 `RefundController`/旧 PaymentOrder 路径仍独立且仅支持 NEX（已
+   fail-closed，但未统一迁移），WeChat 部分退款的 amount.total 也未改；退款不写
+   清分/对账流水。
 6. **已有编排/清分只读对账报告，但全面对账仍未完成（B9 残留）**：
    `/api/v1/reconciliation/orchestrated/{summary,export}` 已覆盖编排支付、退款、
    clearing_order 与 clearing_settlement_records 的汇总和四类差异码；但旧
