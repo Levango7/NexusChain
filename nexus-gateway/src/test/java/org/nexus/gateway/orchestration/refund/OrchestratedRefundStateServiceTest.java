@@ -143,6 +143,12 @@ class OrchestratedRefundStateServiceTest {
         OrchestratedRefund failed = service.fail("rf_1", "connector rejected");
         assertEquals(OrchestratedRefund.STATUS_FAILED, failed.getStatus());
         assertTrue(failed.getErrorMessage().contains("connector rejected"));
+
+        OrchestratedRefund c = refund(OrchestratedRefund.STATUS_PROCESSING);
+        when(refunds.findByIdForUpdate("rf_1")).thenReturn(Optional.of(c));
+        OrchestratedRefund pendingConfirmation = service.pendingConfirmation("rf_1", "wx_refund_proc");
+        assertEquals(OrchestratedRefund.STATUS_PENDING_CONFIRMATION, pendingConfirmation.getStatus());
+        assertEquals("wx_refund_proc", pendingConfirmation.getConnectorRefundId());
         verify(payments, never()).save(any());
     }
 }

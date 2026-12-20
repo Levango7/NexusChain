@@ -3,6 +3,8 @@ package org.nexus.gateway.orchestration.connectors;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.nexus.gateway.orchestration.connector.ConnectorHealth;
 import org.nexus.gateway.orchestration.connector.ConnectorPaymentRequest;
 import org.nexus.gateway.orchestration.connector.ConnectorPaymentResult;
@@ -423,6 +425,49 @@ class WeChatPayConnectorTest {
                 .thenReturn(new ResponseEntity<>((Map) null, HttpStatus.OK));
 
         assertFalse(c.refund("pay_1", 1000L).isSuccess());
+    }
+
+    @Test
+    @DisplayName("real refund：PROCESSING 是待确认，不是成功/已退款")
+    void real_refund_processingIsPendingConfirmation() throws Exception {
+        WeChatPayConnector c = newConnector();
+        setRealMode(c);
+        RestTemplate rt = injectRestTemplate(c);
+        when(rt.postForEntity(anyString(), any(HttpEntity.class), eq(Map.class)))
+                .thenReturn(new ResponseEntity<>(
+                        Map.of("refund_id", "r_proc", "refund_status", "PROCESSING"),
+                        HttpStatus.OK));
+
+        ConnectorRefundResult r = c.refund("pay_1", 1000L);
+
+        assertFalse(r.isSuccess());
+        assertTrue(r.isPending());
+        assertEquals("r_proc", r.getRefundId());
+    }
+
+    @Test
+    @DisplayName("real refund：同一支付同一金额重试复用同一 out_refund_no")
+    @SuppressWarnings("unchecked")
+    void real_refund_retryReusesDeterministicOutRefundNo() throws Exception {
+        WeChatPayConnector c = newConnector();
+        setRealMode(c);
+        RestTemplate rt = injectRestTemplate(c);
+        ArgumentCaptor<HttpEntity> body = ArgumentCaptor.forClass(HttpEntity.class);
+        when(rt.postForEntity(anyString(), body.capture(), eq(Map.class)))
+                .thenReturn(new ResponseEntity<>(
+                        Map.of("refund_id", "r_123", "refund_status", "SUCCESS"), HttpStatus.OK));
+        ObjectMapper om = new ObjectMapper();
+
+        c.refund("pay_1", 1000L);
+        c.refund("pay_1", 1000L);
+
+        String first = om.readTree(String.valueOf(body.getAllValues().get(0).getBody()))
+                .get("out_refund_no").asText();
+        String second = om.readTree(String.valueOf(body.getAllValues().get(1).getBody()))
+                .get("out_refund_no").asText();
+        assertEquals(first, second);
+        assertTrue(first.startsWith("nxr_"));
+        assertTrue(first.length() <= 64);
     }
 
     // ==================== Real 模式：健康检查 ====================

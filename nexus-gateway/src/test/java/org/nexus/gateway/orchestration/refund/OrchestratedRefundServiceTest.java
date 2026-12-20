@@ -70,6 +70,24 @@ class OrchestratedRefundServiceTest {
     }
 
     @Test
+    void connectorAsyncProcessingWithoutApprovalUsesPendingConfirmation() {
+        when(state.claim(100L, "pay_1", 5000L, "req-r1")).thenReturn(claim(true));
+        when(registry.get("wechat")).thenReturn(Optional.of(connector));
+        when(connector.refund("wx_pay_1", 5000L))
+                .thenReturn(ConnectorRefundResult.pending("wx_rf_proc", null));
+        OrchestratedRefund pending = processingRefund();
+        pending.setStatus(OrchestratedRefund.STATUS_PENDING_CONFIRMATION);
+        when(state.pendingConfirmation("rf_1", "wx_rf_proc")).thenReturn(pending);
+
+        OrchestratedRefund result = service.refund(100L, "pay_1", 5000L, "req-r1");
+
+        assertEquals(OrchestratedRefund.STATUS_PENDING_CONFIRMATION, result.getStatus());
+        verify(state).pendingConfirmation("rf_1", "wx_rf_proc");
+        verify(state, never()).succeed(any(), any());
+        verify(state, never()).fail(any(), any());
+    }
+
+    @Test
     void connectorRejectionAndExceptionAreRecordedAsFailed() {
         when(state.claim(100L, "pay_1", 5000L, "req-r1")).thenReturn(claim(true));
         when(registry.get("wechat")).thenReturn(Optional.of(connector));

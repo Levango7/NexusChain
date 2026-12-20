@@ -65,7 +65,8 @@ public class OrchestratedRefundStateService {
                 .findFirstByPaymentIdAndStatusInOrderByCreatedAtDesc(paymentId, List.of(
                         OrchestratedRefund.STATUS_PROCESSING,
                         OrchestratedRefund.STATUS_SUCCEEDED,
-                        OrchestratedRefund.STATUS_PENDING_APPROVAL))
+                        OrchestratedRefund.STATUS_PENDING_APPROVAL,
+                        OrchestratedRefund.STATUS_PENDING_CONFIRMATION))
                 .orElse(null);
         if (active != null) {
             throw new IllegalStateException("another refund is already "
@@ -123,6 +124,20 @@ public class OrchestratedRefundStateService {
         refund.setStatus(OrchestratedRefund.STATUS_PENDING_APPROVAL);
         refund.setConnectorRefundId(connectorRefundId);
         refund.setApprovalId(approvalId);
+        refund.setUpdatedAt(Instant.now());
+        return refundRepository.save(refund);
+    }
+
+    /** Connector accepted the refund but has not confirmed success yet (e.g. WeChat PROCESSING). */
+    @Transactional
+    public OrchestratedRefund pendingConfirmation(String refundId, String connectorRefundId) {
+        OrchestratedRefund refund = refundRepository.findByIdForUpdate(refundId)
+                .orElseThrow(() -> new IllegalArgumentException("refund not found"));
+        if (!OrchestratedRefund.STATUS_PROCESSING.equals(refund.getStatus())) {
+            return refund;
+        }
+        refund.setStatus(OrchestratedRefund.STATUS_PENDING_CONFIRMATION);
+        refund.setConnectorRefundId(connectorRefundId);
         refund.setUpdatedAt(Instant.now());
         return refundRepository.save(refund);
     }

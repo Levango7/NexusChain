@@ -12,6 +12,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestTemplate;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -283,7 +284,9 @@ public class WeChatPayConnector implements PaymentConnector {
             String apiPath = "/v3/refund/domestic/refunds";
             Map<String, Object> refundBody = new LinkedHashMap<>();
             refundBody.put("out_trade_no", connectorPaymentId);
-            refundBody.put("out_refund_no", "refund_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16));
+            // Deterministic per (out_trade_no, amount): retries of the same refund
+            // reuse the same WeChat idempotency key instead of creating a new refund.
+            refundBody.put("out_refund_no", deterministicRefundNo(connectorPaymentId, amount));
             Map<String, Object> refundAmount = new LinkedHashMap<>();
             refundAmount.put("refund", amount);
             refundAmount.put("total", amount);
@@ -298,10 +301,17 @@ public class WeChatPayConnector implements PaymentConnector {
             if (resp.getBody() != null) {
                 String refundId = String.valueOf(resp.getBody().getOrDefault("refund_id", connectorPaymentId));
                 String refundStatus = String.valueOf(resp.getBody().getOrDefault("refund_status", "SUCCESS"));
-                if ("SUCCESS".equals(refundStatus) || "PROCESSING".equals(refundStatus)) {
+                if ("SUCCESS".equals(refundStatus)) {
                     localState.put(connectorPaymentId, PaymentStatus.REFUNDED);
                     log.info("[WeChat] 退款成功: out_trade_no={} refund_id={} status={}", connectorPaymentId, refundId, refundStatus);
                     return ConnectorRefundResult.ok(refundId);
+                }
+                if ("PROCESSING".equals(refundStatus)) {
+                    // Asynchronous PSP acceptance is NOT a final refund. Return a
+                    // non-final result so the orchestration layer does not flip the
+                    // payment to REFUNDED before WeChat finishes.
+                    log.info("[WeChat] 退款受理，等待渠道确认: out_trade_no={} refund_id={}", connectorPaymentId, refundId);
+                    return ConnectorRefundResult.pending(refundId, null);
                 }
                 return ConnectorRefundResult.fail("WeChat Pay refund status: " + refundStatus);
             }
@@ -309,6 +319,17 @@ public class WeChatPayConnector implements PaymentConnector {
         } catch (Exception e) {
             log.error("[WeChat] refund failed for {}: {}", connectorPaymentId, e.getMessage());
             return ConnectorRefundResult.fail("WeChat Pay refund error: " + e.getMessage());
+        }
+    }
+
+    private String deterministicRefundNo(String connectorPaymentId, long amount) {
+        try {
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            byte[] digest = md.digest((connectorPaymentId + "|" + amount + "|CNY")
+                    .getBytes(StandardCharsets.UTF_8));
+            return "nxr_" + HexFormat.of().formatHex(digest).substring(0, 32);
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 unavailable", e);
         }
     }
 

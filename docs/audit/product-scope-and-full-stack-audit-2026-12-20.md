@@ -591,6 +591,25 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
   仍以 PaymentOrder 为根；未直接解析渠道账单，也未替代银行/链上对账；日期按服务器
   本地时区，跨时区运营需在报表层换算。
 
+### 9.13 第十二批：WeChat 退款幂等键与异步受理态（2026-12-21）
+
+- `WeChatPayConnector.refund`：`out_refund_no` 从随机 UUID 改为按
+  `(connectorPaymentId, amount, CNY)` 计算 SHA-256 派生（`nxr_<32hex>`，≤64 字符）；
+  同一支付同一金额的退款重试复用微信幂等键，不再重复发起退款。
+- 微信返回 `refund_status=PROCESSING` 时不再当作 SUCCEEDED/把本地支付写 REFUNDED：
+  connector 返回 `ConnectorRefundResult.pending(refundId, null)`；orchestrated 退款新增
+  `PENDING_CONFIRMATION` 状态（仍保持 payment SUCCEEDED，控制器返回 202），
+  只有 SUCCESS 才进入 SUCCEEDED→payment REFUNDED。带 approvalId 的 pending 仍走
+  `PENDING_APPROVAL`。
+- **验证**：`WeChatPayConnectorTest` **34/34**（新增 PROCESSING 非成功、同键重试同
+  out_refund_no 两例）；`OrchestratedRefundServiceTest` **6/6**（新增无 approvalId 的
+  pending→PENDING_CONFIRMATION）；`OrchestratedRefundStateServiceTest` **7/7**
+  （新增 pendingConfirmation 不翻转 payment）。BUILD SUCCESSFUL。
+- **仍未完成**：`PENDING_CONFIRMATION` 无后续查询推进器（需要轮询微信退款结果并收口）；
+  微信退款请求的 `amount.total` 仍使用本次退款金额（全额退款路径正确，旧的部分退款
+  路径仍可能错）；微信退款请求仍按 out_trade_no 发起，未改用 transaction_id/refund_id
+  查询；旧 RefundController/旧 PaymentOrder 退款链仍未治理。
+
 ## 10. 本轮收尾时仍存在的发布阻断（不能说“已经全部解决”）
 
 以下不是遗漏的小修，而是仍需要架构/数据模型决策或跨服务改造；本批不能把它们标成完成：
@@ -610,8 +629,9 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
 5. **编排全额退款已闭环但退款产品化仍未完成（B8 残留）**：新增
    `POST /api/v1/payments/{id}/refund` 带 request_id+全额校验、并发锁与
    SUCCEEDED→payment REFUNDED 状态闭环；但部分退款账本未实现、PENDING_APPROVAL 无
-   推进/对账器、PROCESSING 中途崩溃无自动恢复、旧 `RefundController`/旧 PaymentOrder
-   路径与 WeChat out_refund_no/amount.total、默认 NEX 地址仍未改；退款不写清分/对账流水。
+   推进/对账器、WeChat 的 `PENDING_CONFIRMATION` 无结果轮询推进器、PROCESSING 中途
+   崩溃无自动恢复；旧 `RefundController`/旧 PaymentOrder 路径与 WeChat 部分退款的
+   amount.total、默认 NEX 地址仍未改；退款不写清分/对账流水。
 6. **已有编排/清分只读对账报告，但全面对账仍未完成（B9 残留）**：
    `/api/v1/reconciliation/orchestrated/{summary,export}` 已覆盖编排支付、退款、
    clearing_order 与 clearing_settlement_records 的汇总和四类差异码；但旧

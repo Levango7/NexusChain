@@ -48,8 +48,11 @@ public class OrchestratedRefundService {
                 return stateService.succeed(refund.getId(), result.getRefundId());
             }
             if (result.isPending()) {
-                return stateService.pendingApproval(
-                        refund.getId(), result.getRefundId(), result.getApprovalId());
+                if (result.getApprovalId() != null && !result.getApprovalId().isBlank()) {
+                    return stateService.pendingApproval(
+                            refund.getId(), result.getRefundId(), result.getApprovalId());
+                }
+                return stateService.pendingConfirmation(refund.getId(), result.getRefundId());
             }
             return stateService.fail(refund.getId(), result.getErrorMessage());
         } catch (RuntimeException e) {

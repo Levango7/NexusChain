@@ -28,6 +28,7 @@ public class OrchestratedRefund {
     public static final String STATUS_SUCCEEDED = "SUCCEEDED";
     public static final String STATUS_FAILED = "FAILED";
     public static final String STATUS_PENDING_APPROVAL = "PENDING_APPROVAL";
+    public static final String STATUS_PENDING_CONFIRMATION = "PENDING_CONFIRMATION";
 
     @Id
     @Column(length = 64)
