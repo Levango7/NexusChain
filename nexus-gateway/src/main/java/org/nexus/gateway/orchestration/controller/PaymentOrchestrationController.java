@@ -160,10 +160,15 @@ requestId = requireMaxLength("request_id", requestId, 128);
     public ResponseEntity<Map<String, Object>> refreshStatus(@PathVariable String id,
                                                                HttpServletRequest httpRequest) {
         Long callerMerchantId = ownershipGuard.requireMerchantId(httpRequest);
+        // 先做只读归属校验，再触发 connector 查询、状态落库和 webhook。
+        // 原顺序在 refreshStatus 之后才 requireOwned，导致其它商户可凭已知 id
+        // 触发他人支付的刷新副作用（即使最后返回 403）。
+        OrchestratedPayment existing = orchestrationService.getPayment(id);
+        if (existing == null) return ResponseEntity.notFound().build();
+        ownershipGuard.requireOwned(callerMerchantId, existing.getMerchantId(),
+                "orchestrated_payment", null);
         OrchestratedPayment payment = orchestrationService.refreshStatus(id);
         if (payment == null) return ResponseEntity.notFound().build();
-        ownershipGuard.requireOwned(callerMerchantId, payment.getMerchantId(),
-                "orchestrated_payment", null);
         return ResponseEntity.ok(toResponse(payment));
     }
 

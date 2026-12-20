@@ -1,0 +1,363 @@
+# NexusChain 产品范围与全栈审计（2026-12-20）
+
+> 基线：`origin/master` @ `59fdb6fd`（审计起始为 `7b1ee888`，随后只快进 1 个文档提交）。
+> 工作树：`F:\Nexus\nc-wt-deepseek-product-audit`，分支 `fix/product-audit-20261220`。
+> 方法：源码/配置/文档静态审阅 + 前端现有门禁 + 网关定向单测 + 脚本探针；没有连接真实支付渠道、
+> 真实资金、真实链网络或 Git 远端分支保护。本文区分**已修复**、**已确认未修**、**需决策**。
+
+## 0. 结论先行
+
+**产品范畴**：NexusChain 是私有化交付给持牌支付机构/有资质集团的自托管**支付编排平台**；
+统一 API 编排订单、路由、对账、清结算与退款，区块链只是结算/确认基础设施。它不是可直接运营资金
+的持牌支付机构，也不能把链/MPC/桥/L2/ZK 的研究指标当成产品进展。完整约束见
+[`docs/product/scope.md`](../product/scope.md)。
+
+**产品结论**：工程体量很大、单元/契约门禁很多，但**当前主线不能判定为可承载真实资金或生产可用**。
+本轮确认多条发布阻断：支付受理（含 `PROCESSING`）即触发清分/完成事件；真实 PSP 成功回调不可达；
+清分取出即删除且批次无条件标 SETTLED；链连接器状态仅驻 JVM 多副本会误判 FAILED；编排幂等只在
+Redis 24h 且不按商户隔离；统一入口/Explorer 商户控制台存在互不兼容的 API-key/HMAC/CORS/角色模型。
+
+**本分支已落地（均附回归）**：
+1. 堵住 v2 批量建单的 `merchantId` 跨租户伪造，并允许省略该字段；
+2. `/api/v1/payments/{id}/refresh` 的归属校验移到任何状态/连接器副作用之前；
+3. v2 退款在进入服务前拦截 null/0/负数金额；
+4. Stripe 表单改用 Spring form encoder，堵住 `description` 注入/覆盖 `amount`；
+5. 资金看板金额改为十进制字符串，避免 JSON number 精度丢失；
+6. Explorer 首屏初始化已保存/系统主题，刷新/深链不再回退暗色；
+7. Explorer README 修正 K8s/Helm、路由数、跨源数据面等失真描述；
+8. `doctor.sh` 的 Rust 许可证检查不再因根 `Cargo.lock` 不存在而恒 SKIP；
+9. CI 挂靠 required job 运行镜像扫描范围分类器自测；Hardhat E2E 关闭 `tee` 吞失败；
+10. 新增产品范围基线、README/PRD 口径修正和本审计报告。
+
+**未修复的发布阻断**见 §2；必须按 §6 顺序处理，不能靠文档掩盖。
+
+## 1. 产品、模块与真实数据面
+
+| 域 | 主要代码/配置 | 事实 |
+|---|---|---|
+| 支付核心 | `nexus-gateway` | 订单/编排/路由/退款/风控/清结算库均在进程内；当前产品主体 |
+| 支撑服务 | `nexus-wallet-service`、`nexus-signing-service`、`nexus-core` | 钱包审批/签名/链确认；依赖部署与外部配置 |
+| 展示面 | `nexus-explorer`（React + Express BFF） | BFF 只同源代理链只读接口；商户/审批三页直连下游 |
+| 链基础设施/研究 | `nexus-consortium`、`nexus-bridge`、`mpc-engine`、L2/ZK、zk-groth16 | 支撑/研究，不是本轮目标，不新增链特性 |
+| 交付/运维 | `deploy/`、`scripts/`、`.github/workflows/` | Compose/Helm/K8s、离线包、验收和门禁；多处漂移 |
+
+实际拓扑与文档描述有偏差：
+
+- **生产 compose 实际发布的入口是 `nexus-gateway:8080`**；`nexus-api-gateway:8085` 仅 `expose`，
+  且路由未覆盖 audit/payout/auto-withdraw/risk/limits/mpc 等前缀
+  （`docker-compose.prod.yml:43-44,355`、`deploy/k8s/10-gateway.yml:139-141`、
+  `nexus-api-gateway/.../GatewayConfig.java:66-128`）。
+- `nexus-settlement` / `nexus-compliance` / `nexus-analytics` / `nexus-oracle` 以库形态进程内嵌
+  gateway，不是独立微服务（`nexus-gateway/build.gradle:158-162`）。
+- `nexus-api-gateway` 与 gateway 的请求签名模型互不兼容（见 B1），且 API Gateway 对非 actuator
+  路径全量要求自己的 HMAC；当前“统一入口”既不是默认发布入口，也不能透传商户 API。
+
+### 编排支付实际链路（静态追踪）
+
+1. 商户 → API Key 认证（`ApiKeyInterceptor`，写 `nexus.merchantId`）→ HMAC
+   （`RequestSignatureInterceptor`，共享 `NEXUS_REQUEST_SIGNING_SECRET`）→
+   `PaymentOrchestrationController.createPayment`（merchantId 取认证上下文）。
+2. `OrchestrationService.createPayment`：`request_id` 幂等占位（Redis `SET NX`，TTL 24h）→
+   风控 → `RoutingEngine` 选 connector → `connector.createPayment()`。
+3. `ChainConnector` → signing-service → core；PSP connector → 外部 API。
+4. `ConnectorPaymentResult` 后：`isSuccess()` 为真即 `repo.save`、`publishPaymentCompleted`
+   （`SettlementEventCollector` 建清分订单、触发结算确认入口）、`webhookDispatcher.dispatch`。
+5. `POST /api/v1/payments/{id}/refresh` 查询 connector；外部回调走
+   `POST /api/v1/callbacks/{wechat|alipay}`（当前被拦截且只 `save` 状态）。
+6. `SettlementScheduler` → `SettlementEventCollector.drainStaging()` → `ClearingEngine.batchClear()` →
+   `ledger.bookSettlement` → `OnChainExecutionChannel.execute(SETTLEMENT)`。
+
+**核心语义错误**：`ConnectorPaymentResult.ok(id, PROCESSING)` 的 `success` 也为 true
+（`ConnectorPaymentResult.java:39-46`），第 4 步把“已受理/待付款”当“已完成”发完成事件。
+WeChat/Alipay 的 `createPayment` 正是返回 `PROCESSING`；真实成功回调又不触发
+PaymentCompletedEvent、清分和 webhook。这是 P0 资金正确性问题。
+
+## 2. 发布阻断（未修复）
+
+### B1 [P0] 商户/运营端到端鉴权、地址和 CORS 模型不成立
+
+- 前端用商户 API Secret 做 HMAC：`nexus-explorer/frontend/src/api/auth.ts:186-207`、
+  `api/client.ts:184-190`；gateway 用服务端全局密钥验签：
+  `nexus-gateway/.../security/RequestSignatureInterceptor.java:80,186-205,288-300`、
+  `application.yml:350-358`。商户 secret 在库里仅存 SHA-256 hash
+  （`MerchantServiceImpl.java:57-73,111+`），无法按商户验 HMAC。真实配置下 `/orchestration`
+  固定 40107，页面又把所有 401 当“需要配置 Key”（`OrchestrationDashboard.tsx:96-98`）。
+- `client.ts:15-16` 的 `GATEWAY_BASE` 默认编译为 `http://localhost:8080`；单容器部署时远程浏览器
+  请求的是用户本机。提现审批页直连 wallet-service（`api/wallet.ts:24-28,139-160`，默认
+  `http://localhost:8083`）；wallet `SecurityConfig.java` 无 CORS，跨源预检不能完成。
+  e2e 用 `page.route` 伪造 OPTIONS/CORS 响应（`frontend/e2e/home.spec.ts:378-417`），
+  CI 全绿不代表真实浏览器可用。
+- `nexus-api-gateway` 与 `nexus-gateway` 的 v2 canonical 不同（前者含 apiKey，
+  `AuthenticationFilter.java:342-381`；后者不含，`RequestSignatureInterceptor.java:185-200,319-328`），
+  密钥不同；经统一入口的受保护 API 无法同时满足两层。
+
+**决策需要**：以 gateway:8080 还是 api-gateway 为唯一入口？HMAC 是“BFF 持共享密钥代签”
+还是“每商户独立密钥（需可验证的密钥存储）”？在拍板前不能靠放宽 CORS 或把 secret 塞浏览器修通。
+
+### B2 [P0] “已受理”被当“已完成”，真实 PSP 成功又不触发完成链路
+
+- `ConnectorPaymentResult.java:39-46` 无条件 `success=true`；`OrchestrationService.java:370-399`
+  在 `isSuccess()` 时发 `publishPaymentCompleted` / 确认 / webhook；`SettlementEventCollector.java:81-97`
+  收事件即建 `ClearingOrder(PENDING)`。
+- WeChat/Alipay 创建结果为 `PROCESSING`（`WeChatPayConnector.java:171-213`、
+  `AlipayConnector.java:220-277`）。
+- 真实回调 `PaymentCallbackController.java:224-233,300-309` 验签后只 `setStatus/setConfirmedAt/
+  callbackService.save`，没有 webhook、结算确认或 PaymentCompletedEvent；叠加 B3 回调到不了。
+
+**影响**：用户未付款的支付宝/微信订单 3 分钟后可被清分；若传了 `payee_address`，未付款订单可能
+进入结算/出款；真实付款成功后反而不会再建清分单、商户收不到 `payment.succeeded`。
+**建议**：统一状态迁移/Outbox；只有 `PROCESSING→SUCCEEDED` 才写完成事件、建清分、发 webhook；
+回调、refresh、冲正走同一入口，做幂等和单调状态校验。
+
+### B3 [P0/P1] PSP 异步回调与公开 QR 付款被商户鉴权拦截，统一入口也不路由回调
+
+`WebConfig.java:91-142` 的 `ApiKeyInterceptor` 排除项有 checkout/webhooks，无
+`/api/v1/callbacks/**`、无 `/api/v1/qr/**`；`ApiKeyInterceptor.java:39-46` 无 key 即 401；
+`TenantApiKeyInterceptor`（同文件 165-176）也未排除。`GatewayConfig.java` 无
+`/api/v1/callbacks/**` 路由，且 API Gateway 对所有非 actuator 路径强制 HMAC。
+
+**影响**：微信/支付宝通知（无商户 API Key）永远到不了验签控制器；付款人扫码 `/api/v1/qr/pay`
+被 401。控制器单测直接 `new`，绕过 MVC 拦截器，故门禁看不见。
+**建议**：在真实入口建精准白名单（渠道回调/收银台/必要 QR），回调靠平台证书验签 + 金额/
+out_trade_no 绑定；同时完成 B2 的回调后处理，不能只放行不处理。
+
+### B4 [P0] 清分先删后清、批次无条件 SETTLED，T+N 配置不生效
+
+- `SettlementEventCollector.java:100-118` 在事务内 `findByStatusForUpdate(PENDING)` 后
+  `deleteAll(pending)`；`SettlementScheduler` 先 drain 提交，再 `batchClear`
+  （`SettlementScheduler.java:71-87`）。drain 后崩溃/`batchClear` 失败，PENDING 行不可恢复。
+- `DefaultClearingEngine.java:127-153` 单笔异常只把订单标 FAILED，循环结束仍无条件
+  `batch.setStatus(SETTLED)`（:150）；调度器见 SETTLED 即发 `ClearingBatchCompletedEvent`。
+- `settlementCycle` 在 collector 写入但调度器未按周期过滤；T+1/T+2/WEEKLY 对执行无约束。
+
+**建议**：PENDING→PROCESSING 的 claim/lease，禁止取出即删；批次状态按订单聚合（全成功 SETTLED，
+否则 PARTIAL/FAILED）；drain 按 settlementCycle 到期过滤；加“drain 后、clear 前崩溃可恢复”
+故障注入测试。
+
+### B5 [P0/P1] `ChainConnector` 状态只在 JVM，多副本/重启把真实在途支付判 FAILED
+
+`ChainConnector.java:76-83` 的 `pendingPayments`、`txHashMap`、`payeeHashMap`、`payerHashMap`、
+`approvalRequestKeys` 全为 `ConcurrentHashMap`；`queryPayment:255-258` 缓存缺失直接返回 FAILED。
+`OrchestrationService.refreshStatus:449-479` 收到 FAILED 即落终态，`:459-461` 早退不恢复；
+`chain.refund:360-369` 丢本地 hash 即报原支付不存在。gateway Helm 默认 2 副本
+（`deploy/helm/charts/nexus-gateway/values.yaml:11,99-100`）。
+
+**影响**：Pay 在副本 A 广播，refresh 到副本 B/RollingUpdate 后即误判 FAILED；已付款不结算/不通知，
+或商户按失败重试导致二次付款；大额审批也丢上下文。
+**建议**：把 txHash/connectorPaymentId/payer/payee hash/approval requestKey 持久化；查询缺失返回
+PROCESSING/UNKNOWN 而非 FAILED；用持久化 txHash 查最终性；加跨 Pod/重启测试。
+
+### B6 [P0/P1] 编排幂等：24h TTL 后重复资金操作；request_id 不按商户隔离
+
+- `OrchestrationService.java:200-239` 的 `checkDuplicate(requestId)`/`tryClaim(requestId)` 只用
+  全局 `requestId` 作 key；Redis 存储 TTL 24h（`RedisIdempotencyStore.java:30-32,49-51`），但
+  `orchestrated_payments.request_id` 永久唯一（`OrchestratedPayment.java:14-16`、
+  `V4__request_id_unique.sql:10-11`）。
+- TTL 过期/Redis 淘汰后，同 request_id 重新 tryClaim 成功、生成新 paymentId 并**先调 connector**，
+  之后 `repo.save` 才因 DB 唯一约束失败。ChainConnector 签名幂等键按新 paymentId 生成
+  （`ChainConnector.java:170-174`），无法拦住 → 可重复链上转账。
+- 商户 B 复用商户 A 用过的 request_id 时，`:200-210` 不校验 merchantId 直接返回 A 的支付，
+  造成跨商户泄露和租户级 key 占用；DB 也无 `(merchant_id, request_id)` 唯一性。
+
+**建议**：DB 复合唯一键，先落幂等占位再做 connector；同 key 不同参数返回 409；Redis 只做加速；
+测试 TTL 过期/Redis 丢失/唯一冲突。
+
+### B7 [P1] 路由不看币种支持；默认 dual-chain/错误 oracle 回退把任意币种当 NEX
+
+`RoutingEngine.java:251-258` explicit 只看 active/熔断，不看 supportedCurrencies；
+`:504-532` priority/weight/cost 全不按币种过滤；仅 fallbackConnectors（:534-538）用
+`getActiveForCurrency`。默认 dual-chain 规则（:188-219）priority 50 高于默认 NEX 规则，
+`application.yml:488-497` 默认开启且 prod 未覆盖。Chain/Consortium 支持币种为 NEX
+（`ChainConnector.java:411`、`ConsortiumConnector.java:382`），WeChat/Alipay 仅 CNY。
+`ChainConnector.resolveChainAmount:237-251` 在 oracle 缺失/失败时回退原数值（当 NEX）。
+
+**影响**：USD/CNY 可被路由到只支持 NEX 的链并按 1:1 入账；显式 wechat 的 USD 被硬编码为 CNY；
+生产未部署 consortium 却默认优先尝试。
+**建议**：任何策略前按 supportedCurrencies 交集过滤（explicit 同样）；dual-chain 规则加
+currency=NEX 条件或明确换算设计；oracle 不可用不默认 1:1；对齐生产部署的连接器。
+
+### B8 [P1] 编排支付没有退款，PSP 退款是死代码，旧退款只出 NEX
+
+`PaymentOrchestrationController.java:71-168` 无 refund；`PaymentConnector.refund` 有
+WeChat/Alipay/Stripe/Chain 实现，但 gateway 生产源码无调用方。退款入口 `RefundController.java:84-111`
+用旧 `PaymentOrder`，编排 `pay_...` 不在该表；`DefaultRefundApprovalService.java:451-469` 固定
+`NEX` 和链上地址 `platformRefundAddress → order.payerAddress`；直通退款
+`PaymentServiceImpl.java:660-712` 也走链上 NEX。PSP 原路退款不可用，表/币种错配。
+
+补充：WeChat connector refund 每次随机 `out_refund_no`（重试二次退）、`amount.total=amount`
+（部分退款不合法，`WeChatPayConnector.java:276-313`）。旧审批部分退款第一笔成功后把整单置
+REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永远无法执行。
+
+### B9 [P1] 编排支付和清分/对账体系脱节
+
+`ReconciliationFileService.java:357-371`、`ReconciliationEngine.java:91-131`、
+`DailyReconciliationScheduler.java:142-149` 只对旧 `PaymentOrder`；编排支付 out_trade_no 是
+`pay_...`（`OrchestrationService.java:241`、`WeChatPayConnector.java:178`），存于
+`orchestrated_payments`，对账全部表现为单边；清分/结算腿（ClearingOrder）也不在对账输入。
+
+### B10 [P1] 提现审批：角色模型互斥、队列丢单、无可达执行入口
+
+- 页面表单提示“需 APPROVER”（`WithdrawalApprovalsPage.tsx:317-337`），但
+  `getCustodyBalance`/`whitelist/check`/`execute` 要求 OPERATOR
+  （`WalletController.java:98-105,235-238,265-268,292-299`）。仅 APPROVER 的 JWT 使 pending 成功、
+  余额 403，catch 清空整个队列并显示“当前 JWT 角色不足”错误提示。
+- `/withdrawal/pending` 只按 PENDING 查（`DefaultWithdrawalApprovalService.java:1331-1337`）；
+  达到门槛转 APPROVED 后从列表消失。前端只在 APPROVED/EXECUTING 时显示执行按钮，但无入口取
+  APPROVED 项（`WithdrawalApprovalsPage.tsx:129,469-485`）；后端 CAS 又不接受 EXECUTING 重试
+  （同文件 305-308,407-428）。
+- 批准/执行点击即发请求无确认；白名单未知（查询失败）仍可批准
+  （`WithdrawalApprovalsPage.tsx:443-485,140-148`；现有测试还固定该行为）。
+
+### B11 [P1] 多副本安全/限流假设不成立（待核实部署覆盖）
+
+- 网关 `application-prod.yml:104-116` 自述多副本应使用 Redis 重放存储，但 prod compose 未见
+  `NEXUS_REPLAY_STORE` 覆盖；Helm 默认 ≥2 副本。若确未配置，nonce 防重放只在单 Pod 内。
+- API Gateway `AuthenticationFilter:148-152` nonce 是进程内 CHM，`ratelimit.fail-closed:false`；
+  Redis 故障时放行，多副本同签名各过各的。发布前需核对实际环境变量/Secret。
+
+## 3. 其他已确认缺陷
+
+| ID | 级别 | 位置 | 问题 / 建议 |
+|---|---|---|---|
+| F-02 | P1 | `AlipayConnector.java:263-277,299-324,405-415,469-484` | 生产普通 RestTemplate 不解析支付宝嵌套响应；测试自定义“解包”RestTemplate，掩盖真实失败。需取 `*_response` 内层并校验 code=10000；保存/查询使用一致的 out_trade_no。 |
+| F-03 | P1 | `OrchestrationService.java:314-353,401-415`；`StripeConnector` | connector 超时/未知响应被当失败并 failover 下一渠道；Stripe 创建无稳定 Idempotency-Key；可能两笔有效付款/已付款判失败。应落 UNKNOWN/PROCESSING、不 failover、稳定幂等键。 |
+| F-04 | P1 | `PaymentCallbackController` | 仅 setStatus/save，状态可倒退（SUCCEEDED 后迟到 CLOSED 覆盖），不写交易号/不发 webhook/不触发清分；并入 B2/B3 状态机修复。 |
+| F-08 | P2 | `AccountController`、`AuditEventController`、`Reconciliation*` 等 | 多个路径直接接收 `merchantId`；是否有统一归属校验未逐条证明，需补跨租户矩阵测试（本次只列风险，不全部定缺陷）。 |
+| F-09 | P2 | `nexus-sdk/java/.../PaymentOrchestrationClient.java:49-62,107-141` | 创建 JSON 无强制 `request_id`，HTTP helper 仅 Bearer 无 API key/HMAC，`parseJson` 只返回 `_raw`；与当前编排网关契约不一致。README 的“SDK 可用”需 caveat。 |
+| F-10 | P2 | API Key 两套并存 | 认证拦截器只查 `merchant_api_keys`（`cpk_*`）；新 `ApiKeyService/ApiKeyController` 管 `ak_live_*` 但无认证调用方，轮换/吊销对现有访问无效。统一凭据模型或先下线新端点。 |
+
+## 4. UI / 前端 / 交互（部分已修）
+
+已修：
+- **首屏主题**：之前只有进入 `/settings` 才调 `useTheme`，刷新 `/`、`/fund` 等深链回退暗色。
+  现 `main.tsx` 渲染前调 `initializeTheme()`，`resolveInitialTheme` 对 storage 异常兜底；
+  新增 `useTheme.test.ts`。
+- **资金看板金额**：服务端改十进制字符串并保留前端 string 原样展示；避免 `12345.6789` 被
+  `toLocaleString` 截成 3 位，新增超大整数+小数测试。
+
+其余已确认未修：
+| 级别 | 位置 | 问题 / 影响 |
+|---|---|---|
+| P1 | `WithdrawalApprovalsPage.tsx:443-485` | 批准/执行无确认；白名单未知仍能盲批。复用已有 Modal 展示金额/地址/状态；未知/非白名单显式风险确认或默认禁用。 |
+| P2 | `HomePage.tsx:113-120` | 搜索把长度 64 的输入一律送 `/tx/:hash`，无法按区块哈希查；非法输入直接拼地址页。 |
+| P2 | `BlockDetailPage.tsx:32-51`、`TxDetailPage.tsx:31-50`、`AddressPage.tsx:29-56`、`ContractPage.tsx:32-58` | 请求无 AbortController/序号守卫；快速切换路由旧响应可能覆盖新页。 |
+| P2 | `useTheme.ts`、`Settings.tsx:178-199` | 主题按钮无 aria-pressed/radio 语义。 |
+| P2 | `i18n/index.ts:6-16`、`Settings.tsx` | 初始化固定 `zh`，无语言切换入口，`en.json` 基本是死资源；加切换/持久化或删多语言承诺。 |
+| P2 | Explorer README | 原写“9 条路由 / K8s/Helm 未提供 / 单容器无需任何跨源配置”与代码/清单不符；本轮已修 README，但 B1 的架构阻断仍是代码层问题。 |
+
+## 5. 测试、CI/CD、交付与文档
+
+### 已确认并已修
+
+1. **`doctor.sh` Rust 许可证恒 SKIP**：只判仓库根 `Cargo.lock`，实际 lock 在 `mpc-engine/Cargo.lock`、
+   `zk-groth16-service/Cargo.lock`。已修；实跑 `bash scripts/doctor.sh --only license-policy`
+   → `PASS=1 FAIL=0 SKIP=0`。
+2. **Hardhat E2E `tee` 吞退出码**：Gradle 管道未开 pipefail，失败后 tee 返回 0，grep 也恒成功。
+   已加 `set -o pipefail`。仍遗留：环境失败时 `assumeTrue(false)` 整类跳过
+   （`AbstractHardhatIntegrationTest.java:152-203`）；CI 还需对 JUnit XML 断言 skipped=0/tests>0。
+3. **镜像扫描范围分类器自测未进 required**：PR 13 腿矩阵依赖该分类器；错误分类可让 0 腿 PR
+   success。已把 `--self-test` 加入 `code-hygiene` required job；实跑 11/11 通过。
+
+### 已确认未修
+
+| 级别 | 位置 | 问题 / 建议 |
+|---|---|---|
+| High | `.github/workflows/release.yml:13-16,76-88,244-261` | 任意 `v*.*.*` tag 直接构建/推 13 镜像并可能部署 staging；无测试/版本一致性门禁，CHANGELOG 缺版本仅 warning。加 `verify-release`（版本+commit CI 状态），`build-images.needs`，CHANGELOG 缺失 fail。 |
+| High | `scripts/build-delivery-bundle.sh:211-235,298-318,436`；`verify-delivery-bundle.py:165-210` | 缺 jar/镜像/SBOM 失败只 skip，最终 `exit 0`；verify V4 不检查 `images/*.tar` 存在；workflow 不调用。缺核心件返回非 0/`--require-complete`，V4 逐条核对 lock→文件，加 CI round-trip。 |
+| Medium | `nexus-gateway/build.gradle:214-241,264-283`；根 `build.gradle:148-169` | 网关 `test` 排除 integration；integrationTest 不计入覆盖率；bundle 指令覆盖 30%、仅 orchestration 包 60%。把 integration exec 并入报告，给 controller/refund/security 包单独下限。 |
+| Medium | `.github/workflows/ci.yml:156-165` | 事件接线门禁 `continue-on-error: true`，是报告不是门禁；至少把 `--selftest` 拆成阻断步骤。 |
+| Medium | `.github/workflows/ci.yml:600-607` | SDK TS 用 `npm install` 且无 lockfile；Go 无 setup-go 固定版本；门禁随 runner/registry 漂移。 |
+| Medium | `security-scan.yml:1541-1562`；根 `build.gradle:184` | SpotBugs `ignoreFailures=true`，total=0 只累加找到的 XML；报告缺失仍 0 finding 绿。校验预期模块报告数量。 |
+| Medium | Explorer e2e | 商户/资金/审批 e2e 把 gateway/wallet 和 CORS 全 mock（`e2e/home.spec.ts:235-245,301-353,378-417`）；无真实入口契约测试，所以 B1–B4 不可见。 |
+| Low | 文档 | README/AGENTS/gateway README 仍有多处旧版本 2.51.0/2.77.0；offline-install 写 22 个强制变量而脚本实际 29；镜像 19 vs 20；skipped-tests 写 29 处 assumeTrue 当前 26 且引用已不存在的 `MpcEndToEndTest.java`；交付 SOP jar 示例 2.77.0。删除硬编码数字/版本，引用脚本/清单产物。 |
+| Low | `PRD.md`/`ARCHITECTURE.md`/`docs/product/direction-anchor.md` | PRD 仍把 GG20/L2 标 Delivered、connectors 写待实现；ARCHITECTURE 仍列 IoT/300+ connectors 愿景；direction-anchor 把已答复交付形态当待确认。本轮给 PRD 加历史横幅并新建 scope.md，其余专项更新。 |
+
+## 6. 本轮已落地修改与验证
+
+### 6.1 修复批次
+
+1. **v2 batch 跨租户建单（P1→已修）**：`PaymentV2Controller.batchCreate` 注入
+   `MerchantOwnershipGuard`/`HttpServletRequest`，merchantId 强制来自认证上下文；
+   `BatchPaymentRequest.PaymentItem.merchantId` 变可选并忽略；OpenAPI 标 deprecated/optional。
+   回归：`V2ApiIntegrationTest#v2BatchCreatePaymentsDerivesMerchantFromApiKey` 用伪造并省略字段的
+   item，断言归认证商户。
+2. **refresh 归属校验在副作用之前（P1→已修）**：`PaymentOrchestrationController.refreshStatus`
+   先 `getPayment` + `requireOwned`，再调 `orchestrationService.refreshStatus`。新增
+   `PaymentOrchestrationControllerRefreshOwnershipTest`（他人 403 且不调用 refresh、本人 200、缺失 404）。
+3. **v2 退款金额快速失败（P1→已修）**：`OrderV2Controller.refund` 对
+   `amount == null || signum() <= 0` 返回 400 BAD_REQUEST，与 v1 对齐。回归：
+   `V2ApiIntegrationTest#v2RefundRejectsMissingOrNonPositiveAmount`。
+4. **Stripe 表单参数注入（P1→已修）**：`StripeConnector` create/refund 改用
+   `LinkedMultiValueMap`/Spring 表单编码。WireMock 测试断言 description 中的 &/= 不产生额外字段。
+5. **资金看板金额精度（P2→已修）**：`FundDashboardService` 的余额/趋势/流水/异常金额和余额全改为
+   `stripTrailingZeros().toPlainString()` 字符串；前端 DTO 注释同步；新增超大整数+小数精度用例。
+6. **首屏主题丢失（P2→已修）**：`useTheme.ts` 导出 `initializeTheme()`，`main.tsx` 渲染前调用并
+   兜底 storage 异常；新增 `useTheme.test.ts`（亮色持久化、暗色清除属性、无 matchMedia 回退）。
+7. **文档/验收脚本**：产品范围基线 `docs/product/scope.md`；README/PRD 口径修正；Explorer README
+   更新；`doctor.sh` license-policy 修复；CI `image-scan-scope --self-test` 挂靠；Hardhat
+   `set -o pipefail`。
+
+### 6.2 验证记录
+
+- 工作树：`F:\Nexus\nc-wt-deepseek-product-audit`（基线 `59fdb6fd`）。
+- Explorer 初始门禁（修改前，Node 26.15.0）：
+  - `npm test` → 前端 23 文件/226 用例全过，BFF 8 用例全过；
+  - `npm run check --workspace @nexus/explorer-frontend` → Prettier/ESLint/Vitest/tsc+Vite/
+    verify:build/verify:contrast 全通过（对比度 70 组全过）；
+  - BFF `typecheck` + `lint` + `build` → 通过。
+- 网关定向测试首次尝试被环境 Gradle 缓存 I/O 故障阻塞：
+  `Could not create service of type GeneralCompileCaches ... IOException: Input/output error`
+  （cache 在 `/mnt/e` 的 DrvFs），**不是代码测试失败**。改用本地 ext4 cache 的复跑结果见 §6.3。
+- `bash scripts/doctor.sh --only license-policy` → `PASS=1 FAIL=0 SKIP=0`（修复后）。
+- `python3 scripts/security/image-scan-scope.py --self-test` → 11/11 通过。
+
+### 6.3 最终验证状态
+
+- **Explorer 前端完整门禁（修改后，Node 26.15.0）**：
+  `npm run check --workspace @nexus/explorer-frontend` 全阶段通过 —— Prettier 全匹配、
+  ESLint 0 error（仅 `useHeadStream.test.ts` 原有的 2 个 unused-import warning）、
+  **24 个测试文件 / 229 个用例全过**（新增 `useTheme.test.ts` 3 例）、`tsc && vite build`
+  成功、`verify:build` 与 `verify:contrast`（70 组）全通过。BFF 的 typecheck/lint/build 与
+  8 个真实 HTTP 测试在本轮修改前已全过，本轮未改 BFF 源码。
+- **网关定向单测（Windows 原生 JDK 17 + Gradle 8.14，独立 Gradle home）**：
+  `:nexus-gateway:test` —— **31 tests, 0 failures, 0 skipped**：
+  `PaymentOrchestrationControllerRefreshOwnershipTest` 3、`FundDashboardServiceTest` 7、
+  `StripeConnectorWireMockTest` 18、`OpenApiV2ConsistencyTest` 3。
+- **网关 v2 集成回归**：`:nexus-gateway:integrationTest --tests ...V2ApiIntegrationTest`
+  —— **18 tests, 0 failures, 0 skipped**，包含本批新增的批量建单归属（伪造/省略 merchantId）
+  与 v2 退款金额校验回归；Spring Boot + H2 + MockMvc 真实上下文。
+- **环境说明**：机器共享 Gradle home 的 `.tmp` worker classpath 曾在并发构建
+  （多个 agent 共用 `E:\dev-data\gradle-user-home`）下丢失 `GradleWorkerMain`；改用独立
+  `F:\Nexus\.gradle-dsh-audit` 后同一代码/测试全部通过。这是环境并发问题，不是测试失败。
+  首次 WSL 跑 Gradle 还遇到 DrvFs I/O 错误；后用 Windows 原生 Gradle 完成编译和测试。
+- **脚本**：`doctor.sh --only license-policy` PASS、`image-scan-scope.py --self-test`
+  11/11 PASS。
+
+## 7. 建议的下一步顺序（不要并行铺开）
+
+1. **先拍板入口与鉴权**（B1、B3、B11）：唯一对外入口、商户 API Key/HMAC 模型、API Gateway 是否
+   启用、公开回调/收银台白名单、提现审批角色/会话模型。没有这个决策，Explorer 商户页与统一入口
+   无法安全修通。
+2. **修支付状态机/Outbox（B2、F-04）**：PROCESSING 不触发完成事件；SUCCEEDED 由回调/refresh 统一
+   迁移；同事务写 outbox，驱动 webhook/清分/对账；补“未付款不结算、真实成功恰好一次”测试。
+3. **修清分与连接器持久化（B4、B5、F-03）**：claim 替代 delete，批次聚合状态，周期生效；
+   connector 状态和幂等键落库；未知结果不 FAILED、不 failover；补重启/跨 Pod/崩溃注入。
+4. **修幂等与路由（B6、B7）**：DB 幂等占位与复合唯一键；supportedCurrencies 全策略过滤；
+   禁 1:1 oracle fallback；补真实渠道契约测试（Alipay 解包、WeChat 退款、Stripe 幂等）。
+5. **产品化退款与对账（B8、B9）**：以 OrchestratedPayment 为根的退款状态机；渠道原路退；
+   编排/清分接入对账与差错队列。
+6. **最后补 UI 与门禁**（B10 + §5）：审批确认/角色拆分、真实浏览器 e2e、release/delivery 负向测试、
+   覆盖率与门禁强化。不要先靠文档把未修项写成“已完成”。
+
+## 8. 覆盖与边界
+
+- **已检查**：README/PRD/ARCHITECTURE/AGENTS/CHANGELOG 顶部、`docs/product/*`、`docs/roadmap-next.md`、
+  `docs/delivery/*`、CI 的 `ci.yml`/`release.yml`/`security-scan.yml` 相关作业、`scripts/doctor.sh`
+  与 security 脚本；gateway 编排/退款/认证/清分/连接器/路由/资金看板关键路径和测试；
+  Explorer 全部页面/API/auth/BFF/测试与 e2e；api-gateway 鉴权/路由；wallet 审批角色/状态/安全配置；
+  SDK Java 支付客户端与 README；Helm、compose 关键拓扑。
+- **未检查/未运行**：未连接真实微信/支付宝/Stripe/Adyen、真实银行/存管、真实多机链网络；未跑
+  全仓 Gradle `testAll`、Docker builds、Playwright 真实 Chromium、Helm 安装、k6、GitHub Actions
+  远端 run；无法读取 GitHub 分支保护实际 required 清单；未逐行审 bridge/consortium/L2/ZK/
+  MPC-engine 内部（按产品范围排除）；未验证 license 法务结论。
+- 因此报告中的“可用/不可用”结论是静态+局部验证，不是生产安全认证。

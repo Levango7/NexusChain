@@ -118,13 +118,16 @@ public class FundDashboardService {
         Optional<MerchantAccount> reserveAccount =
                 accountRepository.findByMerchantIdAndAccountType(merchantId, AccountType.RESERVE);
 
-        overview.put("balance", balanceAccount.map(MerchantAccount::getBalance).orElse(BigDecimal.ZERO));
-        overview.put("frozen", frozenAccount.map(MerchantAccount::getBalance).orElse(BigDecimal.ZERO));
-        overview.put("reserve", reserveAccount.map(MerchantAccount::getBalance).orElse(BigDecimal.ZERO));
-        overview.put("totalAssets",
+        // 金额一律以十进制字符串返回，避免浏览器 JSON number 的 IEEE-754
+        // 二次舍入（>2^53 的整数或 3 位以上小数会被改写）。前端 FundDashboardPage
+        // 已按 string 原样展示以保留精度。
+        overview.put("balance", amountString(balanceAccount.map(MerchantAccount::getBalance).orElse(BigDecimal.ZERO)));
+        overview.put("frozen", amountString(frozenAccount.map(MerchantAccount::getBalance).orElse(BigDecimal.ZERO)));
+        overview.put("reserve", amountString(reserveAccount.map(MerchantAccount::getBalance).orElse(BigDecimal.ZERO)));
+        overview.put("totalAssets", amountString(
                 balanceAccount.map(MerchantAccount::getBalance).orElse(BigDecimal.ZERO)
                         .add(frozenAccount.map(MerchantAccount::getBalance).orElse(BigDecimal.ZERO))
-                        .add(reserveAccount.map(MerchantAccount::getBalance).orElse(BigDecimal.ZERO)));
+                        .add(reserveAccount.map(MerchantAccount::getBalance).orElse(BigDecimal.ZERO))));
         overview.put("balanceStatus",
                 balanceAccount.map(a -> a.getStatus().name()).orElse("NOT_CREATED"));
         overview.put("alertFlag", balanceAccount.map(MerchantAccount::getAlertFlag).orElse(null));
@@ -186,9 +189,9 @@ public class FundDashboardService {
         for (DailySummary summary : dailyMap.values()) {
             Map<String, Object> dayData = new LinkedHashMap<>();
             dayData.put("date", summary.date.toString());
-            dayData.put("totalCredit", summary.totalCredit);
-            dayData.put("totalDebit", summary.totalDebit);
-            dayData.put("netFlow", summary.totalCredit.subtract(summary.totalDebit));
+            dayData.put("totalCredit", amountString(summary.totalCredit));
+            dayData.put("totalDebit", amountString(summary.totalDebit));
+            dayData.put("netFlow", amountString(summary.totalCredit.subtract(summary.totalDebit)));
             dayData.put("creditCount", summary.creditCount);
             dayData.put("debitCount", summary.debitCount);
             trendList.add(dayData);
@@ -231,9 +234,9 @@ public class FundDashboardService {
             txMap.put("txNo", tx.getTxNo());
             txMap.put("operationType", tx.getOperationType().name());
             txMap.put("direction", tx.getDirection().name());
-            txMap.put("amount", tx.getAmount());
-            txMap.put("balanceBefore", tx.getBalanceBefore());
-            txMap.put("balanceAfter", tx.getBalanceAfter());
+            txMap.put("amount", amountString(tx.getAmount()));
+            txMap.put("balanceBefore", amountString(tx.getBalanceBefore()));
+            txMap.put("balanceAfter", amountString(tx.getBalanceAfter()));
             txMap.put("reference", tx.getReference());
             txMap.put("createdAt", tx.getCreatedAt());
             result.add(txMap);
@@ -299,8 +302,8 @@ public class FundDashboardService {
                 Map<String, Object> anomaly = new LinkedHashMap<>();
                 anomaly.put("txNo", tx.getTxNo());
                 anomaly.put("operationType", tx.getOperationType().name());
-                anomaly.put("amount", tx.getAmount());
-                anomaly.put("balanceAfter", tx.getBalanceAfter());
+                anomaly.put("amount", amountString(tx.getAmount()));
+                anomaly.put("balanceAfter", amountString(tx.getBalanceAfter()));
                 anomaly.put("createdAt", tx.getCreatedAt());
                 anomalies.add(anomaly);
             }
@@ -328,6 +331,11 @@ public class FundDashboardService {
      */
     public void evictAllCache() {
         dashboardCache.clear();
+    }
+
+    /** 金额序列化为非科学计数法的十进制字符串；空值按 0 处理。 */
+    private static String amountString(BigDecimal value) {
+        return (value == null ? BigDecimal.ZERO : value).stripTrailingZeros().toPlainString();
     }
 
     // === 内部类 ===

@@ -52,7 +52,9 @@ public class BatchPaymentRequest {
 
     /** 单笔支付项 */
     public static class PaymentItem {
-        @NotNull
+        /**
+         * 兼容旧客户端的可选字段；服务端以 API Key 认证上下文为准并忽略此值。
+         */
         @Min(1)
         private Long merchantId;
 

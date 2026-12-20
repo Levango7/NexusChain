@@ -9,9 +9,12 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.*;
 import org.springframework.stereotype.Component;
+import org.springframework.util.LinkedMultiValueMap;
+import org.springframework.util.MultiValueMap;
 import org.springframework.web.client.RestTemplate;
 
 import java.util.*;
+import java.util.Locale;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -96,10 +99,15 @@ public class StripeConnector implements PaymentConnector {
             headers.setBearerAuth(apiKey);
             headers.setContentType(MediaType.APPLICATION_FORM_URLENCODED);
 
-            String body = String.format("amount=%d&currency=%s&description=%s&automatic_capture=true",
-                    request.getAmount(), request.getCurrency().toLowerCase(), request.getDescription() != null ? request.getDescription() : "");
+            // 交给 Spring 的 form encoder 编码：手工拼接会让 description 中的
+            // '&' / '=' 注入额外 Stripe 参数（例如覆盖 amount/currency）。
+            MultiValueMap<String, String> form = new LinkedMultiValueMap<>();
+            form.add("amount", String.valueOf(request.getAmount()));
+            form.add("currency", request.getCurrency().toLowerCase(Locale.ROOT));
+            form.add("description", request.getDescription() != null ? request.getDescription() : "");
+            form.add("automatic_capture", "true");
 
-            HttpEntity<String> entity = new HttpEntity<>(body, headers);
+            HttpEntity<MultiValueMap<String, String>> entity = new HttpEntity<>(form, headers);
             ResponseEntity<Map> resp = restTemplate.postForEntity(apiBase + "/payment_intents", entity, Map.class);
 
             if (resp.getBody() != null) {
@@ -158,8 +166,10 @@ public class StripeConnector implements PaymentConnector {
             HttpHeaders headers = new HttpHeaders();
             headers.setBearerAuth(apiKey);
             headers.setContentType(MediaType.APPLICATION_FORM_URLENCODED);
-            String body = "payment_intent=" + connectorPaymentId + "&amount=" + amount;
-            HttpEntity<String> entity = new HttpEntity<>(body, headers);
+            MultiValueMap<String, String> form = new LinkedMultiValueMap<>();
+            form.add("payment_intent", connectorPaymentId);
+            form.add("amount", String.valueOf(amount));
+            HttpEntity<MultiValueMap<String, String>> entity = new HttpEntity<>(form, headers);
             ResponseEntity<Map> resp = restTemplate.postForEntity(apiBase + "/refunds", entity, Map.class);
             if (resp.getBody() != null) {
                 localState.put(connectorPaymentId, PaymentStatus.REFUNDED);

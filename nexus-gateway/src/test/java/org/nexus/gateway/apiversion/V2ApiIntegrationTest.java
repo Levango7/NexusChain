@@ -1,6 +1,9 @@
 package org.nexus.gateway.apiversion;
 
 import org.junit.jupiter.api.*;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.nexus.gateway.OrderService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -42,6 +45,12 @@ class V2ApiIntegrationTest {
 
     @Autowired
     private MockMvc mockMvc;
+
+    @Autowired
+    private OrderService orderService;
+
+    @Autowired
+    private ObjectMapper objectMapper;
 
     // Spring Boot 4.0.8 升级修复：测试上下文未启用 tracing autoconfigure，
     // PaymentServiceImpl 等构造函数需要 Tracer bean，用 @MockitoBean 提供 mock。
@@ -306,5 +315,55 @@ class V2ApiIntegrationTest {
                         .content("{\"merchantName\":\"V2PublicShop\",\"email\":\"v2pub@test.com\","
                                 + "\"settlementAddress\":\"1V2PubAddr000000000000000000000000000\"}"))
                 .andExpect(status().isCreated());
+    }
+
+    @Test
+    @Order(17)
+    @DisplayName("v2 批量创建支付 - merchantId 以认证上下文为准，忽略伪造值且允许省略")
+    void v2BatchCreatePaymentsDerivesMerchantFromApiKey() throws Exception {
+        long forgedMerchantId = merchantId + 900_000;
+        String body = "{\"payments\":["
+                + "{\"merchantId\":" + forgedMerchantId + ",\"amount\":10000,"
+                + "\"notifyUrl\":\"http://cb.test\"},"
+                + "{\"amount\":20000,\"notifyUrl\":\"http://cb.test\"}"
+                + "],\"onFailure\":\"ALL_OR_NOTHING\"}";
+
+        MvcResult result = mockMvc.perform(post("/api/v2/payments/batch")
+                        .with(SignedRequests.sandbox())
+                        .header("X-NexusChain-ApiKey", apiKey)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.succeeded.length()").value(2))
+                .andReturn();
+
+        JsonNode json = objectMapper.readTree(result.getResponse().getContentAsString());
+        for (JsonNode created : json.get("succeeded")) {
+            long orderId = created.get("id").asLong();
+            var order = orderService.findById(orderId).orElseThrow();
+            assertEquals(merchantId, order.getMerchantId(),
+                    "batch item must belong to the authenticated merchant, not the request body");
+            assertNotEquals(forgedMerchantId, order.getMerchantId());
+        }
+    }
+
+    @Test
+    @Order(18)
+    @DisplayName("v2 退款金额入参 - 缺失/0/负数 → 400，不进入退款服务")
+    void v2RefundRejectsMissingOrNonPositiveAmount() throws Exception {
+        for (String body : new String[]{
+                "{\"reason\":\"missing amount\"}",
+                "{\"amount\":0,\"reason\":\"zero\"}",
+                "{\"amount\":-1,\"reason\":\"negative\"}"
+        }) {
+            mockMvc.perform(post("/api/v2/orders/" + order1Id + "/refund")
+                            .with(SignedRequests.sandbox())
+                            .header("X-NexusChain-ApiKey", apiKey)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(body))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.error.code").value("BAD_REQUEST"))
+                    .andExpect(jsonPath("$.error.details.field").value("amount"));
+        }
     }
 }
