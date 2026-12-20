@@ -802,14 +802,38 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
   payload 约定，未做统一登录/验签层；后端 execute 只给 OPERATOR、approve/reject 只给
   APPROVER，ADMIN 不会自动获得两者；执行中订单仍需运维恢复流程。
 
+### 9.24 第二十二批：FAILED completion outbox 的 ADMIN 查询与重放（2026-12-21）
+
+- `PaymentCompletionOutboxService` 新增 `replayFailed(id, reason, actor)`：
+  必须非空 reason；用 `findByIdForUpdate` 行锁，仅允许当前 `FAILED` 的行重放
+  （其他状态 409）；重置为 `PENDING`、attempts=0、lastError/sentAt=null、
+  nextAttemptAt=now，由既有 ShedLock scheduler 在下一次轮询派发；不直接绕过 outbox
+  同步调用 listener/webhook。**仍是 at-least-once**，依赖下游 listener/webhook 的
+  幂等去重；操作 actor/reason 落 WARN 日志。
+- 新增 `listFailed()`（最多 100 条）与 ADMIN 端点（沿用已排除 API key、要求
+  ROLE_ADMIN 的 `/api/v1/recovery-admin`）：
+  - `GET /api/v1/recovery-admin/outbox/completion/failed`：返回 id、paymentId、
+    eventType、status、attempts、lastError、createdAt、nextAttemptAt、sentAt；
+  - `POST /api/v1/recovery-admin/outbox/completion/{id}/replay`：
+    `{reason, confirmed}`，必须 `confirmed=true` 和非空 reason。
+- **验证**：`PaymentCompletionOutboxTest` **5/5**（新增 FAILED→PENDING 重置 retry
+  预算且不直接调用 dispatcher；缺 reason 400、非 FAILED 409 且不 save）；
+  `V2ApiIntegrationTest` 通过（controller 新构造依赖与 repository 方法装配）。
+  BUILD SUCCESSFUL。
+- **仍未完成**：创建同步 SUCCEEDED 路径仍在 persist 之后 enqueue（崩溃小窗口未消）；
+  非成功状态 webhook 仍 afterCommit 进程内派发；replay 无独立审计表/告警指标，仍
+  at-least-once；FAILED row 仍只保留最后一条错误信息。
+
 ## 10. 本轮收尾时仍存在的发布阻断（不能说“已经全部解决”）
 
 以下不是遗漏的小修，而是仍需要架构/数据模型决策或跨服务改造；本批不能把它们标成完成：
 
-1. **Outbox 已落地但仍有边界（B2 残留）**：回调/轮询的状态迁移已与持久 outbox 同事务，
-   并由幂等 scheduler 重放；成功完成事件的 webhook 也已纳入 outbox；但创建同步 SUCCEEDED
-   路径是在 persist 之后才 enqueue（仍有小崩溃窗口），非成功状态 webhook 仍是
-   afterCommit 进程内派发，FAILED outbox 缺运维重放入口；全系统 exactly-once 仍未成立。
+1. **Outbox 已落地且 FAILED 有 ADMIN 重放，但仍有边界（B2 残留）**：回调/轮询的状态
+   迁移已与持久 outbox 同事务，并由幂等 scheduler 重放；成功完成事件的 webhook 也已
+   纳入 outbox；FAILED 行可通过 ADMIN `GET .../outbox/completion/failed` 与
+   `POST .../{id}/replay`（confirmed+reason）重置为 PENDING 重新派发（at-least-once）；
+   但创建同步 SUCCEEDED 路径仍是在 persist 之后才 enqueue（仍有小崩溃窗口），非成功状态
+   webhook 仍是 afterCommit 进程内派发；全系统 exactly-once 仍未成立。
 2. **持久占位已落地但仍有 TTL 边界（B6 残留）**：渠道调用前已有 DB 唯一
    `payment_request_claims` 占位（Redis 丢失并发时仍只会一个调用渠道）；但 claim 默认
    20 分钟 TTL 过期后可被回收，若外部调用真的超过 TTL 仍可能重复；且无后台清理任务。

@@ -6,13 +6,16 @@ import org.nexus.gateway.orchestration.model.OrchestratedPayment;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDateTime;
+import java.util.List;
 
 /**
  * Writes the payment-completion outbox row inside the caller's payment-status
@@ -105,6 +108,43 @@ public class PaymentCompletionOutboxService {
             }
             repository.save(row);
         });
+    }
+
+    /**
+     * ADMIN-only operator action: put a FAILED completion row back to PENDING
+     * with a fresh retry budget. The normal scheduler (every ~2s) dispatches it;
+     * replay remains at-least-once and relies on the idempotent listeners/webhook.
+     */
+    @Transactional
+    public PaymentCompletionOutbox replayFailed(Long id, String reason, String actor) {
+        if (id == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "outbox id is required");
+        }
+        if (reason == null || reason.isBlank()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "reason is required");
+        }
+        PaymentCompletionOutbox row = repository.findByIdForUpdate(id)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND,
+                        "completion outbox row not found"));
+        if (!PaymentCompletionOutbox.STATUS_FAILED.equals(row.getStatus())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "only FAILED completion outbox rows can be replayed; status=" + row.getStatus());
+        }
+        row.setStatus(PaymentCompletionOutbox.STATUS_PENDING);
+        row.setAttempts(0);
+        row.setLastError(null);
+        row.setSentAt(null);
+        row.setNextAttemptAt(LocalDateTime.now());
+        PaymentCompletionOutbox saved = repository.save(row);
+        log.warn("MANUAL completion outbox replay queued: id={}, paymentId={}, actor={}, reason={}",
+                id, row.getPaymentId(), actor, reason);
+        return saved;
+    }
+
+    /** Bounded list of FAILED rows for ADMIN diagnostics. */
+    @Transactional(readOnly = true)
+    public List<PaymentCompletionOutbox> listFailed() {
+        return repository.findTop100ByStatusOrderByIdAsc(PaymentCompletionOutbox.STATUS_FAILED);
     }
 
     private String truncate(String message) {

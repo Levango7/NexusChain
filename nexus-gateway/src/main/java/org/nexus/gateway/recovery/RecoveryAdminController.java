@@ -1,16 +1,23 @@
 package org.nexus.gateway.recovery;
 
 import org.nexus.settlement.clearing.ClearingOrder;
+import org.nexus.gateway.orchestration.outbox.PaymentCompletionOutbox;
+import org.nexus.gateway.orchestration.outbox.PaymentCompletionOutboxService;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ResponseStatusException;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /** ADMIN-only explicit recovery actions for clearing orders stuck in PROCESSING. */
@@ -20,9 +27,12 @@ import java.util.Map;
 public class RecoveryAdminController {
 
     private final ManualClearingRecoveryService service;
+    private final PaymentCompletionOutboxService outboxService;
 
-    public RecoveryAdminController(ManualClearingRecoveryService service) {
+    public RecoveryAdminController(ManualClearingRecoveryService service,
+                                   PaymentCompletionOutboxService outboxService) {
         this.service = service;
+        this.outboxService = outboxService;
     }
 
     public record ClearingRecoveryRequest(String action, String txHash, String reason, Boolean confirmed) {}
@@ -43,6 +53,48 @@ public class RecoveryAdminController {
         body.put("orderId", order.getOrderId());
         body.put("status", order.getStatus().name());
         body.put("settlementTxHash", order.getSettlementTxHash());
+        return ResponseEntity.ok(body);
+    }
+
+    public record OutboxReplayRequest(String reason, Boolean confirmed) {}
+
+    @GetMapping("/outbox/completion/failed")
+    public ResponseEntity<List<Map<String, Object>>> failedOutbox() {
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (PaymentCompletionOutbox row : outboxService.listFailed()) {
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("id", row.getId());
+            body.put("paymentId", row.getPaymentId());
+            body.put("eventType", row.getEventType());
+            body.put("status", row.getStatus());
+            body.put("attempts", row.getAttempts());
+            body.put("lastError", row.getLastError());
+            body.put("createdAt", row.getCreatedAt());
+            body.put("nextAttemptAt", row.getNextAttemptAt());
+            body.put("sentAt", row.getSentAt());
+            rows.add(body);
+        }
+        return ResponseEntity.ok(rows);
+    }
+
+    @PostMapping("/outbox/completion/{id}/replay")
+    public ResponseEntity<Map<String, Object>> replayCompletionOutbox(
+            @PathVariable Long id,
+            @RequestBody OutboxReplayRequest request,
+            Authentication authentication) {
+        if (request == null || !Boolean.TRUE.equals(request.confirmed())
+                || request.reason() == null || request.reason().isBlank()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "confirmed=true and a non-blank reason are required");
+        }
+        PaymentCompletionOutbox row = outboxService.replayFailed(
+                id, request.reason(), authentication != null ? authentication.getName() : "unknown");
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("id", row.getId());
+        body.put("paymentId", row.getPaymentId());
+        body.put("status", row.getStatus());
+        body.put("attempts", row.getAttempts());
+        body.put("nextAttemptAt", row.getNextAttemptAt());
         return ResponseEntity.ok(body);
     }
 }

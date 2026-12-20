@@ -12,6 +12,7 @@ import org.nexus.gateway.orchestration.settlement.ChainSettlementConfirmationSer
 import org.nexus.gateway.orchestration.service.OrchestrationWebhookDispatcher;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -136,6 +137,48 @@ class PaymentCompletionOutboxTest {
         dispatcher.dispatchOne(2L);
 
         verify(publisher, never()).publishEvent(any());
+        verify(repository, never()).save(any());
+    }
+
+    @Test
+    void replayFailedResetsRowToPendingWithFreshRetryBudget() {
+        PaymentCompletionOutboxRepository repository = mock(PaymentCompletionOutboxRepository.class);
+        PaymentCompletionOutboxDispatcher dispatcher = mock(PaymentCompletionOutboxDispatcher.class);
+        PaymentCompletionOutboxService service = new PaymentCompletionOutboxService(repository, dispatcher);
+        PaymentCompletionOutbox row = new PaymentCompletionOutbox();
+        row.setId(7L);
+        row.setPaymentId("pay_failed_7");
+        row.setStatus("FAILED");
+        row.setAttempts(10);
+        row.setLastError("downstream down");
+        row.setSentAt(java.time.LocalDateTime.now());
+        when(repository.findByIdForUpdate(7L)).thenReturn(Optional.of(row));
+        when(repository.save(row)).thenReturn(row);
+
+        PaymentCompletionOutbox replayed = service.replayFailed(7L, "downstream fixed", "admin");
+
+        assertEquals("PENDING", replayed.getStatus());
+        assertEquals(0, replayed.getAttempts());
+        assertNull(replayed.getLastError());
+        assertNull(replayed.getSentAt());
+        assertNotNull(replayed.getNextAttemptAt());
+        verify(repository).save(row);
+        verifyNoInteractions(dispatcher);
+    }
+
+    @Test
+    void replayOnlyAllowsFailedRowsAndRequiresReason() {
+        PaymentCompletionOutboxRepository repository = mock(PaymentCompletionOutboxRepository.class);
+        PaymentCompletionOutboxService service =
+                new PaymentCompletionOutboxService(repository, mock(PaymentCompletionOutboxDispatcher.class));
+        assertEquals(400, assertThrows(ResponseStatusException.class,
+                () -> service.replayFailed(7L, " ", "admin")).getStatusCode().value());
+        PaymentCompletionOutbox sent = new PaymentCompletionOutbox();
+        sent.setId(7L);
+        sent.setStatus("SENT");
+        when(repository.findByIdForUpdate(7L)).thenReturn(Optional.of(sent));
+        assertEquals(409, assertThrows(ResponseStatusException.class,
+                () -> service.replayFailed(7L, "reason", "admin")).getStatusCode().value());
         verify(repository, never()).save(any());
     }
 }
