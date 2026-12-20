@@ -56,4 +56,9 @@ public interface ClearingOrderRepository extends JpaRepository<ClearingOrder, St
     @Query("SELECT o FROM ClearingOrder o WHERE o.status = :status AND o.claimedAt < :cutoff")
     List<ClearingOrder> findStaleProcessingForUpdate(@Param("status") ClearingOrder.OrderStatus status,
                                                      @Param("cutoff") java.time.Instant cutoff);
+
+    /** Lock one existing clearing order for an explicit manual resolution. */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT o FROM ClearingOrder o WHERE o.orderId = :orderId")
+    java.util.Optional<ClearingOrder> findByIdForUpdate(@Param("orderId") String orderId);
 }

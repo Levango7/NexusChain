@@ -145,7 +145,10 @@ public class WebConfig implements WebMvcConfigurer {
                         "/api/v1/execution/**",
                         // Webhook 投递管理/重放是跨租户运维面，只允许 ROLE_ADMIN JWT；
                         // 不能因商户 API Key 放行而泄露其他商户回调记录/伪造平台签名。
-                        "/api/v1/webhook-admin/**"
+                        "/api/v1/webhook-admin/**",
+                        // 清分人工恢复是跨租户运维动作：只允许 ROLE_ADMIN JWT，
+                        // 端点内还有 confirmed+reason+仅 PROCESSING 且已记账的约束。
+                        "/api/v1/recovery-admin/**"
                 );
 
         // A2: payment orchestration now requires BOTH merchant API-key auth (above)

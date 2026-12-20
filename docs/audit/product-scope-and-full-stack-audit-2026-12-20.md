@@ -756,6 +756,30 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
   状态，链接缺失只能保持 pending 人工核对；人工核对/重试入口仍未提供；WeChat 的异步
   结果推进器没有告警指标；PROCESSING 退款中途崩溃的自动恢复仍缺。
 
+### 9.22 第二十批：清分 PROCESSING 的 ADMIN 人工恢复入口（2026-12-21）
+
+- 新增 ADMIN-only `POST /api/v1/recovery-admin/clearing/{orderId}/resolve`：
+  请求体 `{action, txHash, reason, confirmed}`，必须 `confirmed=true` 且填写非空 reason；
+  仅允许当前状态为 `PROCESSING`、且账本中存在该 `orderId` 分录的订单（无分录的单留给
+  下一轮自动回收，避免人工抢先操作）。`/api/v1/recovery-admin/**` 从 API Key
+  interceptor 排除（管理员只有 JWT、没有商户 API Key），由方法安全
+  `@PreAuthorize("hasRole('ADMIN')")` 保护；处理结果与 actor/reason 落 WARN 日志。
+  - `SETTLED`：必须提供 `txHash`，仅把订单置 `SETTLED` 并回填 settlementTxHash，
+    **不重复 bookSettlement**（账本已记账）；
+  - `FAILED_REVERSED`：仅当运维确认未广播链上交易时使用；如 `orderId:REV` 尚不存在则
+    调用 `ledger.reverseSettlement` 冲正已记账分录一次，然后置 FAILED；已存在冲正时
+    不重复冲正，避免唯一键冲突/双重冲正。
+- 为人工处置新增 `ClearingOrderRepository.findByIdForUpdate(orderId)` 悲观锁；
+  `ManualClearingRecoveryService` 用 `@Transactional` 包住锁、校验、冲正/状态保存。
+- **验证**：`ManualClearingRecoveryServiceTest` **5/5**（SETTLED 不二次记账；FAILED_REVERSED
+  只冲正一次；已冲正不重复；缺少 confirmed/reason/txHash/非法 action 400；非
+  PROCESSING/无账本分录 409 且不保存）；`:nexus-gateway:integrationTest
+  --tests V2ApiIntegrationTest` 通过（新 service/controller/repository 方法装配）。
+  BUILD SUCCESSFUL。
+- **仍需人工决策/后续**：该入口要求运维确实核对链上事实，系统无法代替链上证据；
+  没有退款人工处置入口、没有告警指标，也还没有自动发现/排队这些人工候选的只读运维
+  列表；审计日志目前仅应用 WARN，不是不可篡改审计表。
+
 ## 10. 本轮收尾时仍存在的发布阻断（不能说“已经全部解决”）
 
 以下不是遗漏的小修，而是仍需要架构/数据模型决策或跨服务改造；本批不能把它们标成完成：
@@ -767,9 +791,11 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
 2. **持久占位已落地但仍有 TTL 边界（B6 残留）**：渠道调用前已有 DB 唯一
    `payment_request_claims` 占位（Redis 丢失并发时仍只会一个调用渠道）；但 claim 默认
    20 分钟 TTL 过期后可被回收，若外部调用真的超过 TTL 仍可能重复；且无后台清理任务。
-3. **清分 PROCESSING 已加安全自动恢复但仍有人工分支（B4 残留）**：新增 claimed_at
-   与过期回收——无账本分录的陈旧 PROCESSING 可自动回 PENDING 重领；已有账本分录的
-   订单仍保持 PROCESSING，不做自动冲正/重放，缺少人工恢复 API 与告警指标。
+3. **清分 PROCESSING 已加安全自动恢复与 ADMIN 人工处置，但仍无告警/队列（B4
+   残留）**：无账本分录的陈旧 PROCESSING 可自动回 PENDING 重领；有账本分录的订单
+   可通过 ADMIN `POST /api/v1/recovery-admin/clearing/{orderId}/resolve` 显式
+   SETTLED 或 FAILED_REVERSED（需 confirmed+reason，拒绝自动重跑）；仍缺少告警指标
+   与人工候选只读运维列表，且人工处置依赖运维确认链上事实。
 4. **ChainConnector 之外的渠道状态与广播-落库窗口（B5 残留）**：DB hydration 依赖
    支付行已写入 connectorPaymentId/txHash；进程在广播与 persist 之间崩溃仍无法恢复；
    ConsortiumConnector/其他 PSP 的进程内状态未同型治理。
