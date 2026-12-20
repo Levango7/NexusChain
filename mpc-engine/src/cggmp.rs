@@ -367,8 +367,9 @@ pub fn refresh_state_machine<'a>(
     Msg = cggmp21::key_refresh::NonThresholdMsg<Secp256k1, CgSha, SecurityLevel128>,
 > + 'a {
     let eid = execution_id(PROTO_REFRESH, session_id, counter);
-    let primes =
-        cggmp21::key_refresh::PregeneratedPrimes::<SecurityLevel128>::generate(&mut cggmp21_keygen_rng());
+    let primes = cggmp21::key_refresh::PregeneratedPrimes::<SecurityLevel128>::generate(
+        &mut cggmp21_keygen_rng(),
+    );
     cggmp21::key_refresh::<Secp256k1, SecurityLevel128>(eid, key_share, primes)
         .into_state_machine(Box::leak(Box::new(cggmp21_keygen_rng())))
 }

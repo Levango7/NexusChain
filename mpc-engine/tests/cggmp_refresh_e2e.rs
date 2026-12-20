@@ -213,7 +213,13 @@ fn run_refresh(cluster: &Cluster, sid: &str, n: usize, counter: u32) -> String {
 }
 
 /// n-of-n 签名（signers 全体参与），返回 (r, s) 大端 hex。
-fn run_sign(cluster: &Cluster, sid: &str, counter: u32, signers: &[u16], msg: [u8; 32]) -> (String, String) {
+fn run_sign(
+    cluster: &Cluster,
+    sid: &str,
+    counter: u32,
+    signers: &[u16],
+    msg: [u8; 32],
+) -> (String, String) {
     let mut states: Vec<NodeState> = signers
         .iter()
         .map(|&keygen_idx| {

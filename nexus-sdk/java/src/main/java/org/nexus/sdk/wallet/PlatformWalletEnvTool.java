@@ -1,5 +1,7 @@
 package org.nexus.sdk.wallet;
 
+import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
+
 import java.io.BufferedReader;
 import java.io.Console;
 import java.io.InputStreamReader;
@@ -123,6 +125,9 @@ public final class PlatformWalletEnvTool {
      * 派生并自校验。任何一项为空/非法都抛 {@link IllegalArgumentException} ——
      * {@link WalletUtils} 会把解密失败吞成空串，必须由本方法显式拦截。
      */
+    @SuppressFBWarnings(value = "HARD_CODE_PASSWORD",
+            justification = "WALLET_KEYSTORE_PASSWORD 故意输出空占位值，口令由持有方自行填回；"
+                    + "本方法不持有、不打印任何真实口令")
     static Map<String, String> derive(String keystoreJson, String password) {
         if (keystoreJson == null || keystoreJson.isBlank()) {
             throw new IllegalArgumentException("keystore JSON 为空");
