@@ -263,9 +263,18 @@ public class AlipayConnector implements PaymentConnector {
             ResponseEntity<Map> resp = restTemplate.postForEntity(apiBaseUrl, entity, Map.class);
 
             if (resp.getBody() != null) {
-                String qrCode = String.valueOf(resp.getBody().getOrDefault("qr_code", ""));
-                String tradeNo = String.valueOf(resp.getBody().getOrDefault("trade_no", "unknown"));
-                String tradeStatus = String.valueOf(resp.getBody().getOrDefault("trade_status", "WAIT_BUYER_PAY"));
+                Map<String, Object> payload = alipayResponsePayload(
+                        resp.getBody(), "alipay.trade.precreate");
+                if (!isAlipaySuccess(payload)) {
+                    return ConnectorPaymentResult.fail("Alipay precreate rejected: " + alipayError(payload));
+                }
+                String qrCode = String.valueOf(payload.getOrDefault("qr_code", ""));
+                // Query/refund APIs identify the order by out_trade_no. Real precreate
+                // responses do not always carry trade_no, and using trade_no as the
+                // out_trade_no parameter made every later query/refund fail.
+                String tradeNo = String.valueOf(payload.getOrDefault(
+                        "out_trade_no", request.getPaymentId()));
+                String tradeStatus = String.valueOf(payload.getOrDefault("trade_status", "WAIT_BUYER_PAY"));
                 PaymentStatus mapped = mapAlipayStatus(tradeStatus);
                 localState.put(tradeNo, mapped);
 
@@ -316,7 +325,13 @@ public class AlipayConnector implements PaymentConnector {
             ResponseEntity<Map> resp = restTemplate.postForEntity(apiBaseUrl, entity, Map.class);
 
             if (resp.getBody() != null) {
-                String tradeStatus = String.valueOf(resp.getBody().getOrDefault("trade_status", ""));
+                Map<String, Object> payload = alipayResponsePayload(
+                        resp.getBody(), "alipay.trade.query");
+                if (!isAlipaySuccess(payload)) {
+                    log.warn("[Alipay] 查询订单失败: out_trade_no={}, {}", connectorPaymentId, alipayError(payload));
+                    return localState.getOrDefault(connectorPaymentId, PaymentStatus.FAILED);
+                }
+                String tradeStatus = String.valueOf(payload.getOrDefault("trade_status", ""));
                 PaymentStatus mapped = mapAlipayStatus(tradeStatus);
                 localState.put(connectorPaymentId, mapped);
                 cleanupTerminalState(connectorPaymentId, mapped);
@@ -405,7 +420,12 @@ public class AlipayConnector implements PaymentConnector {
             ResponseEntity<Map> resp = restTemplate.postForEntity(apiBaseUrl, entity, Map.class);
 
             if (resp.getBody() != null) {
-                String fundChange = String.valueOf(resp.getBody().getOrDefault("fund_change", "Y"));
+                Map<String, Object> payload = alipayResponsePayload(
+                        resp.getBody(), "alipay.trade.refund");
+                if (!isAlipaySuccess(payload)) {
+                    return ConnectorRefundResult.fail("Alipay refund rejected: " + alipayError(payload));
+                }
+                String fundChange = String.valueOf(payload.getOrDefault("fund_change", "Y"));
                 if ("Y".equals(fundChange)) {
                     localState.put(connectorPaymentId, PaymentStatus.REFUNDED);
                     log.info("[Alipay] 退款成功: out_trade_no={}", connectorPaymentId);
@@ -446,6 +466,35 @@ public class AlipayConnector implements PaymentConnector {
         } catch (RuntimeException e) {
             return ConnectorHealth.down(getId(), e.getMessage());
         }
+    }
+
+    /**
+     * Alipay's open API wraps business fields under {@code <method>_response}
+     * (e.g. {@code alipay_trade_precreate_response}) next to {@code sign}.
+     * Older tests/mocks return the flat map; support both shapes.
+     */
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> alipayResponsePayload(Map<?, ?> body, String method) {
+        if (body == null || body.isEmpty()) {
+            return Map.of();
+        }
+        Object nested = body.get(method.replace('.', '_') + "_response");
+        if (nested instanceof Map<?, ?> nestedMap) {
+            return (Map<String, Object>) nestedMap;
+        }
+        return (Map<String, Object>) body;
+    }
+
+    private boolean isAlipaySuccess(Map<String, Object> payload) {
+        Object code = payload.get("code");
+        return code == null || code.toString().isBlank() || "10000".equals(code.toString());
+    }
+
+    private String alipayError(Map<String, Object> payload) {
+        return "code=" + payload.get("code")
+                + ", subCode=" + payload.get("sub_code")
+                + ", subMsg=" + payload.get("sub_msg")
+                + ", msg=" + payload.get("msg");
     }
 
     @Override

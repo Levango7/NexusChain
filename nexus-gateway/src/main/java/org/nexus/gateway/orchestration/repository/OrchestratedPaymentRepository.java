@@ -21,6 +21,7 @@ public interface OrchestratedPaymentRepository extends JpaRepository<Orchestrate
     List<OrchestratedPayment> findByStatus(OrchPaymentStatus status);
     long countByMerchantIdAndStatus(Long merchantId, OrchPaymentStatus status);
     Optional<OrchestratedPayment> findByMerchantIdAndRequestId(Long merchantId, String requestId);
+    Optional<OrchestratedPayment> findFirstByConnectorPaymentIdOrderByCreatedAtDesc(String connectorPaymentId);
 
     /**
      * Lock the payment row for a state transition. Used by provider callbacks and

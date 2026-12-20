@@ -11,9 +11,15 @@ import org.nexus.gateway.orchestration.connector.ConnectorPaymentRequest;
 import org.nexus.gateway.orchestration.connector.ConnectorPaymentResult;
 import org.nexus.gateway.orchestration.connector.PaymentStatus;
 import org.nexus.gateway.orchestration.connectors.ChainConnector;
+import org.nexus.gateway.orchestration.model.OrchPaymentStatus;
+import org.nexus.gateway.orchestration.model.OrchestratedPayment;
+import org.nexus.gateway.orchestration.repository.OrchestratedPaymentRepository;
 import org.nexus.sdk.client.feign.SigningServiceFeignClient;
 import org.nexus.sdk.client.feign.WalletMgmtFeignClient;
 import org.nexus.sdk.wallet.WalletUtils;
+
+import java.time.Instant;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -164,6 +170,42 @@ class ChainConnectorTest {
             PaymentStatus s = c.queryPayment(created.getConnectorPaymentId());
 
             assertEquals(PaymentStatus.PROCESSING, s);
+        }
+    }
+
+    @Test
+    @DisplayName("queryPayment: 重启/新副本可从持久化支付行恢复 txHash 与地址并继续确认")
+    void queryPayment_rehydratesFromPersistentPayment() {
+        ChainRpcClient rpc = mock(ChainRpcClient.class);
+        SigningServiceFeignClient signing = mock(SigningServiceFeignClient.class);
+        WalletMgmtFeignClient walletMgmt = mock(WalletMgmtFeignClient.class);
+        OrchestratedPaymentRepository repository = mock(OrchestratedPaymentRepository.class);
+        OrchestratedPayment payment = new OrchestratedPayment();
+        payment.setId("pay_restart");
+        payment.setMerchantId(1L);
+        payment.setAmount(50000L);
+        payment.setCurrency("NEX");
+        payment.setStatus(OrchPaymentStatus.PROCESSING);
+        payment.setConnectorId("chain");
+        payment.setConnectorPaymentId("chain_restart");
+        payment.setTransactionHash("txHash123");
+        payment.setPayerAddress("0xPayer");
+        payment.setPayeeAddress("0xPayee");
+        payment.setCreatedAt(Instant.now());
+        when(repository.findFirstByConnectorPaymentIdOrderByCreatedAtDesc("chain_restart"))
+                .thenReturn(Optional.of(payment));
+        when(rpc.isTransactionConfirmed("txHash123")).thenReturn(true);
+
+        try (MockedStatic<WalletUtils> mockedWalletUtils = Mockito.mockStatic(WalletUtils.class)) {
+            mockedWalletUtils.when(() -> WalletUtils.addressToPubkeyHash("0xPayee")).thenReturn("payeeHash");
+            mockedWalletUtils.when(() -> WalletUtils.addressToPubkeyHash("0xPayer")).thenReturn("payerHash");
+
+            ChainConnector freshReplica =
+                    connectorWith(rpc, signing, walletMgmt, gatewayConfigWith("platformPk"));
+            freshReplica.setPaymentRepository(repository);
+
+            assertEquals(PaymentStatus.SUCCEEDED, freshReplica.queryPayment("chain_restart"),
+                    "新副本内存无缓存也必须从 DB 状态恢复，而不是直接 FAILED");
         }
     }
 

@@ -451,3 +451,21 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
   用例；Explorer `WithdrawalApprovalsPage.test.tsx` **31/31**、`wallet.test.ts` **18/18**；
   Prettier 通过。新增 APPROVER 余额 403 不清空队列与白名单未知禁用的回归用例。
   `bash -n scripts/build-delivery-bundle.sh` 通过；未实际构造完整交付包（需镜像/ jar）。
+
+### 9.5 第五批：链连接器跨副本恢复与支付宝真实响应（2026-12-20）
+
+- **B5 关键路径已修**：`ChainConnector` 增加可选 `OrchestratedPaymentRepository` 注入；
+  当本副本内存 map 未命中（重启/换 Pod）时，按 `connector_payment_id` 读取已持久化
+  支付行，恢复 status、transactionHash、payer/payee pubkeyHash 和确定性的
+  approval requestKey，再继续 finality 确认、审批推进或退款。此前缺缓存直接返回
+  FAILED，会把已广播支付判失败；新副本现在可继续把已确认交易推到 SUCCEEDED。
+  **残留**：内存 map 仍是热路径缓存；若进程在“已广播但支付行尚未 persist connectorId/
+  txHash”之间崩溃，DB 没有可恢复字段；未新增独立 connector state 表或 outbox；
+  ConsortiumConnector 及其他渠道的内存状态仍未做同等持久化。
+- **支付宝真实响应解析已修**：create/query/refund 现兼容
+  `alipay_trade_*_response` 嵌套结构（保留旧扁平 mock 兼容），业务 `code != 10000`
+  会带 subCode/subMsg fail-closed；下单 connectorPaymentId 改用 `out_trade_no`
+  （不再依赖真实预下单通常没有的 `trade_no`，否则后续 query/refund 全查不到单）。
+- **验证**：`ChainConnectorTest` 9/9（新增重启/新副本经 DB hydration 后确认成功 1 例）、
+  `ChainConnectorApprovalTest` 9/9、`AlipayConnectorTest` 32/32（新增嵌套 create 与
+  nested query/refund + code!=10000 3 个场景），BUILD SUCCESSFUL。

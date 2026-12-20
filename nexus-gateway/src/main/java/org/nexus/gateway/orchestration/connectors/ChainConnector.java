@@ -11,6 +11,9 @@ import org.nexus.gateway.orchestration.settlement.FinalityPolicy;
 import org.nexus.gateway.orchestration.settlement.FinalityService;
 import org.nexus.gateway.model.FinalityStatus;
 import org.nexus.gateway.model.SubmissionStatus;
+import org.nexus.gateway.orchestration.model.OrchPaymentStatus;
+import org.nexus.gateway.orchestration.model.OrchestratedPayment;
+import org.nexus.gateway.orchestration.repository.OrchestratedPaymentRepository;
 import org.nexus.sdk.client.feign.SigningServiceFeignClient;
 import org.nexus.sdk.client.feign.WalletMgmtFeignClient;
 import org.nexus.sdk.wallet.WalletUtils;
@@ -45,8 +48,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * (nexus-oracle assembled into the container), the fiat amount from the payment
  * request is converted to the on-chain token amount via the oracle price
  * ({@code chainAmount = fiatAmount / oraclePrice}). If the oracle is absent or
- * the conversion fails, the original request amount is used — preserving the
- * legacy behavior and not breaking existing tests.</p>
+ * the conversion fails, the connector refuses a non-NEX payment; a fiat amount
+ * is never silently submitted as the same numeric amount of NEX.</p>
  *
  * <p>Phase 1 任务 #55：原注入 {@code ExchangeWalletClient} 兼容委托层，改为直接
  * 注入 {@link SigningServiceFeignClient}（签名类操作）+ {@link WalletMgmtFeignClient}
@@ -81,6 +84,19 @@ public class ChainConnector implements PaymentConnector {
     private final Map<String, String> payerHashMap = new ConcurrentHashMap<>();
     /** 审批执行链接的 requestKey per connectorPaymentId（待审批时用于状态轮询推进）。 */
     private final Map<String, String> approvalRequestKeys = new ConcurrentHashMap<>();
+
+    /**
+     * Durable fallback for the in-memory maps above. A real chain payment already
+     * has its connectorPaymentId/txHash/addresses on orchestrated_payments; after
+     * a restart or on another replica we can rehydrate from that row instead of
+     * returning FAILED for an actually-broadcast transfer.
+     */
+    private OrchestratedPaymentRepository paymentRepository;
+
+    @Autowired(required = false)
+    public void setPaymentRepository(OrchestratedPaymentRepository paymentRepository) {
+        this.paymentRepository = paymentRepository;
+    }
 
     /** 大额签名审批执行服务；未装配时退化为直接签名（2001 将 fail-closed）。 */
     private SigningApprovalExecutionService approvalExecutionService;
@@ -257,6 +273,9 @@ public class ChainConnector implements PaymentConnector {
 
     @Override
     public PaymentStatus queryPayment(String connectorPaymentId) {
+        if (!pendingPayments.containsKey(connectorPaymentId)) {
+            hydrateFromPersistentPayment(connectorPaymentId);
+        }
         PaymentStatus cached = pendingPayments.get(connectorPaymentId);
         if (cached == null) return PaymentStatus.FAILED;
         if (cached != PaymentStatus.PROCESSING) return cached;
@@ -329,10 +348,72 @@ public class ChainConnector implements PaymentConnector {
      */
     private SigningOutcome advanceApproval(String connectorPaymentId) {
         String requestKey = approvalRequestKeys.get(connectorPaymentId);
+        if (requestKey == null) {
+            hydrateFromPersistentPayment(connectorPaymentId);
+            requestKey = approvalRequestKeys.get(connectorPaymentId);
+        }
         if (requestKey == null || approvalExecutionService == null) {
             return null;
         }
         return approvalExecutionService.refresh(requestKey);
+    }
+
+    /**
+     * Rebuild connector-local state from the durable orchestrated payment row.
+     * Called only when a map misses (cold replica / restart); normal hot-path
+     * polling is unchanged. The approval request key is derived with the same
+     * deterministic formula used at creation.
+     */
+    private void hydrateFromPersistentPayment(String connectorPaymentId) {
+        if (paymentRepository == null || connectorPaymentId == null) {
+            return;
+        }
+        try {
+            OrchestratedPayment payment = paymentRepository
+                    .findFirstByConnectorPaymentIdOrderByCreatedAtDesc(connectorPaymentId)
+                    .orElse(null);
+            if (payment == null) {
+                return;
+            }
+            pendingPayments.putIfAbsent(connectorPaymentId, mapPersistedStatus(payment.getStatus()));
+            if (payment.getTransactionHash() != null && !payment.getTransactionHash().isBlank()) {
+                txHashMap.putIfAbsent(connectorPaymentId, payment.getTransactionHash());
+            }
+            String payeeHash = WalletUtils.addressToPubkeyHash(payment.getPayeeAddress());
+            if (payeeHash != null) {
+                payeeHashMap.putIfAbsent(connectorPaymentId, payeeHash);
+            }
+            if (payment.getPayerAddress() != null) {
+                String payerHash = WalletUtils.addressToPubkeyHash(payment.getPayerAddress());
+                if (payerHash != null) {
+                    payerHashMap.putIfAbsent(connectorPaymentId, payerHash);
+                }
+            }
+            if (payment.getId() != null) {
+                approvalRequestKeys.putIfAbsent(connectorPaymentId,
+                        SigningTransfers.requestKey("CHAIN", payment.getId(), connectorPaymentId));
+            }
+            log.info("Rehydrated chain connector state from persistent payment: connectorId={}, paymentId={}",
+                    connectorPaymentId, payment.getId());
+        } catch (RuntimeException e) {
+            log.warn("Failed to rehydrate chain connector state for {}: {}",
+                    connectorPaymentId, e.getMessage());
+        }
+    }
+
+    private PaymentStatus mapPersistedStatus(OrchPaymentStatus status) {
+        if (status == null) {
+            return PaymentStatus.PROCESSING;
+        }
+        return switch (status) {
+            case CREATED -> PaymentStatus.CREATED;
+            case PROCESSING -> PaymentStatus.PROCESSING;
+            case SUCCEEDED -> PaymentStatus.SUCCEEDED;
+            case FAILED -> PaymentStatus.FAILED;
+            case EXPIRED -> PaymentStatus.EXPIRED;
+            case CANCELLED -> PaymentStatus.CANCELLED;
+            case REFUNDED -> PaymentStatus.REFUNDED;
+        };
     }
 
     /**
@@ -358,6 +439,9 @@ public class ChainConnector implements PaymentConnector {
             String platformPubkey = gatewayConfig.getExchangeWallet().getPlatformPubkey();
             if (platformPubkey == null || platformPubkey.isBlank()) {
                 return ConnectorRefundResult.fail("exchange-wallet platform pubkey not configured");
+            }
+            if (!payeeHashMap.containsKey(connectorPaymentId) && !payerHashMap.containsKey(connectorPaymentId)) {
+                hydrateFromPersistentPayment(connectorPaymentId);
             }
             // Refund direction policy（#18 已确认默认：优先原付款人，未知则退给收款人）。
             // 产品可经 nexus.refund.direction=payee 覆盖为"固定退收款人"；两者未知时失败。
