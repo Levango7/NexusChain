@@ -71,12 +71,61 @@ permissions:
 
 jobs:
   # ============================================================
+  # 0. 发布前门禁：先证明 tag 来自 master、版本一致、核心模块测试通过
+  # ============================================================
+  release-preflight:
+    name: Release Preflight
+    if: github.event_name == 'push' || inputs.dry_run
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout 代码
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: 校验 tag 来自 master 且 tag 版本等于构建版本
+        if: github.event_name == 'push'
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin master:refs/remotes/origin/master
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/master; then
+            echo "::error::发布 tag 必须指向 origin/master 可达的提交"
+            exit 1
+          fi
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          BUILD_VERSION=$(grep -E "^[[:space:]]*version[[:space:]]*=" build.gradle | head -1 \
+            | sed "s/.*version[[:space:]]*=[[:space:]]*'\([^']*\)'.*/\1/")
+          if [ "$TAG_VERSION" != "$BUILD_VERSION" ]; then
+            echo "::error::tag v${TAG_VERSION} 与 build.gradle version ${BUILD_VERSION} 不一致"
+            exit 1
+          fi
+
+      - name: 版本口径一致性检查
+        run: bash scripts/check-version-consistency.sh
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v5
+        with:
+          java-version: '17'
+          distribution: 'corretto'
+          cache: 'gradle'
+
+      - name: 核心模块测试门禁（gateway / settlement / wallet / api-gateway）
+        run: |
+          ./gradlew :nexus-gateway:test :nexus-settlement:test \
+            :nexus-wallet-service:test :nexus-api-gateway:test \
+            --no-daemon --console=plain
+
+  # ============================================================
   # 1. 构建并推送全部 13 个 Docker 镜像（tag = git tag 版本号）
   # ============================================================
   build-images:
     name: Build Images (${{ matrix.module }})
     # 正式发布（push tag）或试跑（workflow_dispatch + dry_run=true）
     if: github.event_name == 'push' || inputs.dry_run
+    needs: release-preflight
     runs-on: ubuntu-24.04
     # P0 审计修复：移除 continue-on-error。原先任一镜像构建失败不阻断发布，
     # 会产出"部分缺失镜像"的 release 并照常部署；现在构建失败即终止发布流程。

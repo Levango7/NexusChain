@@ -533,6 +533,20 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
   配置评估；无后台 claim 清理任务（过期行只在同 request_id 重试时被条件回收）；
   空白 requestId 不参与幂等（既有语义）。
 
+### 9.10 第九批：发布 tag 前置门禁（2026-12-21）
+
+- `.github/workflows/release.yml` 新增 `release-preflight`，`build-images` 通过
+  `needs` 依赖它：tag push（及 `workflow_dispatch` dry_run）先校验
+  ① tag 提交是 `origin/master` 可达祖先；② tag `vX.Y.Z` 等于 build.gradle version；
+  ③ `scripts/check-version-consistency.sh` 通过；④ 运行 gateway / settlement /
+  wallet-service / api-gateway 四个核心模块的 `test` 任务，再才开始构建镜像。
+  回滚/prod 手动部署（dry_run=false）不经过 build-images，不受影响。
+- **验证**：release.yml 经 YAML 解析确认（jobs 顺序与 needs 正确）；当前分支
+  `bash scripts/check-version-consistency.sh` 通过（2.78.1）。未在 GitHub runner
+  真跑该 workflow（本机无法执行 Actions），不能把它当成已端到端验证。
+- **边界**：只纳核心四模块单测，不等于 CI 全量；仍缺制品签名/SBOM 强门禁与
+  SDK 文档漂移清理。dry_run 分支只经过版本/单测门禁，不执行 tag-on-master 与 tag==version。
+
 ## 10. 本轮收尾时仍存在的发布阻断（不能说“已经全部解决”）
 
 以下不是遗漏的小修，而是仍需要架构/数据模型决策或跨服务改造；本批不能把它们标成完成：
@@ -561,9 +575,11 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
 8. **审批 UI 安全余量（B10 残留）**：APPROVER-only 用户仍能看到“执行”按钮，点击会得到
    403（队列仍保留，不再清空）；无执行前确认弹窗；未做按角色隐藏/显示能力。后端执行
    EXECUTING 重试仍拒绝（安全），需运维走恢复任务。
-9. **发布/供应链门禁（§5 残留）**：release.yml 仍由 tag 直接 build/push，缺 preflight
-   测试/版本门禁；交付脚本已对显式请求的 jar/镜像缺项 exit 3，但仍需要真实镜像/ jar
-   才能验证完整包；SDK 的 `broadcast()` 未注册 RPC、部分文档计数/版本漂移未全部清理。
+9. **发布/供应链仍有边界（§5 残留）**：release.yml 已加 `release-preflight`
+   （tag 必须来自 master、tag==版本、版本检查、核心四模块单测）再 build/push，但尚未
+   在 GitHub runner 实跑；不含全量 CI 门禁；交付脚本已对显式请求的 jar/镜像缺项 exit 3，
+   但仍需要真实镜像/jar 才能验证完整包；SDK 的 `broadcast()` 未注册 RPC、部分文档
+   计数/版本漂移未全部清理。
 
 因此结论仍然是：**本轮把控制台、真实回调入口、状态/清分/幂等/路由/审批以及完成事件
 Outbox 的核心错误语义改对了，并有回归证明；但在完成上述剩余发布阻断前，不应开启
