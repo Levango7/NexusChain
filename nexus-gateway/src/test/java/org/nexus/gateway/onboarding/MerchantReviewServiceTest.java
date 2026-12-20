@@ -62,7 +62,8 @@ class MerchantReviewServiceTest {
                 merchantRepository,
                 apiKeyService,
                 settlementConfigRepository,
-                limitConfigRepository
+                limitConfigRepository,
+                (appId, merchantCode) -> "1L3zkde4kSpfd1L7NYmNYSBf1Bvh6fZLk"
         );
     }
 

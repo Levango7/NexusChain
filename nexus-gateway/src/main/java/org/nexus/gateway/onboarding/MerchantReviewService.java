@@ -76,17 +76,20 @@ public class MerchantReviewService {
     private final ApiKeyService apiKeyService;
     private final MerchantSettlementConfigRepository settlementConfigRepository;
     private final MerchantLimitConfigRepository limitConfigRepository;
+    private final SettlementAddressAllocator settlementAddressAllocator;
 
     public MerchantReviewService(MerchantApplicationRepository applicationRepository,
                                   MerchantRepository merchantRepository,
                                   ApiKeyService apiKeyService,
                                   MerchantSettlementConfigRepository settlementConfigRepository,
-                                  MerchantLimitConfigRepository limitConfigRepository) {
+                                  MerchantLimitConfigRepository limitConfigRepository,
+                                  SettlementAddressAllocator settlementAddressAllocator) {
         this.applicationRepository = applicationRepository;
         this.merchantRepository = merchantRepository;
         this.apiKeyService = apiKeyService;
         this.settlementConfigRepository = settlementConfigRepository;
         this.limitConfigRepository = limitConfigRepository;
+        this.settlementAddressAllocator = settlementAddressAllocator;
     }
 
     /**
@@ -401,11 +404,14 @@ public class MerchantReviewService {
      * 创建商户账号。
      */
     private Merchant createMerchant(MerchantApplication application) {
+        String merchantCode = generateMerchantCode();
         Merchant merchant = new Merchant();
-        merchant.setMerchantCode(generateMerchantCode());
+        merchant.setMerchantCode(merchantCode);
         merchant.setMerchantName(application.getMerchantName());
         merchant.setEmail(application.getContactEmail());
-        merchant.setSettlementAddress(generateSettlementAddress());
+        // 默认 DISABLED fail-closed；只有显式 SIMULATED + dev/test/local/sandbox 才生成
+        // 合法但无私钥的演示地址。真实钱包服务地址分配接口接入后替换 allocator 实现。
+        merchant.setSettlementAddress(settlementAddressAllocator.allocate(application.getId(), merchantCode));
         merchant.setVerificationStatus(Merchant.VerificationStatus.VERIFIED);
 
         return merchantRepository.save(merchant);
@@ -417,14 +423,6 @@ public class MerchantReviewService {
     private String generateMerchantCode() {
         String uuid = UUID.randomUUID().toString().replace("-", "");
         return "MCH" + uuid.substring(0, 12);
-    }
-
-    /**
-     * 生成结算钱包地址（占位地址，实际应由钱包服务分配）。
-     */
-    private String generateSettlementAddress() {
-        String uuid = UUID.randomUUID().toString().replace("-", "");
-        return "0x" + uuid; // UUID 去掉横线后为 32 字符，加上 0x 前缀共 34 字符
     }
 
     // --- DTO ---
