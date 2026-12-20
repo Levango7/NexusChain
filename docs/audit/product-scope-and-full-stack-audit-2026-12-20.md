@@ -480,3 +480,47 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
   wallet/signing/bridge 等不在委托列表的路径仍保留 edge 鉴权。
 - **验证**：`AuthenticationFilterTest` **22/22**（新增委托路径免双层鉴权、非委托
   wallet 路径仍 401 的回归）；BUILD SUCCESSFUL。
+
+### 9.7 收尾复验
+
+- 全部 wiring 改动后重新跑 Spring 集成测试：`:nexus-gateway:integrationTest
+  --tests V2ApiIntegrationTest --tests MerchantApiKeyLookupTest` → **19/19 + 2/2**，
+  BUILD SUCCESSFUL（确认新 Optional setter、`PaymentCallbackService` 构造器、
+  `ChainConnector` repository 注入、BFF verify 端点均能被 Spring 正常装配）。
+- 推送分支 `fix/product-audit-20261220`；本轮各批都独立验证、提交并推送，
+  收尾文档提交紧随 `d6341b67`。
+
+## 10. 本轮收尾时仍存在的发布阻断（不能说“已经全部解决”）
+
+以下不是遗漏的小修，而是仍需要架构/数据模型决策或跨服务改造；本批不能把它们标成完成：
+
+1. **完成事件仍非事务性 Outbox（B2 残留）**：状态迁移现在有 DB 行锁和 after-commit
+   副作用，但 `PaymentCompletedEvent` 仍是进程内 Spring Event；DB 提交后、事件发布或
+   清分落库前进程崩溃，支付成功可能没有清分订单。需要与支付状态同事务写入的持久
+   outbox 与幂等消费者。
+2. **调用渠道前没有持久 reservation（B6 残留）**：正常 Redis 路径和 TTL 过期后的
+   顺序重试已修，但 Redis 完全丢失且并发请求同时越过 `tryClaim` 时，DB 唯一约束只能在
+   渠道返回后拒绝，无法阻止两次外部调用。需要渠道前 DB 占位（IN_PROGRESS）状态机。
+3. **清分 PROCESSING 崩溃恢复（B4 残留）**：行已保留不再丢失，但没有 claimed_at /
+   自动重领/人工重跑入口；进程中途崩溃的订单可能长期停在 PROCESSING。
+4. **ChainConnector 之外的渠道状态与广播-落库窗口（B5 残留）**：DB hydration 依赖
+   支付行已写入 connectorPaymentId/txHash；进程在广播与 persist 之间崩溃仍无法恢复；
+   ConsortiumConnector/其他 PSP 的进程内状态未同型治理。
+5. **退款仍未产品化（B8）**：编排支付没有退款端点/状态机；旧 `RefundController` 仍只
+   查旧 `PaymentOrder`，默认退款资产仍固定 NEX；PSP 退款死代码、WeChat 退款的
+   out_refund_no/total 金额问题未改。需要独立的退款聚合、幂等键、部分退款账本与渠道适配。
+6. **对账未覆盖编排/清分（B9）**：`ReconciliationFileService` 仍以旧 `PaymentOrder`
+   为根；`orchestrated_payments` / `clearing_order` / `settlement_record` 未进入日切对账。
+7. **多副本剩余项（B11 残留）**：api-gateway 的 AuthenticationFilter 仍是进程内
+   nonce 表（prod compose 不发布它，但若未来作多副本边缘需改 Redis/粘性会话）；
+   gateway 的 prod compose 已补 Redis replay store，仍需部署时确认 Redis 可达与
+   fail-closed 告警。
+8. **审批 UI 安全余量（B10 残留）**：APPROVER-only 用户仍能看到“执行”按钮，点击会得到
+   403（队列仍保留，不再清空）；无执行前确认弹窗；未做按角色隐藏/显示能力。后端执行
+   EXECUTING 重试仍拒绝（安全），需运维走恢复任务。
+9. **发布/供应链门禁（§5 残留）**：release.yml 仍由 tag 直接 build/push，缺 preflight
+   测试/版本门禁；交付脚本已对显式请求的 jar/镜像缺项 exit 3，但仍需要真实镜像/ jar
+   才能验证完整包；SDK 的 `broadcast()` 未注册 RPC、部分文档计数/版本漂移未全部清理。
+
+因此结论仍然是：**本轮把控制台、真实回调入口、状态/清分/幂等/路由/审批的核心错误语义
+改对了，并有回归证明；但在完成上述 1–6 前，不应开启真实资金结算或宣称生产可用。**
