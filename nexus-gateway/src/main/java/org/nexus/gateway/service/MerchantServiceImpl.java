@@ -10,6 +10,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.security.MessageDigest;
 import java.security.SecureRandom;
+import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.Optional;
 import java.util.UUID;
@@ -95,6 +96,25 @@ public class MerchantServiceImpl implements MerchantService {
     @Override
     public Optional<Merchant> findByApiKey(String apiKey) {
         return merchantRepository.findByActiveApiKey(apiKey);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public boolean verifyApiSecret(String apiKey, String secret) {
+        if (apiKey == null || apiKey.isBlank() || secret == null || secret.isEmpty()) {
+            return false;
+        }
+        Optional<Merchant> merchant = merchantRepository.findByActiveApiKey(apiKey);
+        if (merchant.isEmpty()) {
+            return false;
+        }
+        String actualHash = hashSecret(secret);
+        return merchant.get().getApiKeys().stream()
+                .filter(k -> k.isActive() && apiKey.equals(k.getApiKey()))
+                .anyMatch(k -> k.getSecretHash() != null
+                        && MessageDigest.isEqual(
+                        k.getSecretHash().getBytes(StandardCharsets.UTF_8),
+                        actualHash.getBytes(StandardCharsets.UTF_8)));
     }
 
     @Override

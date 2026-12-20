@@ -6,14 +6,15 @@ import type {
   ContractInfo,
   CrossChainTransfer,
 } from "../types";
-import { AUTH_HEADERS, buildAuthHeaders, isProtectedPath } from "./auth";
+import { AUTH_HEADERS, isProtectedPath } from "./auth";
 
 // 默认同源相对路径：Vite 开发时由 proxy 转到 BFF，生产由 BFF 同源托管 dist。
 // 不再默认硬编码 http://localhost:3000——那会在 index.html 的 CSP `connect-src 'self' https:` 下
 // 直接把页面自己的 API 调用拦掉（真浏览器实测复现）。需要跨源时显式设 VITE_API_BASE，
 // 并在 CSP/部署白名单中同步声明。
 const API_BASE = import.meta.env.VITE_API_BASE ?? "";
-const GATEWAY_BASE = import.meta.env.VITE_GATEWAY_BASE ?? "http://localhost:8080";
+const MERCHANT_API_KEY_HEADER = "X-NexusChain-ApiKey";
+const MERCHANT_API_SECRET_HEADER = "X-NexusChain-ApiSecret";
 
 export class ApiError extends Error {
   constructor(
@@ -129,99 +130,76 @@ export interface AuthenticatedRequestOptions {
   body?: unknown;
   /** Merchant API key (X-NexusChain-ApiKey). */
   apiKey: string;
-  /** Merchant API secret (HMAC signing key). */
+  /** Merchant API secret (verified by the BFF; never used as the gateway HMAC key in the browser). */
   apiSecret: string;
-  /**
-   * Gateway base URL. Defaults to VITE_GATEWAY_BASE / localhost:8080.
-   * Override only when targeting a non-default gateway instance.
-   */
+  /** Optional BFF base URL; defaults to the same-origin VITE_API_BASE. */
   baseUrl?: string;
   /** Extra headers to merge in (e.g. Accept, Content-Type). */
   headers?: Record<string, string>;
 }
 
 /**
- * Authenticated request to the gateway's protected endpoints
- * (/api/v1/payments/**). Automatically injects the four NexusChain auth
- * headers (ApiKey, Timestamp, Nonce, Signature) by computing an HMAC-SHA256
- * signature over the canonical (timestamp + nonce + method + path + body)
- * string — exactly matching the server-side RequestSignatureInterceptor.
+ * Merchant-console read request. The browser sends API key + secret to the
+ * same-origin Explorer BFF, which verifies the pair and signs the allowlisted
+ * gateway call with the server-side request-signing key. Shipping a merchant
+ * secret as the browser HMAC key was incompatible with the gateway's shared
+ * signing secret and made /orchestration fail with 40107 in every real setup.
  *
- * Throws {@link ApiError} on non-2xx, including 401 when credentials are
- * missing/invalid. Callers MUST surface 401 to the user (do not swallow).
+ * Only the allowlisted read endpoints used by the console are accepted; write
+ * operations must be added deliberately with an explicit BFF route later.
  */
+function toMerchantProxyPath(path: string): string {
+  const queryIndex = path.indexOf("?");
+  const pathname = queryIndex >= 0 ? path.slice(0, queryIndex) : path;
+  const query = queryIndex >= 0 ? path.slice(queryIndex) : "";
+  const mapping: Record<string, string> = {
+    "/api/v1/payments": "/api/merchant/payments",
+    "/api/v1/payments/connectors": "/api/merchant/connectors",
+    "/api/v1/payments/routing-rules": "/api/merchant/routing-rules",
+    "/api/v1/fund-dashboard": "/api/merchant/fund-dashboard",
+  };
+  const target = mapping[pathname];
+  if (!target) {
+    throw new ApiError(400, `Merchant console endpoint is not proxied: ${pathname}`);
+  }
+  return `${target}${query}`;
+}
+
 export async function authenticatedRequest<T>(
   path: string,
   options: AuthenticatedRequestOptions,
 ): Promise<T> {
-  const {
-    method = "GET",
-    body,
-    apiKey,
-    apiSecret,
-    baseUrl = GATEWAY_BASE,
-    headers: extraHeaders,
-  } = options;
+  const { method = "GET", apiKey, apiSecret, baseUrl = API_BASE, headers: extraHeaders } = options;
 
   if (!apiKey || !apiSecret) {
     // Fail closed with a 401-shaped error so callers can uniformly detect
     // "needs credentials" via `err.status === 401`.
     throw new ApiError(401, "Missing merchant API credentials");
   }
-
-  // The gateway signs the raw body bytes. We serialise once and reuse the
-  // string for both signing and the fetch body to guarantee byte-equality.
-  const bodyString = body !== undefined && body !== null ? JSON.stringify(body) : "";
-
-  // Sign the path as-is (with query string) — the gateway's
-  // RequestSignatureInterceptor uses request.getRequestURI() which excludes
-  // the query string, but the gateway team has confirmed that the canonical
-  // path for signed requests is the URI without query. To stay safe we sign
-  // the path-only portion and let the query travel unsigned, matching the
-  // server's getRequestURI() semantics.
-  const pathOnly = path.split("?")[0] ?? path;
-
-  const authHeaders = await buildAuthHeaders({
-    apiKey,
-    apiSecret,
-    method,
-    path: pathOnly,
-    body: bodyString,
-  });
+  if (method !== "GET") {
+    throw new ApiError(400, "Merchant console write requests are not proxied yet");
+  }
 
   const headers: Record<string, string> = {
     Accept: "application/json",
-    ...authHeaders,
+    [MERCHANT_API_KEY_HEADER]: apiKey,
+    [MERCHANT_API_SECRET_HEADER]: apiSecret,
     ...(extraHeaders ?? {}),
   };
-  if (bodyString) {
-    headers["Content-Type"] = "application/json";
-  }
 
-  const res = await fetch(`${baseUrl}${path}`, {
+  const res = await fetch(`${baseUrl}${toMerchantProxyPath(path)}`, {
     method,
     headers,
-    body: bodyString || undefined,
-    // 超时兜底（质量审查 2026-09-10）：签名操作经 gateway 转发签名服务，
-    // 链节点慢时可到秒级——给 30s（比 BFF request 的 8s 宽，但绝不无限等）
+    // Gateway read via BFF can hit connector health/signing; keep a wider
+    // budget than chain-browsing requests.
     signal: AbortSignal.timeout(30_000),
   });
 
   if (!res.ok) {
-    // Attempt to extract the gateway's {code, message} envelope for richer
-    // diagnostics, but never block the throw on parse failure.
-    let message = `Request failed: ${res.status} ${res.statusText}`;
-    let fromServer = false;
-    try {
-      const errBody = (await res.json()) as { code?: number; message?: string };
-      if (errBody && typeof errBody.message === "string" && errBody.message.trim() !== "") {
-        message = errBody.message;
-        fromServer = true;
-      }
-    } catch {
-      /* keep default message */
-    }
-    throw new ApiError(res.status, message, fromServer);
+    const serverMessage = await readServerErrorMessage(res);
+    throw serverMessage !== null
+      ? new ApiError(res.status, serverMessage, true)
+      : new ApiError(res.status, `Request failed: ${res.status} ${res.statusText}`);
   }
 
   // 204 No Content / empty body → undefined (typed as T by caller).

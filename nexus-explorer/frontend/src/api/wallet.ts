@@ -14,7 +14,9 @@
  * <p>网关虽然有 {@code FeignJwtRequestInterceptor} 可以自签服务 JWT，但那是
  * {@code subject=nexus-gateway} 的<b>服务身份</b>。若让网关代理审批决策，
  * 网关就会以 APPROVER 身份代所有人批准 —— <b>审批流形同虚设</b>。
- * 因此本模块直连 wallet-service，JWT 由运维提供。</p>
+ * 因此本模块经 Explorer BFF 的同源 {@code /api/wallet} 代理访问 wallet-service
+ * （BFF 只转发到服务端固定的 NEXUS_WALLET_URL，不暴露目标选择给浏览器），
+ * JWT 仍由运维在页面提供；连接表单的 baseUrl 仅用于开发/兼容直连场景。</p>
  *
  * <h3>参数约定</h3>
  * wallet-service 的决策端点用的是 {@code @RequestParam}（不是 JSON body），
@@ -24,8 +26,12 @@
 const WALLET_BASE_STORAGE_KEY = "nexus.wallet.baseUrl";
 const WALLET_JWT_STORAGE_KEY = "nexus.wallet.jwt";
 
-/** 默认 wallet-service 地址（与 docker-compose / 本地开发约定一致）。 */
-export const DEFAULT_WALLET_BASE = "http://localhost:8083";
+/**
+ * 默认走 Explorer BFF 同源代理 `/api/wallet`（前端拼上 wallet 的 `/api/v1/wallet/...`）。
+ * 之前默认 `http://localhost:8083` 会让远程部署的浏览器误连用户本机，且 wallet-service
+ * 没有 CORS，真实预检必失败。
+ */
+export const DEFAULT_WALLET_BASE = "/api/wallet";
 
 /** 提现状态（与 SDK `WithdrawalRequest.WithdrawalStatus` 的 8 个值一致，2026-10-27 (c)-lite）。 */
 export type WithdrawalStatus =

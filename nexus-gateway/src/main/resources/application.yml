@@ -348,7 +348,8 @@ nexus:
       ttl-millis: ${JWT_TTL_MILLIS:300000}
 
     # === P1 认证链路密钥一致：请求签名验证密钥 ===
-    # 前端用 apiSecret 对请求签名，gateway 用 requestSigningSecret 验签。
+    # 商户控制台经 Explorer BFF 用服务端 requestSigningSecret 代签（浏览器只向同源 BFF
+    # 提交 API key/secret 做凭据校验）；机器客户端同样以服务端共享密钥签请求。
     # 生产环境通过 NEXUS_REQUEST_SIGNING_SECRET 环境变量注入（sandbox/test profile 已配置）。
     # 占位符默认空串：未注入时验签失败由调用方显式感知，避免静默放行。
     request-signing-secret: ${NEXUS_REQUEST_SIGNING_SECRET:}

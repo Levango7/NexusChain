@@ -75,18 +75,19 @@ npm run dev --workspace @nexus/explorer-frontend
 BrowserRouter 的深链（`/crosschain`、`/contracts/NEX…`）由 BFF 的 SPA 兜底回落
 `index.html`，刷新子页面不会 404。
 
-**商户控制台的边界（2026-12-20 核对）**：`/orchestration` 与 `/fund` 的 API 是
-**浏览器直连 gateway**，并非走 explorer BFF；`/wallet/approvals` 直连 wallet-service。
-因此单容器部署时还必须让浏览器可达 gateway/wallet-service（或另设反向代理）：
+**商户/审批控制台（2026-12-20 起）**：`/orchestration`、`/fund`、`/wallet/approvals`
+统一经 Explorer BFF 同源代理，浏览器不再直连内部 gateway/wallet-service：
 
-- gateway 地址：构建期 `VITE_GATEWAY_BASE`（默认 `http://localhost:8080`），并把 explorer
-  origin 加入 gateway 的 `nexus.cors.allowed-origins`；
-- wallet-service 地址：页面连接表单填写（默认 `http://localhost:8083`）；当前
-  wallet-service 未配置 CORS，跨源部署前需先补同源反代或精确 CORS 配置；
-- 网关的受保护写/读接口还要求 `X-NexusChain-Signature`。当前浏览器使用商户 API Secret
-  签名，而 gateway 验签密钥是服务端共享的 `NEXUS_REQUEST_SIGNING_SECRET`，两者模型
-  不一致，真实联调前必须统一（要么改为按商户密钥验签，要么经服务端 BFF 代签）。
-  这是已确认的发布阻断项，详见 `docs/audit/product-scope-and-full-stack-audit-2026-12-20.md`。
+- 商户 API Key + Secret 由 BFF 调用 gateway 的 `POST /api/v1/auth/merchant/verify`
+  校验；随后 BFF 用服务端 `NEXUS_REQUEST_SIGNING_SECRET` 对**允许列表内**的只读 gateway
+  端点代签，再转发 API Key。浏览器不持有网关共享密钥，也不需要 gateway CORS。
+- wallet 请求由 BFF 转发到固定 `NEXUS_WALLET_URL`（默认同源 `/api/wallet`），只放行
+  `/api/v1/wallet/**` 且原样携带运维 JWT；浏览器无需 wallet-service CORS。
+- 当前 gateway 代理仅覆盖控制台只读端点（payments / connectors / routing-rules /
+  fund-dashboard）；写操作与审批执行仍走各自服务，后续新增必须显式加 route，不存在
+  “任意 URL 转发”的开放代理。
+- 服务端必须配置与 gateway 相同的 `NEXUS_REQUEST_SIGNING_SECRET`；缺失时商户路由
+  返回 503（fail-closed），不会回退到浏览器签名或假成功。
 
 ```bash
 # 构建（构建上下文必须是 repo 根目录）
@@ -95,6 +96,9 @@ docker build -f nexus-explorer/Dockerfile -t nexus-explorer:local .
 # 运行（NEXUS_RPC_URL 指向真实的 core 节点；默认 localhost:19585 在容器内指向自身）
 docker run --rm -p 3001:3000 \
   -e NEXUS_RPC_URL=http://nexus-core:19585/rpc \
+  -e NEXUS_GATEWAY_URL=http://nexus-gateway:8080 \
+  -e NEXUS_WALLET_URL=http://nexus-wallet-service:8083 \
+  -e NEXUS_REQUEST_SIGNING_SECRET="<与 gateway 相同的密钥>" \
   nexus-explorer:local
 ```
 
@@ -117,6 +121,9 @@ compose 仍是本地演示路径。
 | `NEXUS_RPC_TOKEN` | 空 | core 启用 `nexus.localonly` 或 incubate RPC 鉴权时，经 secret 注入对应 `token` 请求头；prod 必填、不得写入源码或镜像 |
 | `FRONTEND_DIR` | `<repo>/frontend/dist` | 前端产物目录；不存在则**只提供 API**（不阻断启动） |
 | `CORS_ALLOWED_ORIGINS` | `http://localhost:5173` | 逗号分隔白名单；同源部署下前端走相对路径，无需放行自身 |
+| `NEXUS_GATEWAY_URL` | `http://localhost:8080` | BFF 调用的 gateway 内部地址（容器/compose 用服务名） |
+| `NEXUS_WALLET_URL` | `http://localhost:8083` | BFF 调用的 wallet-service 内部地址；浏览器不直连 |
+| `NEXUS_REQUEST_SIGNING_SECRET` | 空 | **必填**；与 gateway 相同的请求签名共享密钥，缺失时商户路由 503 |
 | `VITE_API_BASE` | 空（同源相对 `/api`） | **构建期**变量；仅在 BFF 与前端确实跨源部署时显式设置 |
 
 ## 许可证

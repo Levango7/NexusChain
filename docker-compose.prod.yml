@@ -402,6 +402,10 @@ services:
       - NEXUS_RPC_URL=http://nexus-core:19585/rpc
       # 由生产 secret 注入，与 core 的 localonly/incubate token 配置对应
       - NEXUS_RPC_TOKEN=${NEXUS_RPC_TOKEN:?prod 必需：由 core JWT 配置签发的 RPC JWT}
+      # 商户/审批控制台经 Explorer BFF 同源代理，浏览器不需要跨源直达内部服务。
+      - NEXUS_GATEWAY_URL=http://nexus-gateway:8080
+      - NEXUS_WALLET_URL=http://nexus-wallet-service:8083
+      - NEXUS_REQUEST_SIGNING_SECRET=${NEXUS_REQUEST_SIGNING_SECRET:?prod 必需：与 nexus-gateway 相同的请求签名密钥}
     depends_on:
       nexus-core:
         condition: service_healthy

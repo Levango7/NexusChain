@@ -308,7 +308,8 @@ const WithdrawalApprovalsPage: React.FC = () => {
                 </label>
                 <input
                   id="wallet-base"
-                  type="url"
+                  type="text"
+                  inputMode="url"
                   value={draftBase}
                   onChange={(e) => setDraftBase(e.target.value)}
                   placeholder={DEFAULT_WALLET_BASE}

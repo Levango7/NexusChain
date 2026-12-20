@@ -361,3 +361,36 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
   远端 run；无法读取 GitHub 分支保护实际 required 清单；未逐行审 bridge/consortium/L2/ZK/
   MPC-engine 内部（按产品范围排除）；未验证 license 法务结论。
 - 因此报告中的“可用/不可用”结论是静态+局部验证，不是生产安全认证。
+
+## 9. 后续整改进展
+
+### 9.1 第二批：商户/审批控制台同源 BFF 与凭据校验（2026-12-20）
+
+- **B1 入口/签名模型部分解决**：浏览器不再用商户 `apiSecret` 充当 gateway HMAC 密钥。
+  `/orchestration`、`/fund` 的只读请求改为浏览器 → 同源 Explorer BFF → gateway：
+  BFF 先用新增的 `POST /api/v1/auth/merchant/verify` 校验 API Key/Secret（Secret 与库内
+  SHA-256 哈希做常量时间比较），再用服务端 `NEXUS_REQUEST_SIGNING_SECRET` 对允许列表内的
+  gateway 端点代签 v2 canonical；浏览器不再发送 Timestamp/Nonce/Signature，也不再需要
+  `VITE_GATEWAY_BASE` 或 gateway CORS。
+- **钱包页面同源化**：BFF 新增固定上游的 `/api/wallet/**` 代理，仅放行
+  `/api/v1/wallet/**` 且原样转发 `Authorization: Bearer`；前端默认 wallet base 从
+  `http://localhost:8083` 改为 `/api/wallet`，连接表单改为文本输入（相对地址可用）。
+  这解决远程部署的 localhost 与 wallet-service 无 CORS 的阻断，不再依赖浏览器预检。
+- **部署接线**：`docker-compose.yml`、`docker-compose.prod.yml` 为 explorer 注入
+  `NEXUS_GATEWAY_URL` / `NEXUS_WALLET_URL` / `NEXUS_REQUEST_SIGNING_SECRET`；dev gateway
+  补显式 dev-only 签名密钥。Explorer Helm 子 chart 与 `deploy/k8s/28-explorer.yml` 增加同源
+  上游与服务端代签密钥引用；prod/staging 指向既有 `nexus-secrets` 的
+  `NEXUS_REQUEST_SIGNING_SECRET`（optional，缺失时商户路由 503，不阻断链浏览）。
+  README 配置表与安全边界同步。
+- **验证**：BFF `typecheck` + `lint` 通过，新的真实 HTTP 测试共
+  **13 tests / 13 pass**（含新增的 5 个代理用例）；网关 `MerchantApiKeyLookupTest` 2/2、
+  `V2ApiIntegrationTest` 19/19 全过（含 BFF 凭据校验的 204/401 回归）。Explorer 前端
+  **25 文件 / 236 用例**分两批全过（23 文件/198 例 + 2 个重文件单独 38 例），Prettier/ESLint
+  通过，`build`、`verify:build`、对比度 70 组通过。本机夹并发压力下一次性 `npm run check`
+  的两个 Vitest fork worker 启动超时属于环境波动；同一两份文件用 `--maxWorkers=1` 即全过，
+  并非断言失败。Helm `lint`、`template`（默认与 prod overlay）通过；kubeconform 因拉取
+  schema 网络被重置未完成。
+- **仍未解决（保持报告前文阻断结论）**：公开回调/QR 的鉴权白名单与回调路由（B3）、
+  支付状态机/回调 Outbox（B2）、清分持久化（B4）、ChainConnector 跨进程状态（B5）、
+  幂等与路由（B6/B7）、退款/对账（B8/B9）、审批角色/队列（B10）、多副本 replay（B11），
+  以及测试/CI/交付门禁。BFF 只代理控制台只读网关端点，写操作仍不经过它。

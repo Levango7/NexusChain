@@ -30,6 +30,16 @@ service:
 #    跨命名空间或独立部署 core 时显式指定。
 rpcUrl: ""
 
+# -- BFF 的 gateway / wallet-service 内部地址；留空按命名空间推导
+gatewayUrl: ""
+walletUrl: ""
+
+# -- 商户控制台代签密钥：引用外部 Secret 中的 NEXUS_REQUEST_SIGNING_SECRET
+#    留空时商户控制台 API 返回 503（其余链浏览仍可用）；不得把明文写入 values。
+gatewaySigningSecretName: nexus-secrets
+gatewaySigningSecretKey: NEXUS_REQUEST_SIGNING_SECRET
+gatewaySigningSecretOptional: true
+
 # -- CORS 白名单（逗号分隔）。同源托管部署（本 chart 口径：BFF 同时提供页面与
 #    /api/**）无需配置；仅当把前端拆到独立域名时才需要。
 corsAllowedOrigins: ""

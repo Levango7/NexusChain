@@ -58,6 +58,7 @@ class V2ApiIntegrationTest {
     private Tracer tracer;
 
     private static String apiKey;
+    private static String apiSecret;
     private static Long merchantId;
     private static Long order1Id;
     private static Long order2Id;
@@ -133,9 +134,11 @@ class V2ApiIntegrationTest {
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.apiKey").exists())
                 .andReturn();
-        apiKey = keyResult.getResponse().getContentAsString()
-                .replaceAll(".*\"apiKey\":\"([^\"]+)\".*", "$1");
+        JsonNode keyJson = objectMapper.readTree(keyResult.getResponse().getContentAsString());
+        apiKey = keyJson.get("apiKey").asText();
+        apiSecret = keyJson.get("secret").asText();
         assertNotNull(apiKey);
+        assertNotNull(apiSecret);
     }
 
     @Test
@@ -365,5 +368,27 @@ class V2ApiIntegrationTest {
                     .andExpect(jsonPath("$.error.code").value("BAD_REQUEST"))
                     .andExpect(jsonPath("$.error.details.field").value("amount"));
         }
+    }
+
+    @Test
+    @Order(19)
+    @DisplayName("BFF 凭据校验端点 - 正确 API key/secret → 204，错误 secret/缺 key → 401")
+    void merchantCredentialVerificationForBff() throws Exception {
+        mockMvc.perform(post("/api/v1/auth/merchant/verify")
+                        .header("X-NexusChain-ApiKey", apiKey)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"apiSecret\":\"" + apiSecret + "\"}"))
+                .andExpect(status().isNoContent());
+
+        mockMvc.perform(post("/api/v1/auth/merchant/verify")
+                        .header("X-NexusChain-ApiKey", apiKey)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"apiSecret\":\"wrong-secret\"}"))
+                .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(post("/api/v1/auth/merchant/verify")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"apiSecret\":\"" + apiSecret + "\"}"))
+                .andExpect(status().isUnauthorized());
     }
 }
