@@ -3,6 +3,7 @@ package org.nexus.gateway.orchestration.service;
 import org.nexus.analytics.event.PaymentCompletedEvent;
 import org.nexus.gateway.orchestration.model.OrchPaymentStatus;
 import org.nexus.gateway.orchestration.model.OrchestratedPayment;
+import org.nexus.gateway.orchestration.outbox.PaymentCompletionOutboxService;
 import org.nexus.gateway.orchestration.repository.OrchestratedPaymentRepository;
 import org.nexus.gateway.orchestration.settlement.ChainSettlementConfirmationService;
 import org.slf4j.Logger;
@@ -40,6 +41,7 @@ public class PaymentCallbackService {
     private final OrchestrationWebhookDispatcher webhookDispatcher;
     private final ApplicationEventPublisher applicationEventPublisher;
     private final ChainSettlementConfirmationService settlementConfirmationService;
+    private PaymentCompletionOutboxService completionOutboxService;
 
     /** One-arg constructor kept for direct construction in legacy tests. */
     public PaymentCallbackService(OrchestratedPaymentRepository paymentRepository) {
@@ -65,6 +67,11 @@ public class PaymentCallbackService {
         this.webhookDispatcher = webhookDispatcher;
         this.applicationEventPublisher = applicationEventPublisher;
         this.settlementConfirmationService = settlementConfirmationService;
+    }
+
+    @Autowired(required = false)
+    public void setCompletionOutboxService(PaymentCompletionOutboxService completionOutboxService) {
+        this.completionOutboxService = completionOutboxService;
     }
 
     /**
@@ -117,6 +124,11 @@ public class PaymentCallbackService {
 
         final boolean newlySucceeded = to == OrchPaymentStatus.SUCCEEDED;
         OrchestratedPayment saved = paymentRepository.save(current);
+        if (newlySucceeded && completionOutboxService != null) {
+            // Same transaction as the status change: commit of SUCCEEDED and the
+            // durable completion event are atomic. A crash afterwards cannot lose clearing.
+            completionOutboxService.enqueue(saved);
+        }
         afterCommit(() -> sideEffectsAfterCommit(saved, newlySucceeded));
         return saved;
     }
@@ -177,6 +189,16 @@ public class PaymentCallbackService {
             }
         }
         if (!newlySucceeded) {
+            return;
+        }
+        if (completionOutboxService != null) {
+            try {
+                completionOutboxService.dispatchNow(payment.getId());
+            } catch (RuntimeException e) {
+                // The row is already committed PENDING; the scheduled publisher retries it.
+                log.warn("Immediate completion outbox dispatch failed for payment {}: {}",
+                        payment.getId(), e.getMessage());
+            }
             return;
         }
         publishPaymentCompleted(payment);

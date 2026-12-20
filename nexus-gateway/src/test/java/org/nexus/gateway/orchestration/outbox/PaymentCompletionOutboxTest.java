@@ -1,0 +1,132 @@
+package org.nexus.gateway.orchestration.outbox;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.nexus.analytics.event.PaymentCompletedEvent;
+import org.nexus.gateway.orchestration.model.OrchPaymentStatus;
+import org.nexus.gateway.orchestration.model.OrchestratedPayment;
+import org.nexus.gateway.orchestration.settlement.ChainSettlementConfirmationService;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.context.ApplicationEventPublisher;
+
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.util.Optional;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+
+class PaymentCompletionOutboxTest {
+
+    private final ObjectMapper mapper = new ObjectMapper().registerModule(new JavaTimeModule());
+
+    private static OrchestratedPayment payment() {
+        OrchestratedPayment p = new OrchestratedPayment();
+        p.setId("pay_outbox_1");
+        p.setMerchantId(7L);
+        p.setAmount(12345L);
+        p.setCurrency("USD");
+        p.setConnectorId("wechat");
+        p.setTransactionHash("0xTx");
+        p.setPayerAddress("0xpayer");
+        p.setPayeeAddress("0xpayee");
+        p.setStatus(OrchPaymentStatus.SUCCEEDED);
+        p.setCreatedAt(Instant.now());
+        p.setLatencyMs(21L);
+        p.setCostBps(9);
+        return p;
+    }
+
+    @Test
+    void enqueueSerialisesAllCompletionFieldsForLaterReplay() throws Exception {
+        PaymentCompletionOutboxRepository repository = mock(PaymentCompletionOutboxRepository.class);
+        PaymentCompletionOutboxDispatcher dispatcher = mock(PaymentCompletionOutboxDispatcher.class);
+        when(repository.insertIgnore(anyString(), anyString(), anyString(), anyString(), any(), any()))
+                .thenReturn(1);
+        PaymentCompletionOutboxService service = new PaymentCompletionOutboxService(repository, dispatcher);
+
+        service.enqueue(payment());
+
+        ArgumentCaptor<String> payload = ArgumentCaptor.forClass(String.class);
+        verify(repository).insertIgnore(eq("pay_outbox_1"), eq("PAYMENT_COMPLETED"),
+                payload.capture(), eq("PENDING"), any(), any());
+        PaymentCompletionPayload decoded = mapper.readValue(payload.getValue(), PaymentCompletionPayload.class);
+        assertEquals("pay_outbox_1", decoded.orchestrationPaymentId);
+        assertEquals((long) "pay_outbox_1".hashCode(), decoded.paymentId);
+        assertEquals(0, new BigDecimal("12345").compareTo(decoded.amount));
+        assertEquals("USD", decoded.currency);
+        assertEquals("wechat", decoded.connector);
+        assertEquals("0xTx", decoded.chainTxHash);
+        assertEquals("0xpayee", decoded.payeeAddress);
+        assertEquals(21L, decoded.latencyMs);
+        assertEquals(9, decoded.costBps);
+    }
+
+    @Test
+    void dispatchPublishesCompletionInTransactionAndMarksSent() throws Exception {
+        PaymentCompletionOutboxRepository repository = mock(PaymentCompletionOutboxRepository.class);
+        ApplicationEventPublisher publisher = mock(ApplicationEventPublisher.class);
+        @SuppressWarnings("unchecked")
+        ObjectProvider<ChainSettlementConfirmationService> confirmationProvider = mock(ObjectProvider.class);
+        ChainSettlementConfirmationService confirmation = mock(ChainSettlementConfirmationService.class);
+        when(confirmationProvider.getIfAvailable()).thenReturn(confirmation);
+        PaymentCompletionOutboxDispatcher dispatcher =
+                new PaymentCompletionOutboxDispatcher(repository, publisher, confirmationProvider);
+
+        PaymentCompletionPayload payload = new PaymentCompletionPayload();
+        payload.orchestrationPaymentId = "pay_outbox_1";
+        payload.paymentId = (long) "pay_outbox_1".hashCode();
+        payload.amount = BigDecimal.valueOf(12345L);
+        payload.currency = "USD";
+        payload.connector = "wechat";
+        payload.merchantId = 7L;
+        payload.chainTxHash = "0xTx";
+        payload.payerAddress = "0xpayer";
+        payload.payeeAddress = "0xpayee";
+        payload.occurredAt = Instant.now();
+        payload.latencyMs = 21L;
+        payload.costBps = 9;
+        PaymentCompletionOutbox row = new PaymentCompletionOutbox();
+        row.setId(1L);
+        row.setPaymentId("pay_outbox_1");
+        row.setEventType("PAYMENT_COMPLETED");
+        row.setPayload(mapper.writeValueAsString(payload));
+        row.setStatus("PENDING");
+        when(repository.findByIdForUpdate(1L)).thenReturn(Optional.of(row));
+        when(repository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        dispatcher.dispatchOne(1L);
+
+        ArgumentCaptor<PaymentCompletedEvent> eventCaptor = ArgumentCaptor.forClass(PaymentCompletedEvent.class);
+        verify(publisher).publishEvent(eventCaptor.capture());
+        PaymentCompletedEvent event = eventCaptor.getValue();
+        assertEquals(payload.paymentId, event.getPaymentId());
+        assertEquals(0, new BigDecimal("12345").compareTo(event.getAmount()));
+        assertEquals("wechat", event.getConnector());
+        verify(confirmation).initiateConfirmation("pay_outbox_1", "0xTx");
+        assertEquals("SENT", row.getStatus());
+        assertNotNull(row.getSentAt());
+    }
+
+    @Test
+    void alreadySentRowIsNotRepublished() {
+        PaymentCompletionOutboxRepository repository = mock(PaymentCompletionOutboxRepository.class);
+        ApplicationEventPublisher publisher = mock(ApplicationEventPublisher.class);
+        @SuppressWarnings("unchecked")
+        ObjectProvider<ChainSettlementConfirmationService> confirmationProvider = mock(ObjectProvider.class);
+        PaymentCompletionOutboxDispatcher dispatcher =
+                new PaymentCompletionOutboxDispatcher(repository, publisher, confirmationProvider);
+        PaymentCompletionOutbox row = new PaymentCompletionOutbox();
+        row.setId(2L);
+        row.setStatus("SENT");
+        when(repository.findByIdForUpdate(2L)).thenReturn(Optional.of(row));
+
+        dispatcher.dispatchOne(2L);
+
+        verify(publisher, never()).publishEvent(any());
+        verify(repository, never()).save(any());
+    }
+}

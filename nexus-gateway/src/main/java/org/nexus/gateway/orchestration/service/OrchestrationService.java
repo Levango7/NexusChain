@@ -5,6 +5,7 @@ import org.nexus.gateway.orchestration.metrics.ConnectorInflightMetrics;
 import org.nexus.gateway.orchestration.connector.*;
 import org.nexus.gateway.orchestration.model.OrchPaymentStatus;
 import org.nexus.gateway.orchestration.model.OrchestratedPayment;
+import org.nexus.gateway.orchestration.outbox.PaymentCompletionOutboxService;
 import org.nexus.gateway.orchestration.repository.OrchestratedPaymentRepository;
 import org.nexus.gateway.orchestration.routing.RoutingContext;
 import org.nexus.gateway.orchestration.routing.RoutingDecision;
@@ -88,6 +89,9 @@ public class OrchestrationService {
      */
     private PaymentCallbackService paymentCallbackService;
 
+    /** Optional durable completion outbox (Spring-production path). */
+    private PaymentCompletionOutboxService completionOutboxService;
+
     @Autowired
     public OrchestrationService(OrchestratedPaymentRepository repo,
                                 RoutingEngine routingEngine,
@@ -120,6 +124,11 @@ public class OrchestrationService {
     @Autowired(required = false)
     public void setPaymentCallbackService(PaymentCallbackService paymentCallbackService) {
         this.paymentCallbackService = paymentCallbackService;
+    }
+
+    @Autowired(required = false)
+    public void setCompletionOutboxService(PaymentCompletionOutboxService completionOutboxService) {
+        this.completionOutboxService = completionOutboxService;
     }
 
     /**
@@ -430,12 +439,37 @@ public class OrchestrationService {
                         // Only a confirmed SUCCEEDED result is completion. PROCESSING means
                         // the PSP accepted the request but the payer has not paid yet;
                         // publishing here used to create clearing orders for unpaid payments.
+                        boolean completionHandledByOutbox = false;
                         if (result.getStatus() == PaymentStatus.SUCCEEDED) {
-                            publishPaymentCompleted(payment, result.getTransactionHash(),
-                                    result.getLatencyMs(), result.getCostBps());
+                            if (completionOutboxService != null) {
+                                try {
+                                    // Persisted payment already has id/txHash/addresses. The
+                                    // outbox row makes the completion retryable after commit;
+                                    // the idempotent scheduler still covers a crash after here.
+                                    completionOutboxService.enqueue(payment);
+                                    completionHandledByOutbox = true;
+                                    try {
+                                        completionOutboxService.dispatchNow(payment.getId());
+                                    } catch (RuntimeException dispatchError) {
+                                        log.warn("Immediate completion outbox dispatch failed for {}: {}",
+                                                paymentId, dispatchError.getMessage());
+                                    }
+                                } catch (RuntimeException outboxError) {
+                                    log.warn("Completion outbox enqueue failed for {}, falling back to direct event: {}",
+                                            paymentId, outboxError.getMessage());
+                                }
+                            }
+                            if (!completionHandledByOutbox) {
+                                publishPaymentCompleted(payment, result.getTransactionHash(),
+                                        result.getLatencyMs(), result.getCostBps());
+                            }
                         }
-                        // 链上 txHash 非空才触发：法币渠道无链上交易，fail-closed 口径不变
-                        initiateSettlementConfirmation(paymentId, result.getTransactionHash());
+                        // 链上 txHash 非空才触发：法币渠道无链上交易，fail-closed 口径不变。
+                        // When the outbox handled completion, its dispatcher performs this
+                        // idempotent confirmation so the direct path must not duplicate it.
+                        if (!completionHandledByOutbox) {
+                            initiateSettlementConfirmation(paymentId, result.getTransactionHash());
+                        }
                         rootSpan.attr("payment.connector.id", connector.getId())
                                 .attr("payment.status", payment.getStatus().name())
                                 .attr("payment.connector.latency_ms", result.getLatencyMs())

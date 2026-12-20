@@ -52,6 +52,9 @@ class V2ApiIntegrationTest {
     @Autowired
     private ObjectMapper objectMapper;
 
+    @Autowired
+    private org.nexus.gateway.orchestration.outbox.PaymentCompletionOutboxRepository completionOutboxRepository;
+
     // Spring Boot 4.0.8 升级修复：测试上下文未启用 tracing autoconfigure，
     // PaymentServiceImpl 等构造函数需要 Tracer bean，用 @MockitoBean 提供 mock。
     @MockitoBean
@@ -390,5 +393,23 @@ class V2ApiIntegrationTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"apiSecret\":\"" + apiSecret + "\"}"))
                 .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    @Order(20)
+    @DisplayName("支付完成 Outbox 表可持久化，重复入队被唯一键幂等忽略")
+    @org.springframework.transaction.annotation.Transactional
+    void paymentCompletionOutboxInsertIsIdempotent() {
+        String paymentId = "it_outbox_" + System.nanoTime();
+        java.time.LocalDateTime now = java.time.LocalDateTime.now();
+        int first = completionOutboxRepository.insertIgnore(paymentId, "PAYMENT_COMPLETED",
+                "{}", "SENT", now, now);
+        int second = completionOutboxRepository.insertIgnore(paymentId, "PAYMENT_COMPLETED",
+                "{}", "SENT", now, now);
+        var row = completionOutboxRepository.findByPaymentIdAndEventType(paymentId, "PAYMENT_COMPLETED");
+        assertTrue(row.isPresent());
+        assertEquals(1, first);
+        assertEquals(0, second);
+        completionOutboxRepository.deleteById(row.get().getId());
     }
 }

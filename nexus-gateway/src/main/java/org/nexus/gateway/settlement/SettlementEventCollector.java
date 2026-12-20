@@ -83,6 +83,13 @@ public class SettlementEventCollector {
         if (event == null) {
             return;
         }
+        if (clearingOrderRepository != null
+                && event.getPaymentId() != null
+                && clearingOrderRepository.existsByPaymentId(event.getPaymentId())) {
+            log.info("Duplicate PaymentCompletedEvent ignored (clearing order already exists): paymentId={}",
+                    event.getPaymentId());
+            return;
+        }
         ClearingOrder order = mapToClearingOrder(event);
         if (clearingOrderRepository != null) {
             clearingOrderRepository.save(order);

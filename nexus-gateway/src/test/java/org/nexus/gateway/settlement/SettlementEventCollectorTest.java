@@ -170,4 +170,17 @@ class SettlementEventCollectorTest {
         assertEquals(ClearingOrder.OrderStatus.PENDING, order.getStatus());
         verify(repository, never()).saveAll(anyList());
     }
+
+    @Test
+    void duplicateCompletionEventIsIgnoredByPersistentPaymentId() {
+        ClearingOrderRepository repository = mock(ClearingOrderRepository.class);
+        when(repository.existsByPaymentId(1L)).thenReturn(true);
+        SettlementEventCollector dbCollector = new SettlementEventCollector(repository, null);
+
+        dbCollector.onPaymentCompleted(event(1L, new BigDecimal("10"), 100L, "h1", "ETH", 10L, 1, "A", "B"));
+
+        verify(repository).existsByPaymentId(1L);
+        verify(repository, never()).save(any());
+        assertTrue(dbCollector.drainStaging().isEmpty());
+    }
 }

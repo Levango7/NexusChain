@@ -490,14 +490,37 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
 - 推送分支 `fix/product-audit-20261220`；本轮各批都独立验证、提交并推送，
   收尾文档提交紧随 `d6341b67`。
 
+### 9.8 第七批：支付完成事件的持久 Outbox（2026-12-21）
+
+- 新增迁移 `V117__payment_completion_outbox.sql` 与 `payment_completion_outbox`
+  实体/Repository/Dispatcher/Service/Publisher（ShedLock 每 2s 扫描，最多 50 条/轮）。
+- **回调/轮询状态迁移**：`PaymentCallbackService.save()` 在把支付改为 SUCCEEDED 的同一个
+  DB 事务内 `INSERT IGNORE` 一条 PENDING 完成事件；事务提交后立即尝试 dispatch，失败或
+  崩溃则留在 PENDING 由调度器重试（指数退避，`max-attempts` 默认 10，达到后 FAILED
+  等人工）。Dispatcher 锁住 outbox 行，在**同一事务**发布 `PaymentCompletedEvent`
+  （清分/分析同步监听器）并调用幂等结算确认，最后才标记 SENT；崩溃会整体回滚后重放。
+- **消费幂等**：`SettlementEventCollector` 在 DB 模式先按 paymentId
+  `existsByPaymentId`，重复事件不会重复建清分单；结算确认/分析消费者按自身幂等语义。
+- **创建同步 SUCCEEDED 路径**：`OrchestrationService` 在 persist 之后、直接发事件之前也
+  写入 outbox 并立即 dispatch；写入失败才回退旧的进程内事件（不掩盖失败）。**该方法
+  的 enqueue 在 persist 事务之后，因此“支付行已提交但 enqueue 前崩溃”的窗口仍在**；
+  只有状态迁移的 outbox 写入是真正同事务。
+- **验证**：`PaymentCompletionOutboxTest` 3/3（序列化字段、同事务发布+确认+SENT、
+  已 SENT 不重发）、`PaymentCallbackServiceTest` 6/6、`SettlementEventCollectorTest`
+  10/10、`OrchestrationServiceTest` 40/40；`V2ApiIntegrationTest` **20/20**（新增
+  outbox 表 native insert-ignore 持久化/唯一键幂等测试，修复了直接调用 native query
+  需事务的测试设置）。BUILD SUCCESSFUL。
+- **仍未覆盖**：webhook 派发仍是 afterCommit 尽力而为、不在 outbox 内；达到 FAILED 的
+  outbox 没有运维查询/重放入口；不能宣称全系统 exactly-once。
+
 ## 10. 本轮收尾时仍存在的发布阻断（不能说“已经全部解决”）
 
 以下不是遗漏的小修，而是仍需要架构/数据模型决策或跨服务改造；本批不能把它们标成完成：
 
-1. **完成事件仍非事务性 Outbox（B2 残留）**：状态迁移现在有 DB 行锁和 after-commit
-   副作用，但 `PaymentCompletedEvent` 仍是进程内 Spring Event；DB 提交后、事件发布或
-   清分落库前进程崩溃，支付成功可能没有清分订单。需要与支付状态同事务写入的持久
-   outbox 与幂等消费者。
+1. **Outbox 已落地但仍有边界（B2 残留）**：回调/轮询的状态迁移已与持久 outbox 同事务，
+   并由幂等 scheduler 重放；但创建同步 SUCCEEDED 路径是在 persist 之后才 enqueue
+   （仍有小崩溃窗口），webhook 仍是 afterCommit 进程内派发，FAILED outbox 缺运维重放
+   入口；全系统 exactly-once 仍未成立。
 2. **调用渠道前没有持久 reservation（B6 残留）**：正常 Redis 路径和 TTL 过期后的
    顺序重试已修，但 Redis 完全丢失且并发请求同时越过 `tryClaim` 时，DB 唯一约束只能在
    渠道返回后拒绝，无法阻止两次外部调用。需要渠道前 DB 占位（IN_PROGRESS）状态机。
@@ -522,5 +545,6 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
    测试/版本门禁；交付脚本已对显式请求的 jar/镜像缺项 exit 3，但仍需要真实镜像/ jar
    才能验证完整包；SDK 的 `broadcast()` 未注册 RPC、部分文档计数/版本漂移未全部清理。
 
-因此结论仍然是：**本轮把控制台、真实回调入口、状态/清分/幂等/路由/审批的核心错误语义
-改对了，并有回归证明；但在完成上述 1–6 前，不应开启真实资金结算或宣称生产可用。**
+因此结论仍然是：**本轮把控制台、真实回调入口、状态/清分/幂等/路由/审批以及完成事件
+Outbox 的核心错误语义改对了，并有回归证明；但在完成上述剩余发布阻断前，不应开启
+真实资金结算或宣称生产可用。**
