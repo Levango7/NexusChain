@@ -780,6 +780,28 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
   没有退款人工处置入口、没有告警指标，也还没有自动发现/排队这些人工候选的只读运维
   列表；审计日志目前仅应用 WARN，不是不可篡改审计表。
 
+### 9.23 第二十一批：审批台按 JWT 角色显示动作（2026-12-21）
+
+- 新增前端 `decodeWalletRoles(jwt)`：解析 wallet JWT payload 中的 `roles`（或
+  `role`）claim，兼容逗号字符串/数组，去掉 `ROLE_` 前缀并规范化大小写；缺失、非法
+  或无法解析时返回 null。**它只用于按钮可见性，JWT 签名未验签，服务端
+  `@PreAuthorize` 仍是授权边界。**
+- `WithdrawalApprovalsPage`：
+  - 仅 roles 包含 `APPROVER` 时显示 PENDING 的“批准/拒绝”按钮；APPROVER-only 不再
+    看到“执行/已满足审批门槛”；
+  - 仅 roles 包含 `OPERATOR` 时显示 APPROVED/AWAITING_APPROVAL 的“执行”入口及二次确认；
+    OPERATOR-only 不再看到“批准/拒绝”；
+  - roles 无法解析时默认不显示审批/执行动作（fail-closed 的 UI 展示），避免向无角色
+    token 暗示可操作；现有 401/403 错误与重新配置指引不变。
+- **验证**：`WithdrawalApprovalsPage.test.tsx` **35/35**（新增 APPROVER-only 不显示执行、
+  OPERATOR-only 不显示批准/拒绝但显示执行、无效 JWT 不显示任何动作；既有余额 403
+  测试改为显式 APPROVER-only 并继续保留队列/批准按钮）；Prettier 通过；
+  `npm run lint --workspace @nexus/explorer-frontend` 0 errors（仅既有 2 个无关 warning）；
+  `npm run build --workspace @nexus/explorer-frontend` 通过。
+- **仍未完成**：批准动作仍无独立理由输入（reject 已有 reason）；角色展示依赖 JWT
+  payload 约定，未做统一登录/验签层；后端 execute 只给 OPERATOR、approve/reject 只给
+  APPROVER，ADMIN 不会自动获得两者；执行中订单仍需运维恢复流程。
+
 ## 10. 本轮收尾时仍存在的发布阻断（不能说“已经全部解决”）
 
 以下不是遗漏的小修，而是仍需要架构/数据模型决策或跨服务改造；本批不能把它们标成完成：
@@ -816,9 +838,11 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
    本地/单测模式仍用进程内 Map；gateway 的 prod compose 已补 Redis replay store，两者
    仍需部署时确认 Redis 可达、告警与容量；api-gateway 当前 prod compose 不发布。
 8. **审批 UI 安全余量（B10 残留）**：执行链上广播已有二次确认 Modal（展示金额/币种/
-   地址与不可撤销警告）；但 APPROVER-only 用户仍能看到“执行”按钮，点击会得到 403
-   （队列仍保留，不再清空），未做按角色隐藏/显示能力；审批动作无独立理由输入。后端
-   执行 EXECUTING 重试仍拒绝（安全），需运维走恢复任务。
+   地址与不可撤销警告）；前端已按 JWT roles 仅向 APPROVER 显示批准/拒绝、仅向 OPERATOR
+   显示执行，roles 无法解析时默认隐藏所有动作（JWT payload 未验签，仅作展示，后端
+   `@PreAuthorize` 仍是授权边界）；仍未解决：批准动作无独立理由输入、未统一登录验签；
+   APPROVER/OPERATOR 服务端角色仍互斥（ADMIN 不自动拥有）；后端执行 EXECUTING 重试
+   仍拒绝（安全），需运维走恢复任务。
 9. **发布/供应链仍有边界（§5 残留）**：release.yml 已加 `release-preflight`
    （tag 必须来自 master、tag==版本、版本检查、核心四模块单测）再 build/push，但尚未
    在 GitHub runner 实跑；不含全量 CI 门禁；交付脚本已对显式请求的 jar/镜像缺项 exit 3，

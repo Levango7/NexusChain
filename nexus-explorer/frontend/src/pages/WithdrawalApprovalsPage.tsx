@@ -13,6 +13,7 @@ import {
 import { useTranslation } from "react-i18next";
 import { Button, Card, Modal, Badge, Loading, type BadgeTone } from "../components/ui";
 import { PageHeader } from "../components/layout/PageHeader";
+import { decodeWalletRoles } from "../utils/walletRoles";
 import {
   loadWalletConnection,
   saveWalletConnection,
@@ -84,6 +85,9 @@ const WithdrawalApprovalsPage: React.FC = () => {
   const isFirstLoad = useRef(true);
 
   const configured = isWalletConfigured(conn);
+  const roles = decodeWalletRoles(conn.jwt);
+  const canApprove = roles?.includes("APPROVER") ?? false;
+  const canExecute = roles?.includes("OPERATOR") ?? false;
 
   /** 把 WalletApiError 翻译成用户能理解的三类错误。 */
   const describeError = useCallback(
@@ -453,7 +457,7 @@ const WithdrawalApprovalsPage: React.FC = () => {
                         )}
                       </div>
 
-                      {it.status === "PENDING" && (
+                      {canApprove && it.status === "PENDING" && (
                         <div className="flex items-center gap-2 shrink-0">
                           <Button
                             variant="primary"
@@ -484,20 +488,21 @@ const WithdrawalApprovalsPage: React.FC = () => {
                     </div>
 
                     {/* 已获批准（或执行中/执行完）时，给出"执行"入口 */}
-                    {(it.status === "APPROVED" || it.status === "AWAITING_APPROVAL") && (
-                      <div className="mt-3 pt-3 border-t border-border flex items-center justify-between gap-3">
-                        <span className="text-xs text-muted">{t("approvals.executeHint")}</span>
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          leadingIcon={<PlayCircle size={14} />}
-                          loading={busy}
-                          onClick={() => setExecuteTarget(it)}
-                        >
-                          {t("approvals.execute")}
-                        </Button>
-                      </div>
-                    )}
+                    {canExecute &&
+                      (it.status === "APPROVED" || it.status === "AWAITING_APPROVAL") && (
+                        <div className="mt-3 pt-3 border-t border-border flex items-center justify-between gap-3">
+                          <span className="text-xs text-muted">{t("approvals.executeHint")}</span>
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            leadingIcon={<PlayCircle size={14} />}
+                            loading={busy}
+                            onClick={() => setExecuteTarget(it)}
+                          >
+                            {t("approvals.execute")}
+                          </Button>
+                        </div>
+                      )}
 
                     {it.chainTxHash && (
                       <div className="mt-2 text-xs text-muted font-mono break-all">

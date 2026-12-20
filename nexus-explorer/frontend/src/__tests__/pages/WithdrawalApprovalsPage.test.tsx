@@ -79,6 +79,13 @@ function req(over: Partial<WithdrawalRequestDto> = {}): WithdrawalRequestDto {
   };
 }
 
+/** 构造带 roles claim 的测试 JWT（仅用于前端角色可见性，非真实签名）。 */
+function tokenWithRoles(...roles: string[]): string {
+  const header = window.btoa(JSON.stringify({ alg: "none", typ: "JWT" }));
+  const payload = window.btoa(JSON.stringify({ sub: "tester", roles: roles.join(",") }));
+  return `${header}.${payload}.sig`;
+}
+
 /** 让三个读取端点都成功返回。 */
 function stubReads(
   pending: WithdrawalRequestDto[] = [],
@@ -116,7 +123,7 @@ async function renderPage() {
 
 beforeEach(() => {
   window.sessionStorage.clear();
-  window.sessionStorage.setItem(JWT_KEY, "tok");
+  window.sessionStorage.setItem(JWT_KEY, tokenWithRoles("OPERATOR", "APPROVER"));
   window.sessionStorage.setItem(BASE_KEY, "http://localhost:8083");
   vi.clearAllMocks();
 });
@@ -486,6 +493,7 @@ describe("断开连接", () => {
 
 describe("通用健壮性", () => {
   it("APPROVER-only JWT 在余额 403 时仍保留审批队列（不被连带清空）", async () => {
+    window.sessionStorage.setItem(JWT_KEY, tokenWithRoles("APPROVER"));
     const { WalletApiError } = await import("../../api/wallet");
     m.listPendingWithdrawals.mockResolvedValue([req()]);
     m.getCustodyBalance.mockRejectedValue(new WalletApiError(403, "Forbidden"));
@@ -502,6 +510,51 @@ describe("通用健壮性", () => {
     });
     expect(screen.getByRole("button", { name: "批准" })).toBeEnabled();
     expect(screen.queryByText("当前没有待审批的提现")).not.toBeInTheDocument();
+  });
+
+  it("APPROVER-only JWT 不显示执行入口", async () => {
+    window.sessionStorage.setItem(JWT_KEY, tokenWithRoles("APPROVER"));
+    stubReads([req({ status: "APPROVED", requestId: "r-appr" })]);
+
+    await renderPage();
+
+    await waitFor(() => {
+      expect(screen.getByText("APPROVED")).toBeInTheDocument();
+    });
+    expect(screen.queryByRole("button", { name: "执行" })).not.toBeInTheDocument();
+  });
+
+  it("OPERATOR-only JWT 不显示批准/拒绝，只显示执行入口", async () => {
+    window.sessionStorage.setItem(JWT_KEY, tokenWithRoles("OPERATOR"));
+    stubReads([
+      req({ status: "PENDING", requestId: "r-p" }),
+      req({ status: "APPROVED", requestId: "r-a" }),
+    ]);
+
+    await renderPage();
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "执行" })).toBeInTheDocument();
+    });
+    expect(screen.queryByRole("button", { name: "批准" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "拒绝" })).not.toBeInTheDocument();
+  });
+
+  it("无法解析角色声明的 JWT 不显示审批或执行按钮（默认拒绝）", async () => {
+    window.sessionStorage.setItem(JWT_KEY, "tok");
+    stubReads([
+      req({ status: "PENDING", requestId: "r-p" }),
+      req({ status: "APPROVED", requestId: "r-a" }),
+    ]);
+
+    await renderPage();
+
+    await waitFor(() => {
+      expect(screen.getByText("待审批（2 笔）")).toBeInTheDocument();
+    });
+    expect(screen.queryByRole("button", { name: "批准" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "拒绝" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "执行" })).not.toBeInTheDocument();
   });
 
   it("首轮加载显示整页 loading，且不渲染 undefined/null 字面量", async () => {
