@@ -23,3 +23,6 @@ nexus:
     auth:
       legacy-headers-enabled: ${NEX_AUTH_LEGACY_HEADERS:false}
       signature-legacy-enabled: ${NEX_SIGNATURE_LEGACY_ENABLED:false}
+    ratelimit:
+      # Redis 故障时边缘限流不能静默放行（fail-open）；生产改为拒绝，交给运维恢复。
+      fail-closed: ${NEX_RATELIMIT_FAIL_CLOSED:true}

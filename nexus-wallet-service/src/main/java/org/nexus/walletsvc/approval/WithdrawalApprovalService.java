@@ -74,4 +74,11 @@ public interface WithdrawalApprovalService {
      * @return PENDING withdrawal requests ordered by creation time, newest first
      */
     List<WithdrawalRequest> listPending();
+
+    /**
+     * List the console action queue: PENDING, APPROVED, AWAITING_APPROVAL and
+     * EXECUTING. /withdrawal/pending alone disappears an item as soon as it is
+     * approved, which made the execute action unreachable from the UI.
+     */
+    List<WithdrawalRequest> listActionable();
 }

@@ -184,12 +184,16 @@ export async function walletRequest<T>(
 
 // === 端点封装（与 wallet-service 的 12 个端点一一对应，此处只用审批相关的） ===
 
-/** 待审批队列（按创建时间倒序）。 */
+/**
+ * 控制台动作队列（按创建时间倒序）：PENDING / APPROVED / AWAITING_APPROVAL / EXECUTING。
+ * 函数名为兼容旧调用方保留；使用 /withdrawal/queue，避免 APPROVED 从
+ * "pending" 队列消失后执行入口不可达。
+ */
 export function listPendingWithdrawals(
   conn: WalletConnection,
   signal?: AbortSignal,
 ): Promise<WithdrawalRequestDto[]> {
-  return walletRequest<WithdrawalRequestDto[]>(conn, "/api/v1/wallet/withdrawal/pending", {
+  return walletRequest<WithdrawalRequestDto[]>(conn, "/api/v1/wallet/withdrawal/queue", {
     signal,
   });
 }

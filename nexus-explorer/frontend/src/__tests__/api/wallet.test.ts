@@ -156,10 +156,10 @@ describe("端点封装的路径与参数", () => {
     fetchMock.mockResolvedValue(res(200, "[]"));
   });
 
-  it("listPendingWithdrawals 走 /withdrawal/pending", async () => {
+  it("listPendingWithdrawals（兼容名）走 /withdrawal/queue 动作队列", async () => {
     await listPendingWithdrawals(CONN);
     expect(fetchMock.mock.calls[0][0]).toBe(
-      "http://wallet.test:8083/api/v1/wallet/withdrawal/pending",
+      "http://wallet.test:8083/api/v1/wallet/withdrawal/queue",
     );
   });
 

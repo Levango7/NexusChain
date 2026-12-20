@@ -730,6 +730,24 @@ class DefaultWithdrawalApprovalServiceTest {
         assertNull(service.getRequest(null));
     }
 
+    @Test
+    void listActionable_keepsApprovedRequestsInTheConsoleQueue() {
+        whitelistStore.add(WHITELISTED_ADDR);
+        WithdrawalRequest pending = service.requestWithdrawal(
+                WHITELISTED_ADDR, new BigDecimal("100"), "NEX");
+        WithdrawalRequestEntity entity = requestStore.get(pending.getRequestId());
+        entity.setStatus(WithdrawalRequest.WithdrawalStatus.APPROVED);
+        when(withdrawalRequestRepository.findByStatusInOrderByCreatedAtDesc(
+                org.mockito.ArgumentMatchers.anyList())).thenReturn(List.of(entity));
+
+        List<WithdrawalRequest> queue = service.listActionable();
+
+        assertEquals(1, queue.size());
+        assertEquals(WithdrawalRequest.WithdrawalStatus.APPROVED, queue.get(0).getStatus());
+        verify(withdrawalRequestRepository).findByStatusInOrderByCreatedAtDesc(
+                org.mockito.ArgumentMatchers.anyList());
+    }
+
     /** 契约修正（2026-09-10）：signTransfer 真实响应形状 {statusCode, data, message} 的成功响应构造器。 */
     private static java.util.Map<String, Object> okResp(String txHash) {
         return java.util.Map.of("statusCode", 2000, "data", txHash);

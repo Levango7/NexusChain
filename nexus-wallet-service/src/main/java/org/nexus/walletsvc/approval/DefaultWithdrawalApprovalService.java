@@ -1337,6 +1337,20 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
                 .collect(Collectors.toList());
     }
 
+    @Override
+    public List<WithdrawalRequest> listActionable() {
+        List<WithdrawalRequestEntity> entities = withdrawalRequestRepository
+                .findByStatusInOrderByCreatedAtDesc(List.of(
+                        WithdrawalRequest.WithdrawalStatus.PENDING,
+                        WithdrawalRequest.WithdrawalStatus.APPROVED,
+                        WithdrawalRequest.WithdrawalStatus.AWAITING_APPROVAL,
+                        WithdrawalRequest.WithdrawalStatus.EXECUTING));
+        return entities.stream()
+                .map(entity -> WithdrawalRequestMapper.toDto(
+                        entity, withdrawalApproverRepository.findByRequestId(entity.getRequestId())))
+                .collect(Collectors.toList());
+    }
+
     /** 写审计（旁路：WalletAuditService 自身已吞异常，这里再兜一层，确保主流程不受影响）。 */
     private void audit(String action, WithdrawalRequestEntity entity, String detail) {
         if (walletAuditService == null || entity == null) {

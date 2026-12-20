@@ -286,8 +286,8 @@ describe("白名单核对", () => {
     await waitFor(() => {
       expect(screen.getByText("白名单未知")).toBeInTheDocument();
     });
-    // 队列仍在，审批按钮仍可用（查询失败不等于不能审批）
-    expect(screen.getByRole("button", { name: "批准" })).toBeEnabled();
+    // 白名单未知时不能当作"已加白"批准：fail-closed，队列仍在但批准按钮禁用。
+    expect(screen.getByRole("button", { name: "批准" })).toBeDisabled();
   });
 });
 
@@ -382,9 +382,12 @@ describe("审批动作", () => {
       expect(screen.getByText("已满足审批门槛，可执行链上广播")).toBeInTheDocument();
     });
     expect(screen.getByRole("button", { name: "执行" })).toBeInTheDocument();
+    // APPROVED 已经过了审批阶段：只允许执行，不再显示批准/拒绝。
+    expect(screen.queryByRole("button", { name: "批准" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "拒绝" })).not.toBeInTheDocument();
   });
 
-  it("EXECUTING 也保留执行入口（执行中可以重试广播）", async () => {
+  it("EXECUTING 只可见、不提供重试执行入口（后端会拒绝且可能重复广播）", async () => {
     m.listPendingWithdrawals.mockResolvedValue([req({ status: "EXECUTING", requestId: "r-e" })]);
     m.getCustodyBalance.mockResolvedValue({ hot: "1", cold: "2" } as never);
     m.checkWhitelist.mockResolvedValue({
@@ -394,8 +397,10 @@ describe("审批动作", () => {
     } as never);
     await renderPage();
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: "执行" })).toBeInTheDocument();
+      expect(screen.getByText("EXECUTING")).toBeInTheDocument();
     });
+    expect(screen.queryByRole("button", { name: "执行" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "批准" })).not.toBeInTheDocument();
   });
 });
 
@@ -443,6 +448,25 @@ describe("断开连接", () => {
 });
 
 describe("通用健壮性", () => {
+  it("APPROVER-only JWT 在余额 403 时仍保留审批队列（不被连带清空）", async () => {
+    const { WalletApiError } = await import("../../api/wallet");
+    m.listPendingWithdrawals.mockResolvedValue([req()]);
+    m.getCustodyBalance.mockRejectedValue(new WalletApiError(403, "Forbidden"));
+    m.checkWhitelist.mockResolvedValue({
+      address: "0xpayee0000000000000000000000000000000001",
+      whitelisted: true,
+      firstTimeDelay: false,
+    } as never);
+
+    await renderPage();
+
+    await waitFor(() => {
+      expect(screen.getByText("待审批（1 笔）")).toBeInTheDocument();
+    });
+    expect(screen.getByRole("button", { name: "批准" })).toBeEnabled();
+    expect(screen.queryByText("当前没有待审批的提现")).not.toBeInTheDocument();
+  });
+
   it("首轮加载显示整页 loading，且不渲染 undefined/null 字面量", async () => {
     stubReads([req()]);
     await renderPage();

@@ -429,3 +429,25 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
   `OrchestrationServiceTest` 40 例、`RoutingEngineTest` 19 例，以及 webhook/回调/清分
   相关回归），nexus-settlement **38/38**，nexus-api-gateway **21/21**（白名单回归）。
   API-gateway 测试依赖是在线补全到独立 Gradle home 后执行；不是 `--offline` 的假跳过。
+
+### 9.3 第四批：提现动作队列、审批 fail-closed 与多副本配置（2026-12-20）
+
+- **B10 核心链路已修**：wallet-service 新增 `GET /api/v1/wallet/withdrawal/queue`
+  （APPROVER/OPERATOR 可读），返回 PENDING / APPROVED / AWAITING_APPROVAL / EXECUTING；
+  前端兼容函数 `listPendingWithdrawals` 改走 `/queue`，APPROVED 不再从界面消失，
+  APPROVED/AWAITING_APPROVAL 显示执行入口，EXECUTING 仅可见、不再提供会必然失败的重试按钮；
+  批准/拒绝按钮只对 PENDING 出现。
+- **APPROVER-only 队列不再被余额 403 清空**：页面先取动作队列（权威），余额读取失败时
+  仅把余额置空；只有余额 401 才沿用原整页 auth 错误。白名单查询失败/未知时批准按钮
+  `disabled`（fail-closed），不再把“未知”当可批准。
+- **B11 部分修复**：prod compose 的 gateway 补 `NEXUS_REPLAY_STORE=redis`（与 Helm
+  values-prod 对齐，nonce 跨 Pod 共享）；api-gateway prod 把限流
+  `fail-closed` 置 true（Redis 故障不再静默放行）。**残留**：api-gateway 的
+  AuthenticationFilter 仍用进程内 `seenNonces`；它不是 prod compose 的对外发布路径
+  （只 expose 8085），若未来作为多副本边缘启用仍需 Redis/粘性会话改造。
+- **交付脚本收紧**：`build-delivery-bundle.sh` 对显式请求的 `--with-jars`（应为 10 个）
+  与 `--with-images`（应导出全部 images.lock）缺项改为 exit 3，不再以 0 假成功。
+- **验证**：`DefaultWithdrawalApprovalServiceTest` **44/44**，其中新增队列保留 APPROVED
+  用例；Explorer `WithdrawalApprovalsPage.test.tsx` **31/31**、`wallet.test.ts` **18/18**；
+  Prettier 通过。新增 APPROVER 余额 403 不清空队列与白名单未知禁用的回归用例。
+  `bash -n scripts/build-delivery-bundle.sh` 通过；未实际构造完整交付包（需镜像/ jar）。

@@ -125,15 +125,24 @@ const WithdrawalApprovalsPage: React.FC = () => {
       setError({ kind: null, message: "" });
 
       try {
-        // 顺序 await：首个 401 立即短路，避免被 Promise.all 掩盖
+        // The action queue is authoritative. Balance is a secondary read that
+        // requires OPERATOR; an APPROVER-only JWT gets 403 there and must not
+        // have its already-loaded approval queue wiped out.
         const pending = await listPendingWithdrawals(conn);
-        const bal = await getCustodyBalance(conn);
-
         if (seq !== fetchSeq.current) return;
 
         const list = Array.isArray(pending) ? pending : [];
         setItems(list);
-        setBalance(bal ?? null);
+        try {
+          const bal = await getCustodyBalance(conn);
+          if (seq !== fetchSeq.current) return;
+          setBalance(bal ?? null);
+        } catch (err) {
+          // A dead/expired JWT will already have failed the queue call above;
+          // 403 from an APPROVER-only token only means "no balance for you".
+          if (err instanceof WalletApiError && err.status === 401) throw err;
+          if (seq === fetchSeq.current) setBalance(null);
+        }
 
         // 白名单核对：对每个收款地址并发查询；单条失败只标记为 null，不影响整页
         const addresses = Array.from(new Set(list.map((x) => x.toAddress).filter(Boolean)));
@@ -404,7 +413,10 @@ const WithdrawalApprovalsPage: React.FC = () => {
 
             <div className="space-y-3">
               {items.map((it) => {
-                const notWhitelisted = whitelist[it.toAddress] === false;
+                const whitelistState = whitelist[it.toAddress];
+                const notWhitelisted = whitelistState === false;
+                // Fail closed: only an explicit `whitelisted: true` unlocks approval.
+                const approvalBlocked = whitelistState !== true;
                 const busy = busyId === it.requestId;
                 return (
                   <div
@@ -440,35 +452,38 @@ const WithdrawalApprovalsPage: React.FC = () => {
                         )}
                       </div>
 
-                      <div className="flex items-center gap-2 shrink-0">
-                        <Button
-                          variant="primary"
-                          size="sm"
-                          leadingIcon={<CheckCircle2 size={14} />}
-                          loading={busy}
-                          onClick={() =>
-                            runAction(it.requestId, () => approveWithdrawal(conn, it.requestId))
-                          }
-                        >
-                          {t("approvals.approve")}
-                        </Button>
-                        <Button
-                          variant="danger"
-                          size="sm"
-                          leadingIcon={<XCircle size={14} />}
-                          disabled={busy}
-                          onClick={() => {
-                            setRejectTarget(it);
-                            setRejectReason("");
-                          }}
-                        >
-                          {t("approvals.reject")}
-                        </Button>
-                      </div>
+                      {it.status === "PENDING" && (
+                        <div className="flex items-center gap-2 shrink-0">
+                          <Button
+                            variant="primary"
+                            size="sm"
+                            leadingIcon={<CheckCircle2 size={14} />}
+                            loading={busy}
+                            disabled={approvalBlocked}
+                            onClick={() =>
+                              runAction(it.requestId, () => approveWithdrawal(conn, it.requestId))
+                            }
+                          >
+                            {t("approvals.approve")}
+                          </Button>
+                          <Button
+                            variant="danger"
+                            size="sm"
+                            leadingIcon={<XCircle size={14} />}
+                            disabled={busy}
+                            onClick={() => {
+                              setRejectTarget(it);
+                              setRejectReason("");
+                            }}
+                          >
+                            {t("approvals.reject")}
+                          </Button>
+                        </div>
+                      )}
                     </div>
 
                     {/* 已获批准（或执行中/执行完）时，给出"执行"入口 */}
-                    {(it.status === "APPROVED" || it.status === "EXECUTING") && (
+                    {(it.status === "APPROVED" || it.status === "AWAITING_APPROVAL") && (
                       <div className="mt-3 pt-3 border-t border-border flex items-center justify-between gap-3">
                         <span className="text-xs text-muted">{t("approvals.executeHint")}</span>
                         <Button

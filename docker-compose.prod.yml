@@ -69,6 +69,9 @@ services:
       # 40105 "Signature verification unavailable"。与验收脚本 NEX_SIGNING_SECRET
       # 必须同值；sandbox profile 用 application-sandbox.yml 内置值，仅 prod 需显式注入。
       - NEXUS_REQUEST_SIGNING_SECRET=${NEXUS_REQUEST_SIGNING_SECRET:?prod 必需：gateway 请求签名验签密钥（≥32 字节）}
+      # 多副本重放防护：nonce 必须跨 Pod 共享；Redis 不可用时 RequestSignatureInterceptor
+      # 走 fail-closed（拒绝带签名请求），不要再回退到进程内 memory。
+      - NEXUS_REPLAY_STORE=redis
       - NEX_MASTER_KEY=${NEX_MASTER_KEY:?prod 必需：gateway VaultKeyManager 主密钥（32 字节 BASE64）}
       - NEX_REDIS_PASSWORD=${REDIS_PASSWORD:?prod 必需：gateway Redis 鉴权口令}
       - NEX_CHAIN_RPC_URL=http://nexus-core:19585
