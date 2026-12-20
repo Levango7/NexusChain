@@ -58,6 +58,9 @@ class V2ApiIntegrationTest {
     @Autowired
     private org.nexus.gateway.orchestration.idempotency.PaymentRequestClaimRepository paymentRequestClaimRepository;
 
+    @Autowired
+    private org.nexus.gateway.orchestration.refund.OrchestratedRefundRepository orchestratedRefundRepository;
+
     // Spring Boot 4.0.8 升级修复：测试上下文未启用 tracing autoconfigure，
     // PaymentServiceImpl 等构造函数需要 Tracer bean，用 @MockitoBean 提供 mock。
     @MockitoBean
@@ -433,5 +436,41 @@ class V2ApiIntegrationTest {
         assertEquals(1, first);
         assertEquals(0, second);
         paymentRequestClaimRepository.deleteById(row.get().getId());
+    }
+
+    @Test
+    @Order(22)
+    @DisplayName("编排支付退款表可持久化，request_id 按商户唯一")
+    @org.springframework.transaction.annotation.Transactional
+    void orchestratedRefundPersistsAndRejectsDuplicateMerchantRequest() {
+        java.time.Instant now = java.time.Instant.now();
+        org.nexus.gateway.orchestration.refund.OrchestratedRefund refund =
+                new org.nexus.gateway.orchestration.refund.OrchestratedRefund();
+        refund.setId("rf_it_1");
+        refund.setMerchantId(9001L);
+        refund.setPaymentId("pay_it_1");
+        refund.setRequestId("it_refund_req");
+        refund.setAmount(5000L);
+        refund.setCurrency("USD");
+        refund.setStatus("PROCESSING");
+        refund.setConnectorId("wechat");
+        refund.setCreatedAt(now);
+        refund.setUpdatedAt(now);
+        orchestratedRefundRepository.saveAndFlush(refund);
+        assertTrue(orchestratedRefundRepository.findByMerchantIdAndRequestId(9001L, "it_refund_req").isPresent());
+        assertThrows(org.springframework.dao.DataIntegrityViolationException.class, () -> {
+            org.nexus.gateway.orchestration.refund.OrchestratedRefund duplicate =
+                    new org.nexus.gateway.orchestration.refund.OrchestratedRefund();
+            duplicate.setId("rf_it_2");
+            duplicate.setMerchantId(9001L);
+            duplicate.setPaymentId("pay_it_1");
+            duplicate.setRequestId("it_refund_req");
+            duplicate.setAmount(5000L);
+            duplicate.setCurrency("USD");
+            duplicate.setStatus("PROCESSING");
+            duplicate.setCreatedAt(now);
+            duplicate.setUpdatedAt(now);
+            orchestratedRefundRepository.saveAndFlush(duplicate);
+        });
     }
 }

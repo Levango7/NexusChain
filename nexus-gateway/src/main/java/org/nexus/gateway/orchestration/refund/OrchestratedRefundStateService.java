@@ -1,0 +1,149 @@
+package org.nexus.gateway.orchestration.refund;
+
+import org.nexus.gateway.orchestration.model.OrchPaymentStatus;
+import org.nexus.gateway.orchestration.model.OrchestratedPayment;
+import org.nexus.gateway.orchestration.repository.OrchestratedPaymentRepository;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.UUID;
+
+/**
+ * Short DB-transaction state transitions for full refunds. No connector/network
+ * call is made here; the outer service claims a PROCESSING row, calls the
+ * connector outside a DB transaction, then records the outcome here.
+ */
+@Service
+public class OrchestratedRefundStateService {
+
+    public record Claim(OrchestratedRefund refund, boolean created, String connectorPaymentId) {}
+
+    private final OrchestratedRefundRepository refundRepository;
+    private final OrchestratedPaymentRepository paymentRepository;
+
+    public OrchestratedRefundStateService(OrchestratedRefundRepository refundRepository,
+                                          OrchestratedPaymentRepository paymentRepository) {
+        this.refundRepository = refundRepository;
+        this.paymentRepository = paymentRepository;
+    }
+
+    @Transactional
+    public Claim claim(Long merchantId, String paymentId, long amount, String requestId) {
+        OrchestratedRefund replay = refundRepository
+                .findByMerchantIdAndRequestId(merchantId, requestId).orElse(null);
+        if (replay != null) {
+            if (!replay.getPaymentId().equals(paymentId) || replay.getAmount() != amount) {
+                throw new IllegalArgumentException(
+                        "request_id already used with different refund payment or amount");
+            }
+            return new Claim(replay, false, null);
+        }
+
+        OrchestratedPayment payment = paymentRepository.findByIdForUpdate(paymentId)
+                .orElseThrow(() -> new IllegalArgumentException("payment not found"));
+        if (!merchantId.equals(payment.getMerchantId())) {
+            throw new IllegalStateException("payment does not belong to merchant");
+        }
+        if (payment.getStatus() == OrchPaymentStatus.REFUNDED) {
+            throw new IllegalStateException("payment already refunded");
+        }
+        if (payment.getStatus() != OrchPaymentStatus.SUCCEEDED) {
+            throw new IllegalStateException("only a SUCCEEDED payment can be refunded, current="
+                    + payment.getStatus());
+        }
+        if (amount != payment.getAmount()) {
+            throw new IllegalArgumentException(
+                    "only full refunds are supported: amount must equal payment amount");
+        }
+        if (payment.getConnectorId() == null || payment.getConnectorId().isBlank()
+                || payment.getConnectorPaymentId() == null || payment.getConnectorPaymentId().isBlank()) {
+            throw new IllegalStateException("payment has no connector refund reference");
+        }
+        OrchestratedRefund active = refundRepository
+                .findFirstByPaymentIdAndStatusInOrderByCreatedAtDesc(paymentId, List.of(
+                        OrchestratedRefund.STATUS_PROCESSING,
+                        OrchestratedRefund.STATUS_SUCCEEDED,
+                        OrchestratedRefund.STATUS_PENDING_APPROVAL))
+                .orElse(null);
+        if (active != null) {
+            throw new IllegalStateException("another refund is already "
+                    + active.getStatus().toLowerCase() + " for this payment");
+        }
+
+        Instant now = Instant.now();
+        OrchestratedRefund refund = new OrchestratedRefund();
+        refund.setId("rf_" + UUID.randomUUID().toString().replace("-", ""));
+        refund.setMerchantId(merchantId);
+        refund.setPaymentId(paymentId);
+        refund.setRequestId(requestId);
+        refund.setAmount(amount);
+        refund.setCurrency(payment.getCurrency());
+        refund.setStatus(OrchestratedRefund.STATUS_PROCESSING);
+        refund.setConnectorId(payment.getConnectorId());
+        refund.setCreatedAt(now);
+        refund.setUpdatedAt(now);
+        return new Claim(refundRepository.save(refund), true, payment.getConnectorPaymentId());
+    }
+
+    @Transactional
+    public OrchestratedRefund succeed(String refundId, String connectorRefundId) {
+        OrchestratedRefund refund = refundRepository.findByIdForUpdate(refundId)
+                .orElseThrow(() -> new IllegalArgumentException("refund not found"));
+        if (OrchestratedRefund.STATUS_SUCCEEDED.equals(refund.getStatus())) {
+            return refund;
+        }
+        if (!OrchestratedRefund.STATUS_PROCESSING.equals(refund.getStatus())) {
+            throw new IllegalStateException("refund is not PROCESSING: " + refund.getStatus());
+        }
+        OrchestratedPayment payment = paymentRepository.findByIdForUpdate(refund.getPaymentId())
+                .orElseThrow(() -> new IllegalStateException("payment not found for refund"));
+        if (payment.getStatus() == OrchPaymentStatus.SUCCEEDED) {
+            payment.setStatus(OrchPaymentStatus.REFUNDED);
+            paymentRepository.save(payment);
+        } else if (payment.getStatus() != OrchPaymentStatus.REFUNDED) {
+            throw new IllegalStateException("payment moved out of SUCCEEDED while refunding: "
+                    + payment.getStatus());
+        }
+        refund.setStatus(OrchestratedRefund.STATUS_SUCCEEDED);
+        refund.setConnectorRefundId(connectorRefundId);
+        refund.setErrorMessage(null);
+        refund.setUpdatedAt(Instant.now());
+        return refundRepository.save(refund);
+    }
+
+    @Transactional
+    public OrchestratedRefund pendingApproval(String refundId, String connectorRefundId, String approvalId) {
+        OrchestratedRefund refund = refundRepository.findByIdForUpdate(refundId)
+                .orElseThrow(() -> new IllegalArgumentException("refund not found"));
+        if (!OrchestratedRefund.STATUS_PROCESSING.equals(refund.getStatus())) {
+            return refund;
+        }
+        refund.setStatus(OrchestratedRefund.STATUS_PENDING_APPROVAL);
+        refund.setConnectorRefundId(connectorRefundId);
+        refund.setApprovalId(approvalId);
+        refund.setUpdatedAt(Instant.now());
+        return refundRepository.save(refund);
+    }
+
+    @Transactional
+    public OrchestratedRefund fail(String refundId, String errorMessage) {
+        OrchestratedRefund refund = refundRepository.findByIdForUpdate(refundId)
+                .orElseThrow(() -> new IllegalArgumentException("refund not found"));
+        if (!OrchestratedRefund.STATUS_PROCESSING.equals(refund.getStatus())) {
+            return refund;
+        }
+        refund.setStatus(OrchestratedRefund.STATUS_FAILED);
+        refund.setErrorMessage(truncate(errorMessage));
+        refund.setUpdatedAt(Instant.now());
+        return refundRepository.save(refund);
+    }
+
+    private String truncate(String message) {
+        if (message == null) {
+            return "refund failed";
+        }
+        return message.length() <= 512 ? message : message.substring(0, 512);
+    }
+}

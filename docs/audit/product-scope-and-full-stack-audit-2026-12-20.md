@@ -547,6 +547,30 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
 - **边界**：只纳核心四模块单测，不等于 CI 全量；仍缺制品签名/SBOM 强门禁与
   SDK 文档漂移清理。dry_run 分支只经过版本/单测门禁，不执行 tag-on-master 与 tag==version。
 
+### 9.11 第十批：编排支付的全额退款闭环（2026-12-21）
+
+- 新增 `V119__orchestrated_refunds.sql` 与 `orchestrated_refunds` 实体/Repository/
+  `OrchestratedRefundStateService`/`OrchestratedRefundService`，并在
+  `PaymentOrchestrationController` 增加 `POST /api/v1/payments/{id}/refund`
+  （必须走既有商户 API 鉴权；先做 `requireMerchantId`、支付存在性检查与归属校验）。
+- **状态机**：请求需带 `request_id` + `amount`；仅接受 `SUCCEEDED` 支付且仅接受
+  **全额**（`amount == payment.amount`，部分退款明确 400，避免错误的部分退款账本）。
+  短事务内锁 payment 行、拒绝已 REFUNDED/其他活跃退款、写 PROCESSING 退款行；
+  connector 调用在 DB 事务之外；成功时同一事务把退款置 SUCCEEDED、payment 置 REFUNDED；
+  connector 返回 pending approval 置 PENDING_APPROVAL 并保持 payment SUCCEEDED（202）；
+  连接器失败/异常置 FAILED（409）并保留 error；同 merchant+request_id 重试幂等返回，
+  绝不再次调用 connector（即便上次 PROCESSING 未完成）。
+- **幂等/并发边界**：同一 `request_id` 换 payment/amount 被拒绝；同一 payment 有
+  PROCESSING/SUCCEEDED/PENDING_APPROVAL 时拒绝新 refund；退款行 request_id 唯一。
+- **验证**：`OrchestratedRefundStateServiceTest` 7/7、`OrchestratedRefundServiceTest`
+  5/5、`PaymentOrchestrationControllerRefundTest` 3/3（400 缺 request_id、200 成功、202
+  pending）；`V2ApiIntegrationTest` **22/22**（Spring context 启动 + refund 表持久化、
+  (merchant,request_id) 唯一约束验证）。BUILD SUCCESSFUL。
+- **仍未完成**：部分退款账本未实现（本批明确拒绝）；PENDING_APPROVAL 没有后续审批
+  推进/对账器；PROCESSING 在 connector 调用中途崩溃后无自动恢复（同 request 重试不重调，
+  需人工核对）；旧 `RefundController`/旧 `PaymentOrder` 退款、WeChat 退款
+  out_refund_no/amount.total、旧默认 NEX 地址等仍未改；退款不写清分/对账流水。
+
 ## 10. 本轮收尾时仍存在的发布阻断（不能说“已经全部解决”）
 
 以下不是遗漏的小修，而是仍需要架构/数据模型决策或跨服务改造；本批不能把它们标成完成：
@@ -563,9 +587,11 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
 4. **ChainConnector 之外的渠道状态与广播-落库窗口（B5 残留）**：DB hydration 依赖
    支付行已写入 connectorPaymentId/txHash；进程在广播与 persist 之间崩溃仍无法恢复；
    ConsortiumConnector/其他 PSP 的进程内状态未同型治理。
-5. **退款仍未产品化（B8）**：编排支付没有退款端点/状态机；旧 `RefundController` 仍只
-   查旧 `PaymentOrder`，默认退款资产仍固定 NEX；PSP 退款死代码、WeChat 退款的
-   out_refund_no/total 金额问题未改。需要独立的退款聚合、幂等键、部分退款账本与渠道适配。
+5. **编排全额退款已闭环但退款产品化仍未完成（B8 残留）**：新增
+   `POST /api/v1/payments/{id}/refund` 带 request_id+全额校验、并发锁与
+   SUCCEEDED→payment REFUNDED 状态闭环；但部分退款账本未实现、PENDING_APPROVAL 无
+   推进/对账器、PROCESSING 中途崩溃无自动恢复、旧 `RefundController`/旧 PaymentOrder
+   路径与 WeChat out_refund_no/amount.total、默认 NEX 地址仍未改；退款不写清分/对账流水。
 6. **对账未覆盖编排/清分（B9）**：`ReconciliationFileService` 仍以旧 `PaymentOrder`
    为根；`orchestrated_payments` / `clearing_order` / `settlement_record` 未进入日切对账。
 7. **多副本剩余项（B11 残留）**：api-gateway 的 AuthenticationFilter 仍是进程内

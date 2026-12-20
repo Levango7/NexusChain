@@ -1,0 +1,148 @@
+package org.nexus.gateway.orchestration.refund;
+
+import org.junit.jupiter.api.Test;
+import org.nexus.gateway.orchestration.model.OrchPaymentStatus;
+import org.nexus.gateway.orchestration.model.OrchestratedPayment;
+import org.nexus.gateway.orchestration.repository.OrchestratedPaymentRepository;
+
+import java.time.Instant;
+import java.util.Optional;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+
+class OrchestratedRefundStateServiceTest {
+
+    private final OrchestratedRefundRepository refunds = mock(OrchestratedRefundRepository.class);
+    private final OrchestratedPaymentRepository payments = mock(OrchestratedPaymentRepository.class);
+    private final OrchestratedRefundStateService service = new OrchestratedRefundStateService(refunds, payments);
+
+    private static OrchestratedPayment payment(OrchPaymentStatus status) {
+        OrchestratedPayment p = new OrchestratedPayment();
+        p.setId("pay_1");
+        p.setMerchantId(100L);
+        p.setAmount(5000L);
+        p.setCurrency("USD");
+        p.setStatus(status);
+        p.setConnectorId("wechat");
+        p.setConnectorPaymentId("wx_pay_1");
+        return p;
+    }
+
+    private static OrchestratedRefund refund(String status) {
+        OrchestratedRefund r = new OrchestratedRefund();
+        r.setId("rf_1");
+        r.setMerchantId(100L);
+        r.setPaymentId("pay_1");
+        r.setRequestId("req-r1");
+        r.setAmount(5000L);
+        r.setCurrency("USD");
+        r.setStatus(status);
+        r.setConnectorId("wechat");
+        r.setCreatedAt(Instant.now());
+        r.setUpdatedAt(Instant.now());
+        return r;
+    }
+
+    @Test
+    void claimCreatesProcessingRefundAndKeepsPaymentSucceeded() {
+        when(refunds.findByMerchantIdAndRequestId(100L, "req-r1")).thenReturn(Optional.empty());
+        when(payments.findByIdForUpdate("pay_1"))
+                .thenReturn(Optional.of(payment(OrchPaymentStatus.SUCCEEDED)));
+        when(refunds.findFirstByPaymentIdAndStatusInOrderByCreatedAtDesc(eq("pay_1"), anyCollection()))
+                .thenReturn(Optional.empty());
+        when(refunds.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        OrchestratedRefundStateService.Claim claim = service.claim(100L, "pay_1", 5000L, "req-r1");
+
+        assertTrue(claim.created());
+        assertEquals("wx_pay_1", claim.connectorPaymentId());
+        assertEquals(OrchestratedRefund.STATUS_PROCESSING, claim.refund().getStatus());
+        assertEquals("wechat", claim.refund().getConnectorId());
+        verify(payments, never()).save(any());
+    }
+
+    @Test
+    void sameRequestIdReplaysWithoutLockingOrCallingAgain() {
+        OrchestratedRefund existing = refund(OrchestratedRefund.STATUS_PROCESSING);
+        when(refunds.findByMerchantIdAndRequestId(100L, "req-r1")).thenReturn(Optional.of(existing));
+
+        OrchestratedRefundStateService.Claim claim = service.claim(100L, "pay_1", 5000L, "req-r1");
+
+        assertFalse(claim.created());
+        assertSame(existing, claim.refund());
+        verify(payments, never()).findByIdForUpdate(any());
+    }
+
+    @Test
+    void requestIdReusedWithDifferentAmountIsRejected() {
+        when(refunds.findByMerchantIdAndRequestId(100L, "req-r1"))
+                .thenReturn(Optional.of(refund(OrchestratedRefund.STATUS_SUCCEEDED)));
+
+        assertThrows(IllegalArgumentException.class,
+                () -> service.claim(100L, "pay_1", 4000L, "req-r1"));
+    }
+
+    @Test
+    void partialRefundIsRejected() {
+        when(refunds.findByMerchantIdAndRequestId(100L, "req-partial")).thenReturn(Optional.empty());
+        when(payments.findByIdForUpdate("pay_1"))
+                .thenReturn(Optional.of(payment(OrchPaymentStatus.SUCCEEDED)));
+
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                () -> service.claim(100L, "pay_1", 1000L, "req-partial"));
+        assertTrue(ex.getMessage().contains("only full refunds"));
+        verify(refunds, never()).save(any());
+    }
+
+    @Test
+    void alreadyRefundedPaymentOrOtherActiveRefundIsRejected() {
+        when(refunds.findByMerchantIdAndRequestId(100L, "req-next")).thenReturn(Optional.empty());
+        when(payments.findByIdForUpdate("pay_1"))
+                .thenReturn(Optional.of(payment(OrchPaymentStatus.REFUNDED)));
+        assertThrows(IllegalStateException.class,
+                () -> service.claim(100L, "pay_1", 5000L, "req-next"));
+
+        when(payments.findByIdForUpdate("pay_1"))
+                .thenReturn(Optional.of(payment(OrchPaymentStatus.SUCCEEDED)));
+        when(refunds.findFirstByPaymentIdAndStatusInOrderByCreatedAtDesc(eq("pay_1"), anyCollection()))
+                .thenReturn(Optional.of(refund(OrchestratedRefund.STATUS_PROCESSING)));
+        assertThrows(IllegalStateException.class,
+                () -> service.claim(100L, "pay_1", 5000L, "req-next"));
+        verify(refunds, never()).save(any());
+    }
+
+    @Test
+    void succeedFlipsPaymentRefundedAndRefundSucceededAtomically() {
+        OrchestratedRefund pending = refund(OrchestratedRefund.STATUS_PROCESSING);
+        OrchestratedPayment payment = payment(OrchPaymentStatus.SUCCEEDED);
+        when(refunds.findByIdForUpdate("rf_1")).thenReturn(Optional.of(pending));
+        when(payments.findByIdForUpdate("pay_1")).thenReturn(Optional.of(payment));
+        when(refunds.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        OrchestratedRefund result = service.succeed("rf_1", "wx_refund_1");
+
+        assertEquals(OrchestratedRefund.STATUS_SUCCEEDED, result.getStatus());
+        assertEquals("wx_refund_1", result.getConnectorRefundId());
+        assertEquals(OrchPaymentStatus.REFUNDED, payment.getStatus());
+        verify(payments).save(payment);
+    }
+
+    @Test
+    void pendingApprovalAndFailureDoNotFlipPaymentStatus() {
+        OrchestratedRefund a = refund(OrchestratedRefund.STATUS_PROCESSING);
+        when(refunds.findByIdForUpdate("rf_1")).thenReturn(Optional.of(a));
+        when(refunds.save(any())).thenAnswer(inv -> inv.getArgument(0));
+        OrchestratedRefund pending = service.pendingApproval("rf_1", "wx_rf_1", "approval_1");
+        assertEquals(OrchestratedRefund.STATUS_PENDING_APPROVAL, pending.getStatus());
+        assertEquals("approval_1", pending.getApprovalId());
+
+        OrchestratedRefund b = refund(OrchestratedRefund.STATUS_PROCESSING);
+        when(refunds.findByIdForUpdate("rf_1")).thenReturn(Optional.of(b));
+        OrchestratedRefund failed = service.fail("rf_1", "connector rejected");
+        assertEquals(OrchestratedRefund.STATUS_FAILED, failed.getStatus());
+        assertTrue(failed.getErrorMessage().contains("connector rejected"));
+        verify(payments, never()).save(any());
+    }
+}

@@ -1,0 +1,98 @@
+package org.nexus.gateway.orchestration.refund;
+
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.Id;
+import jakarta.persistence.Index;
+import jakarta.persistence.Table;
+import jakarta.persistence.UniqueConstraint;
+
+import java.time.Instant;
+
+/**
+ * Durable full-refund request for an orchestrated payment. The payment row is
+ * locked while a refund is claimed, and a connector success flips the payment
+ * to REFUNDED in the same DB transaction as the refund SUCCEEDED transition.
+ * Partial refunds are explicitly rejected by the service until a proper
+ * partial-refund ledger exists.
+ */
+@Entity
+@Table(name = "orchestrated_refunds",
+        uniqueConstraints = @UniqueConstraint(name = "uk_or_merchant_request",
+                columnNames = {"merchant_id", "request_id"}),
+        indexes = {@Index(name = "idx_or_payment", columnList = "payment_id"),
+                @Index(name = "idx_or_status", columnList = "status")})
+public class OrchestratedRefund {
+
+    public static final String STATUS_PROCESSING = "PROCESSING";
+    public static final String STATUS_SUCCEEDED = "SUCCEEDED";
+    public static final String STATUS_FAILED = "FAILED";
+    public static final String STATUS_PENDING_APPROVAL = "PENDING_APPROVAL";
+
+    @Id
+    @Column(length = 64)
+    private String id;
+
+    @Column(name = "merchant_id", nullable = false)
+    private Long merchantId;
+
+    @Column(name = "payment_id", nullable = false, length = 64)
+    private String paymentId;
+
+    @Column(name = "request_id", nullable = false, length = 128)
+    private String requestId;
+
+    @Column(nullable = false)
+    private long amount;
+
+    @Column(nullable = false, length = 16)
+    private String currency;
+
+    @Column(nullable = false, length = 24)
+    private String status;
+
+    @Column(name = "connector_id", length = 64)
+    private String connectorId;
+
+    @Column(name = "connector_refund_id", length = 128)
+    private String connectorRefundId;
+
+    @Column(name = "approval_id", length = 128)
+    private String approvalId;
+
+    @Column(name = "error_message", length = 512)
+    private String errorMessage;
+
+    @Column(name = "created_at", nullable = false, updatable = false)
+    private Instant createdAt;
+
+    @Column(name = "updated_at", nullable = false)
+    private Instant updatedAt;
+
+    public String getId() { return id; }
+    public void setId(String id) { this.id = id; }
+    public Long getMerchantId() { return merchantId; }
+    public void setMerchantId(Long merchantId) { this.merchantId = merchantId; }
+    public String getPaymentId() { return paymentId; }
+    public void setPaymentId(String paymentId) { this.paymentId = paymentId; }
+    public String getRequestId() { return requestId; }
+    public void setRequestId(String requestId) { this.requestId = requestId; }
+    public long getAmount() { return amount; }
+    public void setAmount(long amount) { this.amount = amount; }
+    public String getCurrency() { return currency; }
+    public void setCurrency(String currency) { this.currency = currency; }
+    public String getStatus() { return status; }
+    public void setStatus(String status) { this.status = status; }
+    public String getConnectorId() { return connectorId; }
+    public void setConnectorId(String connectorId) { this.connectorId = connectorId; }
+    public String getConnectorRefundId() { return connectorRefundId; }
+    public void setConnectorRefundId(String connectorRefundId) { this.connectorRefundId = connectorRefundId; }
+    public String getApprovalId() { return approvalId; }
+    public void setApprovalId(String approvalId) { this.approvalId = approvalId; }
+    public String getErrorMessage() { return errorMessage; }
+    public void setErrorMessage(String errorMessage) { this.errorMessage = errorMessage; }
+    public Instant getCreatedAt() { return createdAt; }
+    public void setCreatedAt(Instant createdAt) { this.createdAt = createdAt; }
+    public Instant getUpdatedAt() { return updatedAt; }
+    public void setUpdatedAt(Instant updatedAt) { this.updatedAt = updatedAt; }
+}
