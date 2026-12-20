@@ -820,9 +820,29 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
   预算且不直接调用 dispatcher；缺 reason 400、非 FAILED 409 且不 save）；
   `V2ApiIntegrationTest` 通过（controller 新构造依赖与 repository 方法装配）。
   BUILD SUCCESSFUL。
-- **仍未完成**：创建同步 SUCCEEDED 路径仍在 persist 之后 enqueue（崩溃小窗口未消）；
-  非成功状态 webhook 仍 afterCommit 进程内派发；replay 无独立审计表/告警指标，仍
-  at-least-once；FAILED row 仍只保留最后一条错误信息。
+- **仍未完成**：非成功状态 webhook 仍 afterCommit 进程内派发；replay 无独立审计表/
+  告警指标，仍 at-least-once；FAILED row 仍只保留最后一条错误信息。创建同步 SUCCEEDED
+  的原子 persist+enqueue 在下一批（9.25）补齐。
+
+### 9.25 第二十三批：创建同步 SUCCEEDED 的原子落库与 Outbox（2026-12-21）
+
+- 新增 `PaymentCompletionPersistenceService.saveSucceededWithCompletion(payment)`：
+  单个 `@Transactional` 方法内先 `paymentRepository.save(saved)`，再
+  `completionOutboxService.enqueue(saved)`；payment 行与
+  `payment_completion_outbox` 行同事务提交。`OrchestrationService` 可选注入该 helper，
+  仅当 `completionPersistenceService` 与 `completionOutboxService` 均可用时走原子路径；
+  提交成功后才 `afterPersist`（幂等映射/通用 webhook）并 `dispatchNow`，失败由既有
+  ShedLock scheduler 重试，崩溃窗口不再丢失清除完成事件。
+- 若原子 helper 抛异常（例如 outbox 插入失败）仍明确回退既有 `persist` + 单独
+  `enqueue`/直接事件路径（记录 WARN），保留可用性并保留旧兜底缺陷的边界；无 helper
+  的直接单测构造器走原路径。新增 `setCompletionPersistenceService` 可选注入。
+- **验证**：新增 `PaymentCompletionPersistenceServiceTest` **1/1**（InOrder 验证先
+  `save` 再 `enqueue`）；`PaymentCompletionOutboxTest` 5/5、
+  `OrchestrationServiceTest` 42/42；`V2ApiIntegrationTest` 通过（新 helper 装配与
+  Spring 事务上下文）。BUILD SUCCESSFUL。
+- **仍未完成**：原子路径仅覆盖创建同步 SUCCEEDED；回退路径与 outbox 插入本身失败时
+  仍可能没有 completion outbox（已有直接事件兜底，但不是持久保证）；非成功状态 webhook
+  仍 afterCommit 进程内派发；全系统 exactly-once 仍不成立。
 
 ## 10. 本轮收尾时仍存在的发布阻断（不能说“已经全部解决”）
 
@@ -832,8 +852,9 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
    迁移已与持久 outbox 同事务，并由幂等 scheduler 重放；成功完成事件的 webhook 也已
    纳入 outbox；FAILED 行可通过 ADMIN `GET .../outbox/completion/failed` 与
    `POST .../{id}/replay`（confirmed+reason）重置为 PENDING 重新派发（at-least-once）；
-   但创建同步 SUCCEEDED 路径仍是在 persist 之后才 enqueue（仍有小崩溃窗口），非成功状态
-   webhook 仍是 afterCommit 进程内派发；全系统 exactly-once 仍未成立。
+   创建同步 SUCCEEDED 已有原子 `saveSucceededWithCompletion`（payment 行与 outbox 行同
+   事务），正常路径的不丢失窗口已关闭；原子 helper 抛错时仍回退旧的 persist+单独 enqueue
+   路径，非成功状态 webhook 仍是 afterCommit 进程内派发；全系统 exactly-once 仍未成立。
 2. **持久占位已落地但仍有 TTL 边界（B6 残留）**：渠道调用前已有 DB 唯一
    `payment_request_claims` 占位（Redis 丢失并发时仍只会一个调用渠道）；但 claim 默认
    20 分钟 TTL 过期后可被回收，若外部调用真的超过 TTL 仍可能重复；且无后台清理任务。

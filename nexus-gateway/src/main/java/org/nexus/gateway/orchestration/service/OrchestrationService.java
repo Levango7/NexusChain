@@ -6,6 +6,7 @@ import org.nexus.gateway.orchestration.connector.*;
 import org.nexus.gateway.orchestration.model.OrchPaymentStatus;
 import org.nexus.gateway.orchestration.model.OrchestratedPayment;
 import org.nexus.gateway.orchestration.outbox.PaymentCompletionOutboxService;
+import org.nexus.gateway.orchestration.outbox.PaymentCompletionPersistenceService;
 import org.nexus.gateway.orchestration.idempotency.PaymentRequestClaimService;
 import org.nexus.gateway.orchestration.repository.OrchestratedPaymentRepository;
 import org.nexus.gateway.orchestration.routing.RoutingContext;
@@ -93,6 +94,9 @@ public class OrchestrationService {
     /** Optional durable completion outbox (Spring-production path). */
     private PaymentCompletionOutboxService completionOutboxService;
 
+    /** Optional transactional save+outbox helper (Spring-production path). */
+    private PaymentCompletionPersistenceService completionPersistenceService;
+
     /** Optional durable pre-channel idempotency claim (Spring-production path). */
     private PaymentRequestClaimService paymentRequestClaimService;
 
@@ -133,6 +137,11 @@ public class OrchestrationService {
     @Autowired(required = false)
     public void setCompletionOutboxService(PaymentCompletionOutboxService completionOutboxService) {
         this.completionOutboxService = completionOutboxService;
+    }
+
+    @Autowired(required = false)
+    public void setCompletionPersistenceService(PaymentCompletionPersistenceService completionPersistenceService) {
+        this.completionPersistenceService = completionPersistenceService;
     }
 
     @Autowired(required = false)
@@ -462,7 +471,23 @@ public class OrchestrationService {
                         // 持久化延迟/成本可观测字段（用于历史审计与报表）
                         payment.setLatencyMs(result.getLatencyMs());
                         payment.setCostBps(result.getCostBps());
-                        persist(requestId, payment);
+                        boolean completionPersistedAtomically = false;
+                        if (result.getStatus() == PaymentStatus.SUCCEEDED
+                                && completionPersistenceService != null
+                                && completionOutboxService != null) {
+                            try {
+                                payment = completionPersistenceService.saveSucceededWithCompletion(payment);
+                                afterPersist(requestId, payment);
+                                completionPersistedAtomically = true;
+                            } catch (RuntimeException outboxError) {
+                                log.warn("Atomic save+completion outbox failed for {}; "
+                                                + "falling back to separate persist/enqueue: {}",
+                                        paymentId, outboxError.getMessage());
+                            }
+                        }
+                        if (!completionPersistedAtomically) {
+                            persist(requestId, payment);
+                        }
                         log.info("Payment {} routed to connector {} -> status={} (latency={}ms, cost={}bps)",
                                 paymentId, connector.getId(), result.getStatus(),
                                 result.getLatencyMs(), result.getCostBps());
@@ -472,24 +497,23 @@ public class OrchestrationService {
                         // Only a confirmed SUCCEEDED result is completion. PROCESSING means
                         // the PSP accepted the request but the payer has not paid yet;
                         // publishing here used to create clearing orders for unpaid payments.
-                        boolean completionHandledByOutbox = false;
+                        boolean completionHandledByOutbox = completionPersistedAtomically;
                         if (result.getStatus() == PaymentStatus.SUCCEEDED) {
-                            if (completionOutboxService != null) {
+                            if (completionOutboxService != null && !completionPersistedAtomically) {
                                 try {
-                                    // Persisted payment already has id/txHash/addresses. The
-                                    // outbox row makes the completion retryable after commit;
-                                    // the idempotent scheduler still covers a crash after here.
                                     completionOutboxService.enqueue(payment);
                                     completionHandledByOutbox = true;
-                                    try {
-                                        completionOutboxService.dispatchNow(payment.getId());
-                                    } catch (RuntimeException dispatchError) {
-                                        log.warn("Immediate completion outbox dispatch failed for {}: {}",
-                                                paymentId, dispatchError.getMessage());
-                                    }
                                 } catch (RuntimeException outboxError) {
                                     log.warn("Completion outbox enqueue failed for {}, falling back to direct event: {}",
                                             paymentId, outboxError.getMessage());
+                                }
+                            }
+                            if (completionHandledByOutbox) {
+                                try {
+                                    completionOutboxService.dispatchNow(payment.getId());
+                                } catch (RuntimeException dispatchError) {
+                                    log.warn("Immediate completion outbox dispatch failed for {}: {}",
+                                            paymentId, dispatchError.getMessage());
                                 }
                             }
                             if (!completionHandledByOutbox) {
@@ -625,6 +649,10 @@ public class OrchestrationService {
      */
     private void persist(String requestId, OrchestratedPayment payment) {
         OrchestratedPayment saved = repo.save(payment);
+        afterPersist(requestId, saved);
+    }
+
+    private void afterPersist(String requestId, OrchestratedPayment saved) {
         if (requestId != null && !requestId.isBlank()) {
             idempotencyStore.record(scopedRequestKey(saved.getMerchantId(), requestId), saved.getId());
         }
