@@ -7,6 +7,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 import java.util.Collection;
+import java.util.List;
 import java.util.Optional;
 
 public interface OrchestratedRefundRepository extends JpaRepository<OrchestratedRefund, String> {
@@ -15,6 +16,9 @@ public interface OrchestratedRefundRepository extends JpaRepository<Orchestrated
 
     Optional<OrchestratedRefund> findFirstByPaymentIdAndStatusInOrderByCreatedAtDesc(
             String paymentId, Collection<String> statuses);
+
+    List<OrchestratedRefund> findByMerchantIdAndCreatedAtBetween(
+            Long merchantId, java.time.Instant from, java.time.Instant to);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select r from OrchestratedRefund r where r.id = :id")

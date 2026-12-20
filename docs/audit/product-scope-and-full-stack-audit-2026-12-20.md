@@ -571,6 +571,26 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
   需人工核对）；旧 `RefundController`/旧 `PaymentOrder` 退款、WeChat 退款
   out_refund_no/amount.total、旧默认 NEX 地址等仍未改；退款不写清分/对账流水。
 
+### 9.12 第十一批：编排支付/清分的只读对账报告（2026-12-21）
+
+- 新增 `OrchestratedReconciliationService` 与控制器端点
+  `GET /api/v1/reconciliation/orchestrated/summary`（JSON）、
+  `GET /api/v1/reconciliation/orchestrated/export`（CSV）。商户身份由
+  `MerchantOwnershipGuard.requireMerchantId` 从认证上下文取得，**不接受路径里的
+  merchantId**（避免旧对账接口的跨商户生成风险）。
+- 报告覆盖（按服务器本地时区日界）：orchestrated payments 数量/状态/金额、refunds
+  成功数量/金额、clearing_order 各状态数量与 SETTLED 金额、clearing_settlement_records
+  已 BOOKED 数量/金额；显式差异码：
+  `MISSING_CLEARING_ORDER`、`CLEARING_AMOUNT_MISMATCH`、`CLEARING_FOR_UNPAID_PAYMENT`、
+  `REFUND_SUCCEEDED_PAYMENT_NOT_REFUNDED`。T+N 的正常 PENDING/PROCESSING 仅计数，不当作
+  差错。CSV 含每个 payment 的状态/清分/退款/差异列及汇总。
+- **验证**：`OrchestratedReconciliationServiceTest` **4/4**（汇总、清分缺失/金额不符、
+  退款成功但支付未 REFUNDED、未支付却清分、CSV）；`V2ApiIntegrationTest` **22/22**
+  （Spring context 正常加载新 repository 派生查询、服务与控制器）。BUILD SUCCESSFUL。
+- **边界**：这是只读报告，不自动写差异账/调账/补偿；旧 `ReconciliationFileService`
+  仍以 PaymentOrder 为根；未直接解析渠道账单，也未替代银行/链上对账；日期按服务器
+  本地时区，跨时区运营需在报表层换算。
+
 ## 10. 本轮收尾时仍存在的发布阻断（不能说“已经全部解决”）
 
 以下不是遗漏的小修，而是仍需要架构/数据模型决策或跨服务改造；本批不能把它们标成完成：
@@ -592,8 +612,11 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
    SUCCEEDED→payment REFUNDED 状态闭环；但部分退款账本未实现、PENDING_APPROVAL 无
    推进/对账器、PROCESSING 中途崩溃无自动恢复、旧 `RefundController`/旧 PaymentOrder
    路径与 WeChat out_refund_no/amount.total、默认 NEX 地址仍未改；退款不写清分/对账流水。
-6. **对账未覆盖编排/清分（B9）**：`ReconciliationFileService` 仍以旧 `PaymentOrder`
-   为根；`orchestrated_payments` / `clearing_order` / `settlement_record` 未进入日切对账。
+6. **已有编排/清分只读对账报告，但全面对账仍未完成（B9 残留）**：
+   `/api/v1/reconciliation/orchestrated/{summary,export}` 已覆盖编排支付、退款、
+   clearing_order 与 clearing_settlement_records 的汇总和四类差异码；但旧
+   `ReconciliationFileService` 仍以 PaymentOrder 为根，新报告不自动落差异账/调账，
+   未解析渠道账单，也未替代银行/链上对账。
 7. **多副本剩余项（B11 残留）**：api-gateway 的 AuthenticationFilter 仍是进程内
    nonce 表（prod compose 不发布它，但若未来作多副本边缘需改 Redis/粘性会话）；
    gateway 的 prod compose 已补 Redis replay store，仍需部署时确认 Redis 可达与

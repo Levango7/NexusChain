@@ -1,0 +1,160 @@
+package org.nexus.gateway.reconciliation;
+
+import org.junit.jupiter.api.Test;
+import org.nexus.gateway.clearing.BookingStatus;
+import org.nexus.gateway.clearing.ClearingSettlementRecord;
+import org.nexus.gateway.clearing.ClearingSettlementRecordRepository;
+import org.nexus.gateway.orchestration.model.OrchPaymentStatus;
+import org.nexus.gateway.orchestration.model.OrchestratedPayment;
+import org.nexus.gateway.orchestration.refund.OrchestratedRefund;
+import org.nexus.gateway.orchestration.refund.OrchestratedRefundRepository;
+import org.nexus.gateway.orchestration.repository.OrchestratedPaymentRepository;
+import org.nexus.settlement.clearing.ClearingOrder;
+import org.nexus.settlement.clearing.ClearingOrderRepository;
+
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+
+class OrchestratedReconciliationServiceTest {
+
+    private final OrchestratedPaymentRepository payments = mock(OrchestratedPaymentRepository.class);
+    private final OrchestratedRefundRepository refunds = mock(OrchestratedRefundRepository.class);
+    private final ClearingOrderRepository clearing = mock(ClearingOrderRepository.class);
+    private final ClearingSettlementRecordRepository settlement = mock(ClearingSettlementRecordRepository.class);
+    private final OrchestratedReconciliationService service =
+            new OrchestratedReconciliationService(payments, refunds, clearing, settlement);
+    private final LocalDate date = LocalDate.of(2026, 12, 21);
+
+    private static OrchestratedPayment payment(String id, OrchPaymentStatus status, long amount) {
+        OrchestratedPayment p = new OrchestratedPayment();
+        p.setId(id);
+        p.setMerchantId(100L);
+        p.setAmount(amount);
+        p.setCurrency("USD");
+        p.setConnectorId("wechat");
+        p.setStatus(status);
+        p.setCreatedAt(Instant.now());
+        return p;
+    }
+
+    private static ClearingOrder clearing(String paymentId, long amount, ClearingOrder.OrderStatus status) {
+        ClearingOrder o = new ClearingOrder();
+        o.setOrderId("clr_" + paymentId);
+        o.setMerchantId("100");
+        o.setPaymentId((long) paymentId.hashCode());
+        o.setAmount(BigDecimal.valueOf(amount));
+        o.setStatus(status);
+        o.setCreatedAt(Instant.now());
+        return o;
+    }
+
+    private static OrchestratedRefund refund(String paymentId, String id, long amount, String status) {
+        OrchestratedRefund r = new OrchestratedRefund();
+        r.setId(id);
+        r.setMerchantId(100L);
+        r.setPaymentId(paymentId);
+        r.setAmount(amount);
+        r.setCurrency("USD");
+        r.setStatus(status);
+        r.setCreatedAt(Instant.now());
+        return r;
+    }
+
+    private void stub(List<OrchestratedPayment> ps, List<OrchestratedRefund> rs,
+                      List<ClearingOrder> cs, List<ClearingSettlementRecord> ss) {
+        when(payments.findByMerchantIdAndCreatedAtBetween(eq(100L), any(), any())).thenReturn(ps);
+        when(refunds.findByMerchantIdAndCreatedAtBetween(eq(100L), any(), any())).thenReturn(rs);
+        when(clearing.findByMerchantIdAndCreatedAtBetween(eq("100"), any(), any())).thenReturn(cs);
+        when(settlement.findByMerchantIdAndCreatedAtBetween(eq(100L), any(), any())).thenReturn(ss);
+    }
+
+    @Test
+    void summaryCountsOrchestratedPaymentsRefundsClearingAndFlagsDiscrepancies() {
+        List<OrchestratedPayment> ps = List.of(
+                payment("pay_ok", OrchPaymentStatus.SUCCEEDED, 5000),
+                payment("pay_missing", OrchPaymentStatus.SUCCEEDED, 1000),
+                payment("pay_refunded", OrchPaymentStatus.REFUNDED, 2000),
+                payment("pay_mismatch", OrchPaymentStatus.SUCCEEDED, 700));
+        List<ClearingOrder> cs = List.of(
+                clearing("pay_ok", 5000, ClearingOrder.OrderStatus.SETTLED),
+                clearing("pay_refunded", 2000, ClearingOrder.OrderStatus.SETTLED),
+                clearing("pay_mismatch", 699, ClearingOrder.OrderStatus.SETTLED));
+        List<OrchestratedRefund> rs = List.of(
+                refund("pay_refunded", "rf_1", 2000, OrchestratedRefund.STATUS_SUCCEEDED));
+        ClearingSettlementRecord booked = new ClearingSettlementRecord();
+        booked.setMerchantId(100L);
+        booked.setAmount(BigDecimal.valueOf(3000));
+        booked.setBookingStatus(BookingStatus.BOOKED);
+        stub(ps, rs, cs, List.of(booked));
+        when(payments.findById("pay_refunded")).thenReturn(java.util.Optional.of(ps.get(2)));
+
+        Map<String, Object> summary = service.summarize(100L, date);
+
+        assertEquals(4, summary.get("paymentCount"));
+        assertEquals(3, summary.get("succeededCount"));
+        assertEquals(1, summary.get("refundedCount"));
+        assertEquals(0, new BigDecimal("6700").compareTo((BigDecimal) summary.get("succeededAmount")));
+        assertEquals(0, new BigDecimal("2000").compareTo((BigDecimal) summary.get("refundedAmount")));
+        assertEquals(1, summary.get("refundSucceededCount"));
+        assertEquals(3, summary.get("clearingSettledCount"));
+        assertEquals(0, new BigDecimal("7699").compareTo((BigDecimal) summary.get("clearingSettledAmount")));
+        assertEquals(1, summary.get("settlementBookedCount"));
+        assertEquals(0, new BigDecimal("3000").compareTo((BigDecimal) summary.get("settlementBookedAmount")));
+        assertEquals(2, summary.get("discrepancyCount"));
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> ds = (List<Map<String, Object>>) summary.get("discrepancies");
+        assertTrue(ds.stream().anyMatch(d -> "MISSING_CLEARING_ORDER".equals(d.get("code"))
+                && "pay_missing".equals(d.get("paymentId"))));
+        assertTrue(ds.stream().anyMatch(d -> "CLEARING_AMOUNT_MISMATCH".equals(d.get("code"))
+                && "pay_mismatch".equals(d.get("paymentId"))));
+    }
+
+    @Test
+    void succeededRefundWhosePaymentIsNotRefundedIsFlagged() {
+        OrchestratedPayment p = payment("pay_one", OrchPaymentStatus.SUCCEEDED, 1000);
+        stub(List.of(p), List.of(refund("pay_one", "rf_bad", 1000, OrchestratedRefund.STATUS_SUCCEEDED)),
+                List.of(clearing("pay_one", 1000, ClearingOrder.OrderStatus.SETTLED)), List.of());
+        when(payments.findById("pay_one")).thenReturn(java.util.Optional.of(p));
+
+        Map<String, Object> summary = service.summarize(100L, date);
+
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> ds = (List<Map<String, Object>>) summary.get("discrepancies");
+        assertTrue(ds.stream().anyMatch(d -> "REFUND_SUCCEEDED_PAYMENT_NOT_REFUNDED"
+                .equals(d.get("code"))));
+    }
+
+    @Test
+    void clearingForUnpaidPaymentIsFlagged() {
+        OrchestratedPayment p = payment("pay_proc", OrchPaymentStatus.PROCESSING, 500);
+        stub(List.of(p), List.of(), List.of(clearing("pay_proc", 500, ClearingOrder.OrderStatus.PENDING)), List.of());
+
+        Map<String, Object> summary = service.summarize(100L, date);
+
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> ds = (List<Map<String, Object>>) summary.get("discrepancies");
+        assertEquals(1, summary.get("discrepancyCount"));
+        assertEquals("CLEARING_FOR_UNPAID_PAYMENT", ds.get(0).get("code"));
+        assertEquals(1, summary.get("clearingPendingCount"));
+    }
+
+    @Test
+    void exportIncludesPaymentRowsAndDiscrepancyCodes() {
+        OrchestratedPayment p = payment("pay_csv", OrchPaymentStatus.SUCCEEDED, 5000);
+        stub(List.of(p), List.of(), List.of(), List.of());
+
+        String csv = service.exportCsv(100L, date);
+
+        assertTrue(csv.contains("# Merchant: 100"));
+        assertTrue(csv.contains("payment_id,status,amount,currency,connector,clearing_status,refund_status,discrepancies"));
+        assertTrue(csv.contains("pay_csv,SUCCEEDED,5000,USD,wechat,,,MISSING_CLEARING_ORDER"));
+        assertTrue(csv.contains("discrepancyCount=1"));
+    }
+}

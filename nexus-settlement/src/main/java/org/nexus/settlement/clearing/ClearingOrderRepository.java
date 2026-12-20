@@ -29,6 +29,9 @@ public interface ClearingOrderRepository extends JpaRepository<ClearingOrder, St
     /** Idempotency check for the durable completion event consumer. */
     boolean existsByPaymentId(Long paymentId);
 
+    List<ClearingOrder> findByMerchantIdAndCreatedAtBetween(
+            String merchantId, java.time.Instant from, java.time.Instant to);
+
     /**
      * 按状态限量取单（供审批执行推进器扫描 {@code AWAITING} 结算使用，避免一次性拉全表）。
      *

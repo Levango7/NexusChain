@@ -42,6 +42,9 @@ public interface ClearingSettlementRecordRepository extends JpaRepository<Cleari
      */
     List<ClearingSettlementRecord> findByMerchantId(Long merchantId);
 
+    List<ClearingSettlementRecord> findByMerchantIdAndCreatedAtBetween(
+            Long merchantId, LocalDateTime from, LocalDateTime to);
+
     /**
      * 按入账状态查询所有记录。
      *
