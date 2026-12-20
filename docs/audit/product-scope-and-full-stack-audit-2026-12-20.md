@@ -731,10 +731,30 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
   不终结、CLOSED/ABNORMAL fail、无能力 connector 跳过）；`WeChatPayConnectorTest`
   **36/36**（新增 queryRefund SUCCESS/PROCESSING 与 CLOSED/网络异常测试）；
   `V2ApiIntegrationTest` 通过（Spring context 启动无循环）。BUILD SUCCESSFUL。
-- **仍未完成**：PENDING_APPROVAL（大额签名审批）仍没有推进/对账器；WeChat 查询仅以
-  out_refund_no + deterministic amount 定位，不支持按 refund_id 查询的旧/部分退款
-  场景；调度轮询没有告警指标；PROCESSING 退款进程崩溃仍可能停在 PENDING（同 request
-  重试不重调，需人工/未来重试策略）。
+- **仍未完成**：WeChat 查询仅以 out_refund_no + deterministic amount 定位，不支持按
+  refund_id 查询的旧/部分退款场景；调度轮询没有告警指标；PROCESSING 退款进程崩溃仍
+  可能停在 PENDING（同 request 重试不重调，需人工/未来重试策略）；PENDING_APPROVAL
+  的链上审批推进在下一批（9.21）补齐。
+
+### 9.21 第十九批：链上退款的 PENDING_APPROVAL 推进（2026-12-21）
+
+- `ChainConnector` 实现 `RefundStatusQuery`：`queryRefund(connectorPaymentId, amount)`
+  用与退款相同的确定性 requestKey（`SigningTransfers.requestKey("CHAIN_REFUND",
+  connectorPaymentId + ":" + amount, "chain_refund_" + connectorPaymentId)`）调用
+  `SigningApprovalExecutionService.refresh`，从而推进待签名审批/已批准执行腿；
+  只有 `EXECUTED` 返回成功并置本地 REFUNDED，`AWAITING_APPROVAL`/`EXECUTING`/
+  `requiresManualVerification` 返回 pending，未装配审批服务或异常也保持 pending；
+  approval link not found 不被当作失败关闭（避免副本丢链接误终结退款）。
+- `OrchestratedRefundConfirmationReconciler` 的定时扫描现在同时扫描
+  `PENDING_CONFIRMATION` 与 `PENDING_APPROVAL`（各最多 100 条/轮），使
+  ChainConnector 的链上退款审批可自动推进；不需查询能力的 connector 仍跳过。
+- **验证**：`OrchestratedRefundConfirmationReconcilerTest` **5/5**（新增
+  PENDING_APPROVAL→成功推进）；`ChainConnectorTest` **10/10**（新增审批链接 EXECUTED→
+  退款成功、AWAITING_APPROVAL→pending 2 场景）；`V2ApiIntegrationTest` 通过（Spring
+  context）。BUILD SUCCESSFUL。
+- **仍未完成**：PENDING_APPROVAL 的推进依赖 signing approval link 已存在且在有效
+  状态，链接缺失只能保持 pending 人工核对；人工核对/重试入口仍未提供；WeChat 的异步
+  结果推进器没有告警指标；PROCESSING 退款中途崩溃的自动恢复仍缺。
 
 ## 10. 本轮收尾时仍存在的发布阻断（不能说“已经全部解决”）
 
@@ -755,11 +775,11 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
    ConsortiumConnector/其他 PSP 的进程内状态未同型治理。
 5. **编排全额退款已闭环但退款产品化仍未完成（B8 残留）**：新增
    `POST /api/v1/payments/{id}/refund` 带 request_id+全额校验、并发锁与
-   SUCCEEDED→payment REFUNDED 状态闭环；但部分退款账本未实现、PENDING_APPROVAL 无
-   推进/对账器、PENDING_CONFIRMATION 已加 ShedLock 推进器但无告警指标、PROCESSING
-   中途崩溃无自动恢复；旧 `RefundController`/旧 PaymentOrder 路径仍独立且仅支持 NEX（已
-   fail-closed，但未统一迁移），WeChat 部分退款的 amount.total 也未改；退款不写
-   清分/对账流水。
+   SUCCEEDED→payment REFUNDED 状态闭环；PENDING_CONFIRMATION（WeChat）与
+   PENDING_APPROVAL（ChainConnector 审批链接 refresh）已有 ShedLock 推进器，但无告警
+   指标、缺少人工核对/重试入口；部分退款账本未实现；PROCESSING 中途崩溃无自动恢复；
+   旧 `RefundController`/旧 PaymentOrder 路径仍独立且仅支持 NEX（已 fail-closed，但未
+   统一迁移），WeChat 部分退款的 amount.total 也未改；退款不写清分/对账流水。
 6. **已有编排/清分只读对账报告，但全面对账仍未完成（B9 残留）**：
    `/api/v1/reconciliation/orchestrated/{summary,export}` 已覆盖编排支付、退款、
    clearing_order 与 clearing_settlement_records 的汇总和四类差异码；但旧

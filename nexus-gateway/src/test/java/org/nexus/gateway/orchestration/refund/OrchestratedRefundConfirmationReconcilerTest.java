@@ -97,4 +97,19 @@ class OrchestratedRefundConfirmationReconcilerTest {
         verifyNoInteractions(state);
         verify(payments, never()).findById(any());
     }
+
+    @Test
+    void pendingApprovalIsAlsoAdvancedWhenQueryReturnsFinalSuccess() {
+        OrchestratedRefund approval = pendingRefund();
+        approval.setStatus(OrchestratedRefund.STATUS_PENDING_APPROVAL);
+        when(refunds.findTop100ByStatusOrderByUpdatedAtAsc("PENDING_CONFIRMATION"))
+                .thenReturn(List.of());
+        when(refunds.findTop100ByStatusOrderByUpdatedAtAsc("PENDING_APPROVAL"))
+                .thenReturn(List.of(approval));
+        connectorWithResult(ConnectorRefundResult.ok("chain_refund_final"));
+
+        reconciler.reconcilePendingConfirmations();
+
+        verify(state).succeed("rf_1", "chain_refund_final");
+    }
 }

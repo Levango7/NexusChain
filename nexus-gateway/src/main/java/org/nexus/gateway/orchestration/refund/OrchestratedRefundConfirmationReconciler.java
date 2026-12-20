@@ -46,14 +46,18 @@ public class OrchestratedRefundConfirmationReconciler {
     @SchedulerLock(name = "orchestratedRefundConfirmationReconciler",
             lockAtMostFor = "PT2M", lockAtLeastFor = "PT10S")
     public void reconcilePendingConfirmations() {
-        List<OrchestratedRefund> pending = refundRepository
-                .findTop100ByStatusOrderByUpdatedAtAsc(OrchestratedRefund.STATUS_PENDING_CONFIRMATION);
-        for (OrchestratedRefund refund : pending) {
-            try {
-                reconcileOne(refund);
-            } catch (RuntimeException e) {
-                log.warn("Refund confirmation reconcile failed: refundId={}, paymentId={}, error={}",
-                        refund.getId(), refund.getPaymentId(), e.getMessage());
+        for (String status : List.of(
+                OrchestratedRefund.STATUS_PENDING_CONFIRMATION,
+                OrchestratedRefund.STATUS_PENDING_APPROVAL)) {
+            List<OrchestratedRefund> pending = refundRepository
+                    .findTop100ByStatusOrderByUpdatedAtAsc(status);
+            for (OrchestratedRefund refund : pending) {
+                try {
+                    reconcileOne(refund);
+                } catch (RuntimeException e) {
+                    log.warn("Refund confirmation reconcile failed: refundId={}, paymentId={}, status={}, error={}",
+                            refund.getId(), refund.getPaymentId(), status, e.getMessage());
+                }
             }
         }
     }

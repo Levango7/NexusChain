@@ -56,7 +56,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * （地址类操作），通过 Nacos 服务发现 + OpenFeign 声明式调用独立部署的微服务。</p>
  */
 @Component
-public class ChainConnector implements PaymentConnector {
+public class ChainConnector implements PaymentConnector, RefundStatusQuery {
 
     private static final Logger log = LoggerFactory.getLogger(ChainConnector.class);
 
@@ -477,6 +477,47 @@ public class ChainConnector implements PaymentConnector {
             return ConnectorRefundResult.fail("exchange-wallet refund signing failed: " + outcome.error());
         } catch (RuntimeException e) {
             return ConnectorRefundResult.fail("Chain refund failed: " + e.getMessage());
+        }
+    }
+
+    /**
+     * Advance a chain refund waiting for signing approval (or one whose execution
+     * result was unverified). Uses the same signing-approval refresh as payments;
+     * only a confirmed EXECUTED outcome returns ok. Awaiting/manual/unavailable
+     * outcomes stay pending and are never marked failed.
+     */
+    @Override
+    public ConnectorRefundResult queryRefund(String connectorPaymentId, long amount) {
+        String refundId = "chain_refund_" + connectorPaymentId;
+        if (approvalExecutionService == null) {
+            return ConnectorRefundResult.pending(refundId, null);
+        }
+        String requestKey = SigningTransfers.requestKey(
+                "CHAIN_REFUND", connectorPaymentId + ":" + amount, refundId);
+        try {
+            SigningOutcome outcome = approvalExecutionService.refresh(requestKey);
+            if (outcome == null) {
+                return ConnectorRefundResult.pending(refundId, null);
+            }
+            if (outcome.isExecuted()) {
+                pendingPayments.put(connectorPaymentId, PaymentStatus.REFUNDED);
+                return ConnectorRefundResult.ok(refundId);
+            }
+            if (outcome.isAwaiting() || outcome.requiresManualVerification()) {
+                return ConnectorRefundResult.pending(refundId, outcome.approvalId());
+            }
+            if (outcome.isFailed()) {
+                if (outcome.error() != null && outcome.error().contains("approval execution link not found")) {
+                    // Do not close a pre-existing pending refund merely because a
+                    // replica lost the approval link; it requires operator reconciliation.
+                    return ConnectorRefundResult.pending(refundId, null);
+                }
+                return ConnectorRefundResult.fail(outcome.error() != null ? outcome.error() : "chain refund failed");
+            }
+            return ConnectorRefundResult.pending(refundId, outcome.approvalId());
+        } catch (RuntimeException e) {
+            log.warn("Chain refund status query failed for {}: {}", connectorPaymentId, e.getMessage());
+            return ConnectorRefundResult.pending(refundId, null);
         }
     }
 

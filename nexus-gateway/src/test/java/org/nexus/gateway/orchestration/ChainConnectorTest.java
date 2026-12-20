@@ -6,7 +6,12 @@ import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import org.nexus.gateway.client.ChainRpcClient;
 import org.nexus.gateway.config.GatewayConfig;
+import org.nexus.gateway.approval.ApprovalExecutionLink;
+import org.nexus.gateway.approval.SigningApprovalExecutionService;
+import org.nexus.gateway.approval.SigningOutcome;
+import org.nexus.gateway.approval.SigningTransfers;
 import org.nexus.gateway.orchestration.connector.ConnectorHealth;
+import org.nexus.gateway.orchestration.connector.ConnectorRefundResult;
 import org.nexus.gateway.orchestration.connector.ConnectorPaymentRequest;
 import org.nexus.gateway.orchestration.connector.ConnectorPaymentResult;
 import org.nexus.gateway.orchestration.connector.PaymentStatus;
@@ -219,6 +224,29 @@ class ChainConnectorTest {
                 mock(WalletMgmtFeignClient.class), gatewayConfigWith("platformPk"));
         ConnectorHealth h = c.healthCheck();
         assertTrue(h.isHealthy());
+    }
+
+    @Test
+    @DisplayName("queryRefund: 审批链接 EXECUTED → 退款成功；AWAITING_APPROVAL → 保持 pending")
+    void queryRefund_refreshesChainRefundApproval() {
+        ChainConnector c = connectorWith(mock(ChainRpcClient.class),
+                mock(SigningServiceFeignClient.class), mock(WalletMgmtFeignClient.class),
+                gatewayConfigWith("platformPk"));
+        SigningApprovalExecutionService approval = mock(SigningApprovalExecutionService.class);
+        c.setApprovalExecutionService(approval);
+        String key = SigningTransfers.requestKey(
+                "CHAIN_REFUND", "c_1:5000", "chain_refund_c_1");
+        when(approval.refresh(key))
+                .thenReturn(new SigningOutcome(ApprovalExecutionLink.Status.EXECUTED, "ap1", "tx1", null))
+                .thenReturn(new SigningOutcome(ApprovalExecutionLink.Status.AWAITING_APPROVAL, "ap2", null, null));
+
+        ConnectorRefundResult executed = c.queryRefund("c_1", 5000L);
+        assertTrue(executed.isSuccess());
+        assertEquals("chain_refund_c_1", executed.getRefundId());
+
+        ConnectorRefundResult awaiting = c.queryRefund("c_1", 5000L);
+        assertFalse(awaiting.isSuccess());
+        assertTrue(awaiting.isPending());
     }
 
     @Test
