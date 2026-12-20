@@ -173,6 +173,7 @@ public class GlobalExceptionHandler {
     public ResponseEntity<Object> handleDataIntegrity(DataIntegrityViolationException e) {
         log.warn("Data integrity conflict: {}", e.getMostSpecificCause().getMessage());
         return error(HttpStatus.CONFLICT, "data conflict; retry with the same requestId");
+    }
 
     /** 兜底（500）：堆栈只进服务端日志。 */
     @ExceptionHandler(Exception.class)
