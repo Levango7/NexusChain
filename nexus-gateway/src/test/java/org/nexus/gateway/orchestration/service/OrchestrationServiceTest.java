@@ -12,6 +12,7 @@ import org.nexus.gateway.orchestration.connector.*;
 import org.nexus.gateway.orchestration.model.OrchPaymentStatus;
 import org.nexus.gateway.orchestration.model.OrchestratedPayment;
 import org.nexus.gateway.orchestration.repository.OrchestratedPaymentRepository;
+import org.nexus.gateway.orchestration.idempotency.PaymentRequestClaimService;
 import org.nexus.gateway.orchestration.routing.RoutingContext;
 import org.nexus.gateway.orchestration.routing.RoutingDecision;
 import org.nexus.gateway.orchestration.routing.RoutingEngine;
@@ -53,6 +54,7 @@ class OrchestrationServiceTest {
     @Mock private ApplicationEventPublisher applicationEventPublisher;
     @Mock private ChainSettlementConfirmationService settlementConfirmationService;
     @Mock private ConnectorCircuitBreaker circuitBreaker;
+    @Mock private PaymentRequestClaimService paymentRequestClaimService;
 
     private OrchestrationService service;
 
@@ -96,6 +98,44 @@ class OrchestrationServiceTest {
 
         assertEquals("pay_existing", result.getId());
         verify(riskService, never()).evaluatePayment(any());
+    }
+
+    @Test
+    @DisplayName("createPayment: DB 持久占位在飞时拒绝并发请求，不调用渠道")
+    void createPayment_dbClaimInFlightRejectsBeforeConnector() {
+        service.setPaymentRequestClaimService(paymentRequestClaimService);
+        String key = OrchestrationService.scopedRequestKey(100L, "req-db-inflight");
+        when(idempotencyStore.checkDuplicate(key)).thenReturn(null);
+        when(repo.findByMerchantIdAndRequestId(100L, "req-db-inflight")).thenReturn(Optional.empty());
+        when(paymentRequestClaimService.tryAcquire(eq(100L), eq("req-db-inflight"), anyString()))
+                .thenReturn(PaymentRequestClaimService.Acquisition.inFlight());
+
+        assertThrows(IllegalStateException.class, () -> service.createPayment(100L, 1000, "NEX",
+                "desc", null, null, null, "req-db-inflight"));
+
+        verify(riskService, never()).evaluatePayment(any());
+        verify(idempotencyStore).releaseClaim(key);
+        verify(paymentRequestClaimService, never()).release(anyLong(), anyString(), anyString());
+    }
+
+    @Test
+    @DisplayName("createPayment: DB 占位发现胜者已落库则幂等返回，不再次动账")
+    void createPayment_dbClaimExistingPaymentIsReplayed() {
+        service.setPaymentRequestClaimService(paymentRequestClaimService);
+        OrchestratedPayment existing = samplePayment("pay_claim_winner", OrchPaymentStatus.SUCCEEDED);
+        String key = OrchestrationService.scopedRequestKey(100L, "req-db-winner");
+        when(idempotencyStore.checkDuplicate(key)).thenReturn(null);
+        when(repo.findByMerchantIdAndRequestId(100L, "req-db-winner")).thenReturn(Optional.empty());
+        when(paymentRequestClaimService.tryAcquire(eq(100L), eq("req-db-winner"), anyString()))
+                .thenReturn(PaymentRequestClaimService.Acquisition.existing("pay_claim_winner"));
+        when(repo.findById("pay_claim_winner")).thenReturn(Optional.of(existing));
+
+        OrchestratedPayment result = service.createPayment(100L, 1000, "NEX",
+                "desc", null, null, null, "req-db-winner");
+
+        assertEquals("pay_claim_winner", result.getId());
+        verify(riskService, never()).evaluatePayment(any());
+        verify(idempotencyStore).record(key, "pay_claim_winner");
     }
 
     @Test

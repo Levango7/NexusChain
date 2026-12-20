@@ -6,6 +6,7 @@ import org.nexus.gateway.orchestration.connector.*;
 import org.nexus.gateway.orchestration.model.OrchPaymentStatus;
 import org.nexus.gateway.orchestration.model.OrchestratedPayment;
 import org.nexus.gateway.orchestration.outbox.PaymentCompletionOutboxService;
+import org.nexus.gateway.orchestration.idempotency.PaymentRequestClaimService;
 import org.nexus.gateway.orchestration.repository.OrchestratedPaymentRepository;
 import org.nexus.gateway.orchestration.routing.RoutingContext;
 import org.nexus.gateway.orchestration.routing.RoutingDecision;
@@ -92,6 +93,9 @@ public class OrchestrationService {
     /** Optional durable completion outbox (Spring-production path). */
     private PaymentCompletionOutboxService completionOutboxService;
 
+    /** Optional durable pre-channel idempotency claim (Spring-production path). */
+    private PaymentRequestClaimService paymentRequestClaimService;
+
     @Autowired
     public OrchestrationService(OrchestratedPaymentRepository repo,
                                 RoutingEngine routingEngine,
@@ -129,6 +133,11 @@ public class OrchestrationService {
     @Autowired(required = false)
     public void setCompletionOutboxService(PaymentCompletionOutboxService completionOutboxService) {
         this.completionOutboxService = completionOutboxService;
+    }
+
+    @Autowired(required = false)
+    public void setPaymentRequestClaimService(PaymentRequestClaimService paymentRequestClaimService) {
+        this.paymentRequestClaimService = paymentRequestClaimService;
     }
 
     /**
@@ -209,6 +218,8 @@ public class OrchestrationService {
         // 抢到占位才走到动账；catch 子句据此决定是否需要释放（声明在 try 之外，
         // 否则 catch 看不到作用域内的局部变量）。
         boolean claimed = false;
+        boolean dbClaimed = false;
+        String paymentId = "pay_" + UUID.randomUUID().toString().replace("-", "");
         final String idemKey = requestId == null || requestId.isBlank()
                 ? null : scopedRequestKey(merchantId, requestId);
         // P3-T5：支付创建主 span（payment.create），覆盖整个支付全链路
@@ -289,8 +300,30 @@ public class OrchestrationService {
                 }
             }
 
-            String paymentId = "pay_" + UUID.randomUUID().toString().replace("-", "");
             rootSpan.attr("payment.id", paymentId);
+
+            // Durable pre-channel claim: closes the Redis-loss race where both
+            // requests see no DB payment and both call a PSP before the unique
+            // (merchant_id, request_id) row is written.
+            if (idemKey != null && paymentRequestClaimService != null) {
+                PaymentRequestClaimService.Acquisition acquisition =
+                        paymentRequestClaimService.tryAcquire(merchantId, requestId, paymentId);
+                if (!acquisition.acquired()) {
+                    if (acquisition.existingPaymentId() != null) {
+                        OrchestratedPayment existing = repo.findById(acquisition.existingPaymentId()).orElse(null);
+                        if (existing != null) {
+                            repopulateIdempotencyMapping(idemKey, existing.getId());
+                            claimed = false;
+                            rootSpan.attr("payment.id", existing.getId())
+                                    .attr("payment.idempotent", true);
+                            return existing;
+                        }
+                    }
+                    throw new IllegalStateException(
+                            "Duplicate payment request in flight for requestId=" + requestId);
+                }
+                dbClaimed = true;
+            }
 
             // Risk gate: evaluate before routing to connectors. REJECTED/FROZEN -> FAILED immediately.
             PaymentRequest riskRequest = new PaymentRequest(
@@ -503,6 +536,13 @@ public class OrchestrationService {
             if (claimed) {
                 try {
                     idempotencyStore.releaseClaim(idemKey);
+                } catch (RuntimeException releaseFailure) {
+                    e.addSuppressed(releaseFailure);
+                }
+            }
+            if (dbClaimed) {
+                try {
+                    paymentRequestClaimService.release(merchantId, requestId, paymentId);
                 } catch (RuntimeException releaseFailure) {
                     e.addSuppressed(releaseFailure);
                 }

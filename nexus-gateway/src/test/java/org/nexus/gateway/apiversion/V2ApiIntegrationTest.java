@@ -55,6 +55,9 @@ class V2ApiIntegrationTest {
     @Autowired
     private org.nexus.gateway.orchestration.outbox.PaymentCompletionOutboxRepository completionOutboxRepository;
 
+    @Autowired
+    private org.nexus.gateway.orchestration.idempotency.PaymentRequestClaimRepository paymentRequestClaimRepository;
+
     // Spring Boot 4.0.8 升级修复：测试上下文未启用 tracing autoconfigure，
     // PaymentServiceImpl 等构造函数需要 Tracer bean，用 @MockitoBean 提供 mock。
     @MockitoBean
@@ -411,5 +414,24 @@ class V2ApiIntegrationTest {
         assertEquals(1, first);
         assertEquals(0, second);
         completionOutboxRepository.deleteById(row.get().getId());
+    }
+
+    @Test
+    @Order(21)
+    @DisplayName("持久幂等占位表按商户+requestId 唯一，重复并发占位只有一个成功")
+    @org.springframework.transaction.annotation.Transactional
+    void paymentRequestClaimIsUniquePerMerchantAndRequest() {
+        String requestId = "it_claim_" + System.nanoTime();
+        java.time.LocalDateTime now = java.time.LocalDateTime.now();
+        int first = paymentRequestClaimRepository.insertIgnore(9001L, requestId,
+                "pay_it_claim", now, now.plusMinutes(20));
+        int second = paymentRequestClaimRepository.insertIgnore(9001L, requestId,
+                "pay_it_claim_loser", now, now.plusMinutes(20));
+        var row = paymentRequestClaimRepository.findByMerchantIdAndRequestId(9001L, requestId);
+        assertTrue(row.isPresent());
+        assertEquals("pay_it_claim", row.get().getPaymentId());
+        assertEquals(1, first);
+        assertEquals(0, second);
+        paymentRequestClaimRepository.deleteById(row.get().getId());
     }
 }

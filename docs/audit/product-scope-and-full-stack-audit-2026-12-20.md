@@ -513,6 +513,26 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
 - **仍未覆盖**：webhook 派发仍是 afterCommit 尽力而为、不在 outbox 内；达到 FAILED 的
   outbox 没有运维查询/重放入口；不能宣称全系统 exactly-once。
 
+### 9.9 第八批：渠道调用前的持久幂等占位（2026-12-21）
+
+- 新增迁移 `V118__payment_request_claims.sql` 与 `payment_request_claims` 实体/Repository/
+  `PaymentRequestClaimService`：唯一键 `(merchant_id, request_id)`，保存预生成的
+  paymentId、created_at 与 expires_at（默认 20 分钟）。
+- **流程**：Redis `tryClaim` 仍是快路径；赢得 Redis 后、风控与任何 connector 调用之前，
+  通过 native `INSERT IGNORE` 抢占 DB 占位。若占位已被他人持有：查到胜者已落库的支付
+  则回填 Redis 映射并幂等返回；尚未落库则 409，**不会进入 connector 循环**。异常路径
+  只释放自己且未落库的 DB 占位（payment 已存在则保留为回放指针），同时释放 Redis 占位。
+  过期且无 payment 的崩溃占位可在 TTL 后条件删除并重试抢占（按旧 paymentId 条件删除，
+  不会删新赢家）；已有 payment 的 claim 永远不回收。
+- **验证**：`PaymentRequestClaimServiceTest` **5/5**（首抢成功、在飞 409、已落库重放、
+  过期回收、仅释放未落库自有 claim），`OrchestrationServiceTest` **42/42**（新增 DB 占位
+  在飞不调渠道/已有支付幂等返回 2 例），真实内存并发回归
+  `OrchestrationIdempotencyConcurrencyTest` **5/5**，`V2ApiIntegrationTest` **21/21**
+  （新增 claim 表 native insert-ignore 唯一性/持久化测试）。均 BUILD SUCCESSFUL。
+- **边界**：占位 TTL（20 分钟）短于极慢外部调用时，过期后可被回收——应结合 PSP 超时
+  配置评估；无后台 claim 清理任务（过期行只在同 request_id 重试时被条件回收）；
+  空白 requestId 不参与幂等（既有语义）。
+
 ## 10. 本轮收尾时仍存在的发布阻断（不能说“已经全部解决”）
 
 以下不是遗漏的小修，而是仍需要架构/数据模型决策或跨服务改造；本批不能把它们标成完成：
@@ -521,9 +541,9 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
    并由幂等 scheduler 重放；但创建同步 SUCCEEDED 路径是在 persist 之后才 enqueue
    （仍有小崩溃窗口），webhook 仍是 afterCommit 进程内派发，FAILED outbox 缺运维重放
    入口；全系统 exactly-once 仍未成立。
-2. **调用渠道前没有持久 reservation（B6 残留）**：正常 Redis 路径和 TTL 过期后的
-   顺序重试已修，但 Redis 完全丢失且并发请求同时越过 `tryClaim` 时，DB 唯一约束只能在
-   渠道返回后拒绝，无法阻止两次外部调用。需要渠道前 DB 占位（IN_PROGRESS）状态机。
+2. **持久占位已落地但仍有 TTL 边界（B6 残留）**：渠道调用前已有 DB 唯一
+   `payment_request_claims` 占位（Redis 丢失并发时仍只会一个调用渠道）；但 claim 默认
+   20 分钟 TTL 过期后可被回收，若外部调用真的超过 TTL 仍可能重复；且无后台清理任务。
 3. **清分 PROCESSING 崩溃恢复（B4 残留）**：行已保留不再丢失，但没有 claimed_at /
    自动重领/人工重跑入口；进程中途崩溃的订单可能长期停在 PROCESSING。
 4. **ChainConnector 之外的渠道状态与广播-落库窗口（B5 残留）**：DB hydration 依赖
