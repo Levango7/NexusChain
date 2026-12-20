@@ -95,8 +95,8 @@ public class OrchestratedRefundStateService {
         if (OrchestratedRefund.STATUS_SUCCEEDED.equals(refund.getStatus())) {
             return refund;
         }
-        if (!OrchestratedRefund.STATUS_PROCESSING.equals(refund.getStatus())) {
-            throw new IllegalStateException("refund is not PROCESSING: " + refund.getStatus());
+        if (!isFinalizableStatus(refund.getStatus())) {
+            throw new IllegalStateException("refund cannot succeed from status: " + refund.getStatus());
         }
         OrchestratedPayment payment = paymentRepository.findByIdForUpdate(refund.getPaymentId())
                 .orElseThrow(() -> new IllegalStateException("payment not found for refund"));
@@ -146,13 +146,27 @@ public class OrchestratedRefundStateService {
     public OrchestratedRefund fail(String refundId, String errorMessage) {
         OrchestratedRefund refund = refundRepository.findByIdForUpdate(refundId)
                 .orElseThrow(() -> new IllegalArgumentException("refund not found"));
-        if (!OrchestratedRefund.STATUS_PROCESSING.equals(refund.getStatus())) {
+        if (OrchestratedRefund.STATUS_FAILED.equals(refund.getStatus())) {
+            return refund;
+        }
+        if (!isFinalizableStatus(refund.getStatus())) {
             return refund;
         }
         refund.setStatus(OrchestratedRefund.STATUS_FAILED);
         refund.setErrorMessage(truncate(errorMessage));
         refund.setUpdatedAt(Instant.now());
         return refundRepository.save(refund);
+    }
+
+    /**
+     * Asynchronous connector outcomes (PENDING_CONFIRMATION / PENDING_APPROVAL)
+     * can still become SUCCEEDED or FAILED when the reconciler observes a
+     * final connector state. PROCESSING is the direct-call state.
+     */
+    private static boolean isFinalizableStatus(String status) {
+        return OrchestratedRefund.STATUS_PROCESSING.equals(status)
+                || OrchestratedRefund.STATUS_PENDING_APPROVAL.equals(status)
+                || OrchestratedRefund.STATUS_PENDING_CONFIRMATION.equals(status);
     }
 
     private String truncate(String message) {

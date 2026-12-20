@@ -3,6 +3,7 @@ package org.nexus.gateway.recovery;
 import org.nexus.settlement.clearing.ClearingOrder;
 import org.nexus.gateway.orchestration.outbox.PaymentCompletionOutbox;
 import org.nexus.gateway.orchestration.outbox.PaymentCompletionOutboxService;
+import org.nexus.gateway.orchestration.refund.OrchestratedRefund;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -28,11 +29,14 @@ public class RecoveryAdminController {
 
     private final ManualClearingRecoveryService service;
     private final PaymentCompletionOutboxService outboxService;
+    private final ManualRefundRecoveryService refundService;
 
     public RecoveryAdminController(ManualClearingRecoveryService service,
-                                   PaymentCompletionOutboxService outboxService) {
+                                   PaymentCompletionOutboxService outboxService,
+                                   ManualRefundRecoveryService refundService) {
         this.service = service;
         this.outboxService = outboxService;
+        this.refundService = refundService;
     }
 
     public record ClearingRecoveryRequest(String action, String txHash, String reason, Boolean confirmed) {}
@@ -57,6 +61,34 @@ public class RecoveryAdminController {
     }
 
     public record OutboxReplayRequest(String reason, Boolean confirmed) {}
+
+    public record RefundRecoveryRequest(String action, String connectorRefundId,
+                                        String reason, Boolean confirmed) {}
+
+    @PostMapping("/refunds/{refundId}/resolve")
+    public ResponseEntity<Map<String, Object>> resolveRefund(
+            @PathVariable String refundId,
+            @RequestBody RefundRecoveryRequest request,
+            Authentication authentication) {
+        if (request == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "request body is required");
+        }
+        OrchestratedRefund refund = refundService.resolve(
+                refundId,
+                request.action(),
+                request.connectorRefundId(),
+                request.reason(),
+                request.confirmed(),
+                authentication != null ? authentication.getName() : "unknown");
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("id", refund.getId());
+        body.put("paymentId", refund.getPaymentId());
+        body.put("status", refund.getStatus());
+        body.put("connectorRefundId", refund.getConnectorRefundId());
+        body.put("approvalId", refund.getApprovalId());
+        body.put("errorMessage", refund.getErrorMessage());
+        return ResponseEntity.ok(body);
+    }
 
     @GetMapping("/outbox/completion/failed")
     public ResponseEntity<List<Map<String, Object>>> failedOutbox() {

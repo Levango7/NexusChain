@@ -844,6 +844,47 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
   仍可能没有 completion outbox（已有直接事件兜底，但不是持久保证）；非成功状态 webhook
   仍 afterCommit 进程内派发；全系统 exactly-once 仍不成立。
 
+### 9.26 第二十四批：修正异步退款无法终结的状态门（2026-12-21）
+
+- 发现并修复上一批推进器的真实阻断：`OrchestratedRefundStateService.succeed` 原先只接受
+  `PROCESSING`，`fail` 对非 `PROCESSING` 直接返回，因此
+  `PENDING_CONFIRMATION`/`PENDING_APPROVAL` 即使查询到 SUCCESS/CLOSED，推进器调用也会
+  抛错或什么都不改，异步退款无法真正收口。
+- 状态服务新增内部 `isFinalizableStatus`：`PROCESSING`、`PENDING_CONFIRMATION`、
+  `PENDING_APPROVAL` 都可以通过 `succeed` 进入 SUCCEEDED（同事务将 payment
+  SUCCEEDED→REFUNDED），通过 `fail` 进入 FAILED（不翻 payment）；SUCCEEDED 的重复
+  succeed 仍幂等返回，FAILED 的重复 fail 幂等返回；`pendingApproval/pendingConfirmation`
+  仍只允许从 PROCESSING 进入，避免重放改写终态。
+- **验证**：`OrchestratedRefundStateServiceTest` **9/9**（新增 PENDING_CONFIRMATION
+  succeed 同时翻 payment、PENDING_APPROVAL fail 不翻 payment）；
+  `OrchestratedRefundConfirmationReconcilerTest` 5/5；`OrchestratedRefundServiceTest`
+  6/6。BUILD SUCCESSFUL。
+- **说明**：9.20/9.21 的推进器测试只 mock 了 state service，未覆盖真实状态门；
+  本批补上真实迁移测试。推进器仍为 at-least-once，没有告警指标；退款人工处置入口、
+  部分退款账本与旧退款链迁移仍未完成。
+
+### 9.27 第二十五批：PENDING 退款的 ADMIN 人工处置入口（2026-12-21）
+
+- 新增 `ManualRefundRecoveryService` 与 ADMIN-only
+  `POST /api/v1/recovery-admin/refunds/{refundId}/resolve`（沿用已排除 API key、
+  `@PreAuthorize("hasRole('ADMIN')")` 的 recovery-admin 控制器）：
+  请求体 `{action, connectorRefundId, reason, confirmed}`；必须 `confirmed=true` 和
+  非空 reason；只允许处于 `PENDING_APPROVAL`/`PENDING_CONFIRMATION` 的全额退款
+  （`PROCESSING` 正在渠道调用中，不接受人工抢占；其他状态 409）。
+  - `action=SUCCEEDED`：复用 `OrchestratedRefundStateService.succeed`，同一事务把
+    refund 置 SUCCEEDED、payment SUCCEEDED→REFUNDED；`connectorRefundId` 可传入证据
+    引用，缺省沿用行上已有 connectorRefundId。
+  - `action=FAILED`：复用 `fail`，refund 置 FAILED 并写入 `manual: <reason>` 错误，
+    payment 保持 SUCCEEDED，允许后续重新请求退款；不调用任何 connector。
+  处理 actor/reason/结果写 WARN 日志（非不可篡改审计表）。
+- **验证**：`ManualRefundRecoveryServiceTest` **3/3**（SUCCEEDED 使用传入/已有
+  connectorRefundId、FAILED 不调 connector 且走 fail、非 pending 409、缺 confirmed/
+  reason/非法 action 400）；`V2ApiIntegrationTest` 通过（controller 新依赖装配）。
+  BUILD SUCCESSFUL。
+- **仍未完成**：人工处置依赖运维确认 PSP/链上事实，不代替对账证据；没有只读的待人工
+  退款列表或告警指标；PROCESSING 退款崩溃仍无自动/人工收口；部分退款账本未实现；
+  WeChat amount.total 与旧退款链迁移仍在 §10。
+
 ## 10. 本轮收尾时仍存在的发布阻断（不能说“已经全部解决”）
 
 以下不是遗漏的小修，而是仍需要架构/数据模型决策或跨服务改造；本批不能把它们标成完成：
@@ -869,10 +910,12 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
 5. **编排全额退款已闭环但退款产品化仍未完成（B8 残留）**：新增
    `POST /api/v1/payments/{id}/refund` 带 request_id+全额校验、并发锁与
    SUCCEEDED→payment REFUNDED 状态闭环；PENDING_CONFIRMATION（WeChat）与
-   PENDING_APPROVAL（ChainConnector 审批链接 refresh）已有 ShedLock 推进器，但无告警
-   指标、缺少人工核对/重试入口；部分退款账本未实现；PROCESSING 中途崩溃无自动恢复；
-   旧 `RefundController`/旧 PaymentOrder 路径仍独立且仅支持 NEX（已 fail-closed，但未
-   统一迁移），WeChat 部分退款的 amount.total 也未改；退款不写清分/对账流水。
+   PENDING_APPROVAL（ChainConnector 审批链接 refresh）已有 ShedLock 推进器，且 9.26
+   修正状态门使两种 PENDING 状态能真实 SUCCEEDED/FAILED 收口；9.27 增加 ADMIN 人工
+   resolve 入口（confirmed+reason，仅 pending 状态，不调 connector）；但仍无告警指标与
+   只读待人工列表；部分退款账本未实现；PROCESSING 中途崩溃无自动恢复；旧
+   `RefundController`/旧 PaymentOrder 路径仍独立且仅支持 NEX（已 fail-closed，但未统一
+   迁移），WeChat 部分退款的 amount.total 也未改；退款不写清分/对账流水。
 6. **已有编排/清分只读对账报告，但全面对账仍未完成（B9 残留）**：
    `/api/v1/reconciliation/orchestrated/{summary,export}` 已覆盖编排支付、退款、
    clearing_order 与 clearing_settlement_records 的汇总和四类差异码；但旧

@@ -130,6 +130,35 @@ class OrchestratedRefundStateServiceTest {
     }
 
     @Test
+    void succeedFromPendingConfirmationFinalizesRefundAndPayment() {
+        OrchestratedRefund pending = refund(OrchestratedRefund.STATUS_PENDING_CONFIRMATION);
+        OrchestratedPayment payment = payment(OrchPaymentStatus.SUCCEEDED);
+        when(refunds.findByIdForUpdate("rf_1")).thenReturn(Optional.of(pending));
+        when(payments.findByIdForUpdate("pay_1")).thenReturn(Optional.of(payment));
+        when(refunds.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        OrchestratedRefund result = service.succeed("rf_1", "wx_refund_confirmed");
+
+        assertEquals(OrchestratedRefund.STATUS_SUCCEEDED, result.getStatus());
+        assertEquals("wx_refund_confirmed", result.getConnectorRefundId());
+        assertEquals(OrchPaymentStatus.REFUNDED, payment.getStatus());
+    }
+
+    @Test
+    void failFromPendingApprovalMarksFailedWithoutFlippingPayment() {
+        OrchestratedRefund pending = refund(OrchestratedRefund.STATUS_PENDING_APPROVAL);
+        OrchestratedPayment payment = payment(OrchPaymentStatus.SUCCEEDED);
+        when(refunds.findByIdForUpdate("rf_1")).thenReturn(Optional.of(pending));
+        when(refunds.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        OrchestratedRefund result = service.fail("rf_1", "approval rejected");
+
+        assertEquals(OrchestratedRefund.STATUS_FAILED, result.getStatus());
+        assertEquals("approval rejected", result.getErrorMessage());
+        verify(payments, never()).save(any());
+    }
+
+    @Test
     void pendingApprovalAndFailureDoNotFlipPaymentStatus() {
         OrchestratedRefund a = refund(OrchestratedRefund.STATUS_PROCESSING);
         when(refunds.findByIdForUpdate("rf_1")).thenReturn(Optional.of(a));
