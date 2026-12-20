@@ -77,6 +77,7 @@ const WithdrawalApprovalsPage: React.FC = () => {
 
   const [rejectTarget, setRejectTarget] = useState<WithdrawalRequestDto | null>(null);
   const [rejectReason, setRejectReason] = useState<string>("");
+  const [executeTarget, setExecuteTarget] = useState<WithdrawalRequestDto | null>(null);
 
   // 请求竞态守卫：只有最新一轮响应才允许写入 state（与 OrchestrationDashboard 同构）
   const fetchSeq = useRef(0);
@@ -491,9 +492,7 @@ const WithdrawalApprovalsPage: React.FC = () => {
                           size="sm"
                           leadingIcon={<PlayCircle size={14} />}
                           loading={busy}
-                          onClick={() =>
-                            runAction(it.requestId, () => executeWithdrawal(conn, it.requestId))
-                          }
+                          onClick={() => setExecuteTarget(it)}
                         >
                           {t("approvals.execute")}
                         </Button>
@@ -557,6 +556,46 @@ const WithdrawalApprovalsPage: React.FC = () => {
               className="w-full bg-surface-2 border border-border rounded-md px-3 py-2 text-sm text-fg placeholder:text-muted focus:outline-none focus-visible:shadow-focus resize-y"
             />
             <p className="text-xs text-muted">{t("approvals.rejectReasonHint")}</p>
+          </div>
+        )}
+      </Modal>
+
+      {/* === 链上执行二次确认（原子广播不可撤销）=== */}
+      <Modal
+        open={executeTarget !== null}
+        onClose={() => setExecuteTarget(null)}
+        title={t("approvals.executeConfirmTitle")}
+        footer={
+          <div className="flex justify-end gap-2">
+            <Button variant="ghost" size="sm" onClick={() => setExecuteTarget(null)}>
+              {t("common.cancel")}
+            </Button>
+            <Button
+              variant="danger"
+              size="sm"
+              onClick={() => {
+                const target = executeTarget;
+                if (!target) return;
+                setExecuteTarget(null);
+                runAction(target.requestId, () => executeWithdrawal(conn, target.requestId));
+              }}
+            >
+              {t("approvals.executeConfirm")}
+            </Button>
+          </div>
+        }
+      >
+        {executeTarget && (
+          <div className="space-y-3">
+            <p className="text-sm text-fg-2">
+              {t("approvals.executeConfirmFor", {
+                amount: String(executeTarget.amount),
+                currency: executeTarget.currency,
+                address: executeTarget.toAddress,
+              })}
+            </p>
+            <p className="text-xs text-muted break-all font-mono">{executeTarget.toAddress}</p>
+            <p className="text-xs text-danger">{t("approvals.executeConfirmHint")}</p>
           </div>
         )}
       </Modal>

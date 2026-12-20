@@ -640,6 +640,19 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
   多资产；旧 `RefundController` 的审批/执行与旧 `PaymentOrder` 的退款额度/对账仍未
   完全迁移到新退款模型；WeChat 部分退款的 amount.total 也未改。
 
+### 9.16 第十五批：提现执行前二次确认（2026-12-21）
+
+- `WithdrawalApprovalsPage` 的“执行”按钮不再直接调用 `executeWithdrawal`，改为打开
+  二次确认 Modal：展示金额、币种、收款地址，并用危险色提示链上广播不可撤销；
+  “取消”不调用后端，“确认执行”才调用。确认后 Modal 关闭再进入既有动作/刷新流程。
+  解决 B10 残留中的“无执行前确认弹窗”风险（防误触广播）。
+- **验证**：`WithdrawalApprovalsPage.test.tsx` **32/32**（新增执行确认用例：打开 Modal
+  时未调用、取消后仍未调用、确认后才调用 `executeWithdrawal(..., "r-appr")`）；
+  Prettier 通过；`npm run lint --workspace @nexus/explorer-frontend` 0 errors（只保留
+  既有 2 个无关 warning）；`npm run build --workspace @nexus/explorer-frontend` 通过。
+- **仍未完成**：APPROVER-only 仍能看到“执行”按钮并收到后端 403（队列已不会清空），
+  未按角色隐藏或显示能力；执行中的提现仍需运维走 recovery；审批动作无独立审计确认理由。
+
 ## 10. 本轮收尾时仍存在的发布阻断（不能说“已经全部解决”）
 
 以下不是遗漏的小修，而是仍需要架构/数据模型决策或跨服务改造；本批不能把它们标成完成：
@@ -672,9 +685,10 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
    nonce 表（prod compose 不发布它，但若未来作多副本边缘需改 Redis/粘性会话）；
    gateway 的 prod compose 已补 Redis replay store，仍需部署时确认 Redis 可达与
    fail-closed 告警。
-8. **审批 UI 安全余量（B10 残留）**：APPROVER-only 用户仍能看到“执行”按钮，点击会得到
-   403（队列仍保留，不再清空）；无执行前确认弹窗；未做按角色隐藏/显示能力。后端执行
-   EXECUTING 重试仍拒绝（安全），需运维走恢复任务。
+8. **审批 UI 安全余量（B10 残留）**：执行链上广播已有二次确认 Modal（展示金额/币种/
+   地址与不可撤销警告）；但 APPROVER-only 用户仍能看到“执行”按钮，点击会得到 403
+   （队列仍保留，不再清空），未做按角色隐藏/显示能力；审批动作无独立理由输入。后端
+   执行 EXECUTING 重试仍拒绝（安全），需运维走恢复任务。
 9. **发布/供应链仍有边界（§5 残留）**：release.yml 已加 `release-preflight`
    （tag 必须来自 master、tag==版本、版本检查、核心四模块单测）再 build/push，但尚未
    在 GitHub runner 实跑；不含全量 CI 门禁；交付脚本已对显式请求的 jar/镜像缺项 exit 3，

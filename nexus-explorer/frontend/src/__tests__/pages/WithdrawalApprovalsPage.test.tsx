@@ -387,6 +387,43 @@ describe("审批动作", () => {
     expect(screen.queryByRole("button", { name: "拒绝" })).not.toBeInTheDocument();
   });
 
+  it("执行链上广播前必须二次确认；取消不调用执行，确认后才调用", async () => {
+    m.listPendingWithdrawals.mockResolvedValue([req({ status: "APPROVED", requestId: "r-appr" })]);
+    m.getCustodyBalance.mockResolvedValue({ hot: "1", cold: "2" } as never);
+    m.checkWhitelist.mockResolvedValue({
+      address: "0xpayee0000000000000000000000000000000001",
+      whitelisted: true,
+      firstTimeDelay: false,
+    } as never);
+    m.executeWithdrawal.mockResolvedValue(req({ status: "EXECUTED" }) as never);
+    await renderPage();
+    const user = userEvent.setup();
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "执行" })).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole("button", { name: "执行" }));
+    await waitFor(() => {
+      expect(screen.getByText("确认执行提现")).toBeInTheDocument();
+    });
+    expect(
+      screen.getByText("链上广播不可撤销。请确认审批已完成、地址与金额无误。"),
+    ).toBeInTheDocument();
+    expect(m.executeWithdrawal).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: "取消" }));
+    await waitFor(() => {
+      expect(screen.queryByText("确认执行提现")).not.toBeInTheDocument();
+    });
+    expect(m.executeWithdrawal).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: "执行" }));
+    await user.click(screen.getByRole("button", { name: "确认执行" }));
+    await waitFor(() => {
+      expect(m.executeWithdrawal).toHaveBeenCalledWith(expect.anything(), "r-appr");
+    });
+  });
+
   it("EXECUTING 只可见、不提供重试执行入口（后端会拒绝且可能重复广播）", async () => {
     m.listPendingWithdrawals.mockResolvedValue([req({ status: "EXECUTING", requestId: "r-e" })]);
     m.getCustodyBalance.mockResolvedValue({ hot: "1", cold: "2" } as never);
