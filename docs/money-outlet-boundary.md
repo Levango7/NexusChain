@@ -41,7 +41,7 @@
    不得降级为"记账成功、链上未发生"（本仓为此已修过 MockConnector 静默假成功、桥广播假哈希两处）。
 5. **审计旁路**：审计写失败绝不阻断资金流程，但**资金动作必须有审计点**（新链新增时必须补齐）。
 
-## 3. 已知开放风险（截至 2026-10-12）
+## 3. 已知开放风险（最近更新 2026-12-20）
 
 | # | 风险 | 影响 | 状态 |
 |---|------|------|------|
@@ -51,9 +51,9 @@
 | 4 | `POST /api/v1/wallet/custody/rebalance` 的 floor pull 名为冷→热，实际由 gateway 用**热钱包公钥**签名（`fromAddress` 被忽略）⇒ 链上 hot→目标地址、账本 COLD→HOT，方向相反 | 自动回补会走错方向并造成账实不符 | **已 fail-closed**（2026-12-03：`legacyColdPathsEnabled=false`，floor pull 在余额变更/链上调用前抛错）。自动 cold→hot 仍未实现：需 MPC 冷钱包签名（`MpcColdWalletController`，ROLE_SIGNER/2-of-3）或人工离线操作；`CUSTODY_REBALANCE` 审批类型/限额/热地址配置未定义。 |
 | 5 | `withdrawFromCold` 一次调用触发**两次**链上动作（消耗一次提现审批 + 冷热调拨），且冷腿同受 #4 的热钱包签名问题影响 | 语义重叠，误接即重复/反向动账 | **已从 `CustodyService` 接口移除且生产实现硬关闭**（2026-12-03：接口无声明；`legacyColdPathsEnabled=false` 时在审批消耗前抛错；实现标 `@Deprecated(forRemoval)`，测试显式反射开启）。**Payout 腿已实现**（2026-12-04：热钱包出款 + HOT 幂等扣账）；**cold→hot 腿仍待产品决策**：必须先有冷签名通道（MPC/人工）与 `CUSTODY_REBALANCE` 审批/限额，不得复用当前 gateway 通道。 |
 | 6 | 提现审批链不校验/不冻结托管余额 | 理论上可超额提现 | **已修**（2026-12-04）：签名广播前校验币种（仅托管资产）与 HOT 余额，不足 fail-closed；`EXECUTED/EXECUTED_UNVERIFIED` 同事务幂等扣 HOT（`custody_withdrawal_debits`，V9），余额不足留 PENDING 重试，不扣成负数。 |
-| 7 | 大额提现（≥1 万）在 signing 侧转人工审批后，wallet 侧直接置 FAILED | 语义错（不是失败而是待审批），两条审批流未打通 | **未修**（建议：识别 2001/PENDING 语义，新增 `PENDING_MANUAL_REVIEW` 而非 FAILED） |
-| 8 | `ManualPayoutExecutor` 的"台账"只在进程内存 | 重启失忆、无核销端点 | **未修**（建议：落库 `payout_tasks` + 核销端点） |
-| 9 | `SettlementTransferService` DEBIT 分支不经出款闸门 | 若库中存在存量 PENDING 行会直接扣账 | **未修**（无生产者；建议加与 #2 同款防误接闸门） |
+| 7 | 大额提现（≥1 万）在 signing 侧转人工审批后，wallet 侧直接置 FAILED | 语义错（不是失败而是待审批），两条审批流未打通 | **已修**（2026-10-27 `(c)-lite`，#285 `45df2e05`）：signing 2001 持久化 `signingApprovalId` 并置 `AWAITING_APPROVAL`（不是 FAILED）；重试走 `resumeSigningApproval` 只查询/推进既有审批，绝不再次 `signTransfer`；审批通过后再广播并落 `EXECUTED`/`EXECUTED_UNVERIFIED`。回归：`WithdrawalSigningApprovalReuseTest`、`WithdrawalBusinessApprovalLegTest`、`WithdrawalDoubleSpendGuardTest`。 |
+| 8 | `ManualPayoutExecutor` 的"台账"只在进程内存 | 重启失忆、无核销端点 | **已修**（2026-12-20）：`manual_payout_tasks`（V115）落库 reference/账户/金额快照，同 reference 幂等；ADMIN `GET /api/v1/auto-withdraw/manual-payouts?status=PENDING|SETTLED|ALL` 查询、`POST /api/v1/auto-withdraw/manual-payouts/{reference}/confirm` 回填 bankRef 核销；PENDING→SETTLED 原子更新，同 bankRef 幂等、异 bankRef 409。 |
+| 9 | `SettlementTransferService` DEBIT 分支不经出款闸门 | 若库中存在存量 PENDING 行会直接扣账 | **已加闸门**（2026-12-19）：`nexus.settlement-transfer.debit-enabled=false` 默认 fail-closed，DEBIT 在落记录/动账前抛错；显式开启后才走既有 withdraw 路径；CREDIT 不受影响。 |
 
 ### 3.1 冷钱包出款/调拨拆分（关键前提：当前 gateway 只能热钱包签名）
 

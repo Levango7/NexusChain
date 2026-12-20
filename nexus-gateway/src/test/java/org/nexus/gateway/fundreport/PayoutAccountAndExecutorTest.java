@@ -5,6 +5,8 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -148,28 +150,57 @@ class MerchantPayoutAccountServiceTest {
  */
 class ManualPayoutExecutorTest {
 
-    @Test
-    @DisplayName("人工执行器：登记待打款任务，且同一 reference 幂等（不重复登记）")
-    void manualPayout_idempotent() {
-        ManualPayoutExecutor executor = new ManualPayoutExecutor();
+    private ManualPayoutTaskRepository repositoryWithMap(Map<String, ManualPayoutTask> store) {
+        ManualPayoutTaskRepository repository = mock(ManualPayoutTaskRepository.class);
+        when(repository.findByReference(anyString()))
+                .thenAnswer(inv -> Optional.ofNullable(store.get(inv.getArgument(0))));
+        when(repository.saveAndFlush(any(ManualPayoutTask.class))).thenAnswer(inv -> {
+            ManualPayoutTask task = inv.getArgument(0);
+            store.put(task.getReference(), task);
+            return task;
+        });
+        return repository;
+    }
+
+    private MerchantPayoutAccount activeAccount() {
         MerchantPayoutAccount account = new MerchantPayoutAccount();
+        account.setId(11L);
         account.setStatus(MerchantPayoutAccount.AccountStatus.ACTIVE);
-
-        String t1 = executor.pay(700L, account, new BigDecimal("100.00"), "REF1");
-        String t2 = executor.pay(700L, account, new BigDecimal("100.00"), "REF1");
-
-        assertEquals(t1, t2, "同一 reference 必须幂等（否则会重复打款）");
-        assertTrue(t1.startsWith("MANUAL_PAYOUT_REF1"));
+        account.setAccountType(MerchantPayoutAccount.AccountType.BANK_CARD);
+        account.setAccountNo("6222020202028888");
+        account.setAccountName("商户口径公司");
+        return account;
     }
 
     @Test
-    @DisplayName("人工执行器：账户未生效 → fail-closed 抛错（不出款）")
+    @DisplayName("人工执行器：待打款任务落库，重启后同 reference 仍幂等")
+    void manualPayout_idempotentAcrossExecutorInstances() {
+        Map<String, ManualPayoutTask> store = new HashMap<>();
+        ManualPayoutTaskRepository repository = repositoryWithMap(store);
+        MerchantPayoutAccount account = activeAccount();
+
+        ManualPayoutExecutor first = new ManualPayoutExecutor(repository);
+        String t1 = first.pay(700L, account, new BigDecimal("100.00"), "REF1");
+        ManualPayoutExecutor restarted = new ManualPayoutExecutor(repository);
+        String t2 = restarted.pay(700L, account, new BigDecimal("100.00"), "REF1");
+
+        assertEquals(t1, t2, "同一 reference 必须幂等（否则会重复打款）");
+        assertTrue(t1.startsWith("MANUAL_PAYOUT_REF1"));
+        assertEquals(1, store.size(), "同 reference 只能落一条台账任务");
+        assertEquals(ManualPayoutTask.Status.PENDING, store.get("REF1").getStatus());
+        assertEquals("商户口径公司", store.get("REF1").getAccountName());
+    }
+
+    @Test
+    @DisplayName("人工执行器：账户未生效 → fail-closed 抛错（不出款、不落任务）")
     void manualPayout_inactiveAccount_failsClosed() {
-        ManualPayoutExecutor executor = new ManualPayoutExecutor();
+        Map<String, ManualPayoutTask> store = new HashMap<>();
+        ManualPayoutExecutor executor = new ManualPayoutExecutor(repositoryWithMap(store));
         MerchantPayoutAccount account = new MerchantPayoutAccount();
         account.setStatus(MerchantPayoutAccount.AccountStatus.PENDING_VERIFY);
 
         assertThrows(PayoutException.class, () ->
                 executor.pay(700L, account, new BigDecimal("100.00"), "REF2"));
+        assertTrue(store.isEmpty());
     }
 }
