@@ -911,6 +911,23 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
   100 条样本且无分页/按商户过滤；`ledgerBooked=true` 的自动/人工差异仍需运维按
   §9.22 的显式接口处置；退款 `PROCESSING` 崩溃、部分退款账本与旧退款链迁移未改。
 
+### 9.29 第二十七批：本轮收尾全量回归（2026-12-21）
+
+- 在修复异步退款状态门、增加退款人工处置、清分人工处置、Outbox 重放/原子
+  persist+enqueue、审批 UI 角色门控和恢复诊断指标后，重新跑全量：
+  - `:nexus-gateway:test`：**349 suites / 3119 tests / 0 failures / 0 errors / 0 skipped**，
+    BUILD SUCCESSFUL（约 8 分钟）；
+  - `:nexus-settlement:test`：**40 suites / 350 tests** 通过；
+  - `:nexus-api-gateway:test`：**3 suites / 35 tests** 通过；
+  - `:nexus-wallet-service:test`：**52 suites / 476 tests / 7 skipped**，0 failures；
+  - `:nexus-gateway:integrationTest --tests V2ApiIntegrationTest`：**22/22**（在 §9.26–9.28
+    的 controller/service/repository/bean 改动后通过）；
+  - Explorer 前端全量（`--maxWorkers=1`）：**25 files / 241 tests** 通过；此前 lint
+    0 errors 与 build 通过（角色门控批次）。
+- **注意**：这些是本机可重复的测试结果，不是部署验收；§10 的剩余阻断（尤其部分退款、
+  旧退款链、非成功 webhook outbox、即将到期的 claim TTL、PROCESSING 退款崩溃恢复、
+  AlertEngine 规则/告警路由、release preflight 未在 GitHub runner 实跑）仍然成立。
+
 ## 10. 本轮收尾时仍存在的发布阻断（不能说“已经全部解决”）
 
 以下不是遗漏的小修，而是仍需要架构/数据模型决策或跨服务改造；本批不能把它们标成完成：
