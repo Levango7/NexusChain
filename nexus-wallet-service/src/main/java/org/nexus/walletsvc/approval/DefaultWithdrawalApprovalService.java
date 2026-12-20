@@ -1378,7 +1378,8 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
                 ? WithdrawalRequest.WithdrawalStatus.EXECUTED
                 : WithdrawalRequest.WithdrawalStatus.FAILED;
         int claimed = withdrawalRequestRepository.compareAndSetStatus(
-                approvalId, WithdrawalRequest.WithdrawalStatus.EXECUTED_UNVERIFIED, target);
+                approvalId, WithdrawalRequest.WithdrawalStatus.EXECUTED_UNVERIFIED, target,
+                LocalDateTime.now());
         if (claimed != 1) {
             // 条件 UPDATE 命中 0 行有两种原因，必须分开报：
             // 单号根本不存在（404，调用方拿错 ID）vs 状态已变（409，别人已裁决/仍是 PENDING）。
