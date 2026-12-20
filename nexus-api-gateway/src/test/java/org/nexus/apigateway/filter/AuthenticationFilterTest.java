@@ -131,6 +131,23 @@ class AuthenticationFilterTest {
         assertEquals(org.springframework.http.HttpStatus.UNAUTHORIZED, ex.getResponse().getStatusCode());
     }
 
+    @Test
+    void gatewayManagedPathsCanDelegateAuthToDownstream_otherRoutesStillProtected() throws Exception {
+        setField(filter, "delegatedPrefixesConfig",
+                "/api/v1/payments,/api/v1/orders,/api/v1/refunds,/api/v1/merchants,/api/v2");
+
+        var delegated = exchange(MockServerHttpRequest.post("/api/v1/payments"));
+        filter.filter(delegated, chain()).block();
+        assertNotEquals(org.springframework.http.HttpStatus.UNAUTHORIZED, delegated.getResponse().getStatusCode(),
+                "gateway-managed merchant path must not be rejected by a second incompatible HMAC check");
+
+        var protectedWallet = exchange(MockServerHttpRequest.get("/api/v1/wallet/withdrawal/queue"));
+        filter.filter(protectedWallet, chain()).block();
+        assertEquals(org.springframework.http.HttpStatus.UNAUTHORIZED,
+                protectedWallet.getResponse().getStatusCode(),
+                "routes outside the delegated list still require edge authentication");
+    }
+
     // === 新头 X-NexusChain-* ===
 
     @Test

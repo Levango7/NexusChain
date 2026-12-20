@@ -469,3 +469,14 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
 - **验证**：`ChainConnectorTest` 9/9（新增重启/新副本经 DB hydration 后确认成功 1 例）、
   `ChainConnectorApprovalTest` 9/9、`AlipayConnectorTest` 32/32（新增嵌套 create 与
   nested query/refund + code!=10000 3 个场景），BUILD SUCCESSFUL。
+
+### 9.6 第六批：api-gateway 外层的双重 HMAC 冲突（2026-12-20）
+
+- **B1 的 api-gateway 二层冲突已修**：`AuthenticationFilter` 新增
+  `nexus.api-gateway.auth.delegated-prefixes`；prod 配置对 gateway 自鉴权的
+  payments/orders/refunds/merchants/callbacks/qr/checkout/webhooks/v2 路径放行到下游，
+  nexus-gateway 继续按商户 API Key + 同一份请求签名密钥验签（同一套 X-NexusChain-* 头），
+  不再出现“外层静态 key/HMAC + 内层商户 HMAC 两套 canonical 永远无法同时通过”。
+  wallet/signing/bridge 等不在委托列表的路径仍保留 edge 鉴权。
+- **验证**：`AuthenticationFilterTest` **22/22**（新增委托路径免双层鉴权、非委托
+  wallet 路径仍 401 的回归）；BUILD SUCCESSFUL。

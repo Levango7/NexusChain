@@ -156,6 +156,16 @@ public class AuthenticationFilter implements GlobalFilter, Ordered {
     private boolean signatureLegacyEnabled;
 
     /**
+     * Comma-separated path prefixes whose downstream already authenticates the
+     * caller (nexus-gateway verifies the same merchant API key/HMAC with its
+     * own shared signing secret). The edge must not demand a second,
+     * incompatible HMAC layer for these paths. Empty by default; prod enables
+     * the gateway-managed prefixes explicitly.
+     */
+    @Value("${nexus.api-gateway.auth.delegated-prefixes:}")
+    private String delegatedPrefixesConfig;
+
+    /**
      * Nonce -> expiry(ms)。已过期的 entry 惰性驱逐。
      * <p>单实例 MVP 使用内存 Map；多实例部署需替换为 Redis SET NX + TTL 共享存储。</p>
      */
@@ -168,7 +178,7 @@ public class AuthenticationFilter implements GlobalFilter, Ordered {
         String method = request.getMethod().name();
 
         // 放行：Actuator 端点
-        if (isWhitelisted(path)) {
+        if (isWhitelisted(path) || isDelegated(path)) {
             return chain.filter(exchange);
         }
         // 放行：CORS 预检
@@ -269,6 +279,20 @@ public class AuthenticationFilter implements GlobalFilter, Ordered {
         }
         for (String prefix : WHITELIST_PREFIXES) {
             if (path.startsWith(prefix)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Edge delegates authentication to the downstream service for configured prefixes. */
+    private boolean isDelegated(String path) {
+        if (!StringUtils.hasText(delegatedPrefixesConfig)) {
+            return false;
+        }
+        for (String prefix : delegatedPrefixesConfig.split(",")) {
+            String trimmed = prefix.trim();
+            if (!trimmed.isEmpty() && path.startsWith(trimmed)) {
                 return true;
             }
         }

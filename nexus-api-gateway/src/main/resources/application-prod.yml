@@ -23,6 +23,10 @@ nexus:
     auth:
       legacy-headers-enabled: ${NEX_AUTH_LEGACY_HEADERS:false}
       signature-legacy-enabled: ${NEX_SIGNATURE_LEGACY_ENABLED:false}
+      # nexus-gateway 自己验商户 API Key + HMAC（同一套 X-NexusChain-* 头与共享密钥）。
+      # 边缘若再验一套静态 key/HMAC，两层 canonical 不一致会导致所有商户请求恒 401。
+      # 这些路径交由下游 gateway 鉴权；钱包/签名/跨链等仍走边缘自己的鉴权。
+      delegated-prefixes: ${NEX_AUTH_DELEGATED_PREFIXES:/api/v1/payments,/api/v1/orders,/api/v1/refunds,/api/v1/merchants,/api/v1/callbacks,/api/v1/qr,/api/v1/checkout,/api/v1/webhooks,/api/v2}
     ratelimit:
       # Redis 故障时边缘限流不能静默放行（fail-open）；生产改为拒绝，交给运维恢复。
       fail-closed: ${NEX_RATELIMIT_FAIL_CLOSED:true}
