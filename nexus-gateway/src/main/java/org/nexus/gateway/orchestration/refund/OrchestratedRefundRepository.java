@@ -22,6 +22,8 @@ public interface OrchestratedRefundRepository extends JpaRepository<Orchestrated
 
     List<OrchestratedRefund> findTop100ByStatusOrderByUpdatedAtAsc(String status);
 
+    long countByStatus(String status);
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select r from OrchestratedRefund r where r.id = :id")
     Optional<OrchestratedRefund> findByIdForUpdate(@Param("id") String id);

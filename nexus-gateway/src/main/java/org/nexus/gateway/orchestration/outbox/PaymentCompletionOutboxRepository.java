@@ -25,6 +25,8 @@ public interface PaymentCompletionOutboxRepository extends JpaRepository<Payment
     /** Failed rows for the ADMIN recovery list; bounded sample. */
     List<PaymentCompletionOutbox> findTop100ByStatusOrderByIdAsc(String status);
 
+    long countByStatus(String status);
+
     @Modifying
     @Query(value = "INSERT IGNORE INTO payment_completion_outbox "
             + "(payment_id, event_type, payload, status, attempts, next_attempt_at, last_error, "

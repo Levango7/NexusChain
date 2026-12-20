@@ -885,6 +885,32 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
   退款列表或告警指标；PROCESSING 退款崩溃仍无自动/人工收口；部分退款账本未实现；
   WeChat amount.total 与旧退款链迁移仍在 §10。
 
+### 9.28 第二十六批：待人工状态的只读诊断列表与 Micrometer 指标（2026-12-21）
+
+- 新增 `RecoveryDiagnosticsService`（只读，不修改订单/退款）：
+  - `counts()`：退款 `PENDING_APPROVAL`/`PENDING_CONFIRMATION`、completion outbox
+    `FAILED`/`PENDING`、清分 `PROCESSING` 的真实计数（repository `countByStatus`）。
+  - `pendingRefunds()`：两种 pending 退款各最多 100 条，返回 id、paymentId、merchantId、
+    amount/currency、status、connectorId、connectorRefundId、approvalId、errorMessage、
+    createdAt/updatedAt，供人工核对。
+  - `processingClearing()`：最多 100 条 PROCESSING 清分单，含 claimedAt、amount、
+    paymentId 以及 ledgerBooked/reversalExists 两个账本标志，便于识别
+    `FAILED_REVERSED` 与 `SETTLED` 候选。
+  - 新增 ADMIN 只读端点（同 recovery-admin 鉴权）：
+    `GET /api/v1/recovery-admin/summary`、`GET .../refunds/pending`、
+    `GET .../clearing/processing`。
+- 新增 `RecoveryMetrics`：注册 5 个 Micrometer Gauge（`nexus.recovery.refund_pending_approval`、
+  `...refund_pending_confirmation`、`...completion_outbox_failed`、
+  `...completion_outbox_pending`、`...clearing_processing`），由 scheduled refresh
+  （默认 60s，可配 `nexus.recovery.metrics-interval-ms`）更新；DB 刷新失败保留旧值并
+  WARN，不中断业务。指标可被 Prometheus 抓取。
+- **验证**：新增 `RecoveryDiagnosticsAndMetricsTest` **4/4**（计数聚合、pending 退款
+  映射、PROCESSING 账本标志只读、Gauge 刷新值）；`V2ApiIntegrationTest` 通过（新
+  repository 方法、diagnostics 与 metrics bean 装配）。BUILD SUCCESSFUL。
+- **仍未完成**：仅暴露指标与只读列表，尚无 AlertEngine 阈值规则/告警路由；列表是固定
+  100 条样本且无分页/按商户过滤；`ledgerBooked=true` 的自动/人工差异仍需运维按
+  §9.22 的显式接口处置；退款 `PROCESSING` 崩溃、部分退款账本与旧退款链迁移未改。
+
 ## 10. 本轮收尾时仍存在的发布阻断（不能说“已经全部解决”）
 
 以下不是遗漏的小修，而是仍需要架构/数据模型决策或跨服务改造；本批不能把它们标成完成：
@@ -899,11 +925,13 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
 2. **持久占位已落地但仍有 TTL 边界（B6 残留）**：渠道调用前已有 DB 唯一
    `payment_request_claims` 占位（Redis 丢失并发时仍只会一个调用渠道）；但 claim 默认
    20 分钟 TTL 过期后可被回收，若外部调用真的超过 TTL 仍可能重复；且无后台清理任务。
-3. **清分 PROCESSING 已加安全自动恢复与 ADMIN 人工处置，但仍无告警/队列（B4
-   残留）**：无账本分录的陈旧 PROCESSING 可自动回 PENDING 重领；有账本分录的订单
-   可通过 ADMIN `POST /api/v1/recovery-admin/clearing/{orderId}/resolve` 显式
-   SETTLED 或 FAILED_REVERSED（需 confirmed+reason，拒绝自动重跑）；仍缺少告警指标
-   与人工候选只读运维列表，且人工处置依赖运维确认链上事实。
+3. **清分 PROCESSING 已有自动恢复、人工处置、只读列表与指标（B4 残留）**：无账本
+   分录的陈旧 PROCESSING 可自动回 PENDING 重领；有账本分录的订单可通过 ADMIN
+   `POST /api/v1/recovery-admin/clearing/{orderId}/resolve` 显式 SETTLED 或
+   FAILED_REVERSED（需 confirmed+reason，拒绝自动重跑）；`GET .../clearing/processing`
+   只读列出候选与 ledgerBooked/reversalExists，Micrometer Gauge
+   `nexus.recovery.clearing_processing` 暴露计数；尚无 AlertEngine 阈值规则/告警路由，
+   列表是 100 条样本，人工处置依赖运维确认链上事实。
 4. **ChainConnector 之外的渠道状态与广播-落库窗口（B5 残留）**：DB hydration 依赖
    支付行已写入 connectorPaymentId/txHash；进程在广播与 persist 之间崩溃仍无法恢复；
    ConsortiumConnector/其他 PSP 的进程内状态未同型治理。
@@ -912,8 +940,10 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
    SUCCEEDED→payment REFUNDED 状态闭环；PENDING_CONFIRMATION（WeChat）与
    PENDING_APPROVAL（ChainConnector 审批链接 refresh）已有 ShedLock 推进器，且 9.26
    修正状态门使两种 PENDING 状态能真实 SUCCEEDED/FAILED 收口；9.27 增加 ADMIN 人工
-   resolve 入口（confirmed+reason，仅 pending 状态，不调 connector）；但仍无告警指标与
-   只读待人工列表；部分退款账本未实现；PROCESSING 中途崩溃无自动恢复；旧
+   resolve 入口（confirmed+reason，仅 pending 状态，不调 connector）；`GET .../refunds/pending`
+   只读列出 pending 退款，5 个 Micrometer Gauge 暴露 pending/refund/outbox/clearing
+   计数；仍无 AlertEngine 阈值规则/告警路由；部分退款账本未实现；PROCESSING 中途崩溃
+   无自动恢复；旧
    `RefundController`/旧 PaymentOrder 路径仍独立且仅支持 NEX（已 fail-closed，但未统一
    迁移），WeChat 部分退款的 amount.total 也未改；退款不写清分/对账流水。
 6. **已有编排/清分只读对账报告，但全面对账仍未完成（B9 残留）**：

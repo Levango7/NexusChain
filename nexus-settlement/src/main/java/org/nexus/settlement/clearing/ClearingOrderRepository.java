@@ -26,6 +26,8 @@ public interface ClearingOrderRepository extends JpaRepository<ClearingOrder, St
      */
     List<ClearingOrder> findByStatus(ClearingOrder.OrderStatus status);
 
+    long countByStatus(ClearingOrder.OrderStatus status);
+
     /** Idempotency check for the durable completion event consumer. */
     boolean existsByPaymentId(Long paymentId);
 
