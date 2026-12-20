@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import org.nexus.analytics.event.PaymentCompletedEvent;
 import org.nexus.settlement.clearing.ClearingOrder;
 import org.nexus.settlement.clearing.ClearingOrderRepository;
+import org.nexus.settlement.clearing.Ledger;
 
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -182,5 +183,60 @@ class SettlementEventCollectorTest {
         verify(repository).existsByPaymentId(1L);
         verify(repository, never()).save(any());
         assertTrue(dbCollector.drainStaging().isEmpty());
+    }
+
+    @Test
+    void staleProcessingWithoutLedgerEntriesIsRequeuedAndReclaimed() {
+        ClearingOrderRepository repository = mock(ClearingOrderRepository.class);
+        Ledger ledger = mock(Ledger.class);
+        ClearingOrder stale = new ClearingOrder();
+        stale.setOrderId("clr_stale");
+        stale.setMerchantId("100");
+        stale.setAmount(new BigDecimal("10"));
+        stale.setCurrency("USD");
+        stale.setStatus(ClearingOrder.OrderStatus.PROCESSING);
+        stale.setCreatedAt(Instant.now().minusSeconds(7200));
+        stale.setClaimedAt(Instant.now().minusSeconds(3600));
+        when(repository.findStaleProcessingForUpdate(
+                org.mockito.ArgumentMatchers.eq(ClearingOrder.OrderStatus.PROCESSING),
+                any(Instant.class))).thenReturn(new ArrayList<>(List.of(stale)));
+        when(ledger.hasSettlementEntries("clr_stale")).thenReturn(false);
+        when(repository.findByStatusForUpdate(ClearingOrder.OrderStatus.PENDING))
+                .thenAnswer(inv -> List.of(stale));
+        when(repository.saveAll(anyList())).thenAnswer(inv -> inv.getArgument(0));
+        SettlementEventCollector dbCollector = new SettlementEventCollector(repository, null);
+        dbCollector.setLedger(ledger);
+
+        List<ClearingOrder> claimed = dbCollector.drainStaging();
+
+        assertEquals(1, claimed.size());
+        assertEquals(ClearingOrder.OrderStatus.PROCESSING, stale.getStatus());
+        assertNotNull(stale.getClaimedAt());
+        verify(ledger).hasSettlementEntries("clr_stale");
+        verify(repository, org.mockito.Mockito.atLeastOnce()).saveAll(anyList());
+    }
+
+    @Test
+    void staleProcessingWithLedgerEntriesIsNeverAutomaticallyRequeued() {
+        ClearingOrderRepository repository = mock(ClearingOrderRepository.class);
+        Ledger ledger = mock(Ledger.class);
+        ClearingOrder stale = new ClearingOrder();
+        stale.setOrderId("clr_manual");
+        stale.setMerchantId("100");
+        stale.setStatus(ClearingOrder.OrderStatus.PROCESSING);
+        stale.setClaimedAt(Instant.now().minusSeconds(3600));
+        when(repository.findStaleProcessingForUpdate(
+                org.mockito.ArgumentMatchers.eq(ClearingOrder.OrderStatus.PROCESSING),
+                any(Instant.class))).thenReturn(new ArrayList<>(List.of(stale)));
+        when(ledger.hasSettlementEntries("clr_manual")).thenReturn(true);
+        when(repository.findByStatusForUpdate(ClearingOrder.OrderStatus.PENDING))
+                .thenReturn(List.of());
+        SettlementEventCollector dbCollector = new SettlementEventCollector(repository, null);
+        dbCollector.setLedger(ledger);
+
+        assertTrue(dbCollector.drainStaging().isEmpty());
+        assertEquals(ClearingOrder.OrderStatus.PROCESSING, stale.getStatus());
+        verify(ledger).hasSettlementEntries("clr_manual");
+        verify(repository, never()).saveAll(anyList());
     }
 }

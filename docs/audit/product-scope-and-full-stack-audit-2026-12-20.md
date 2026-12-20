@@ -668,6 +668,29 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
   已在 prod compose/Helm 配置；Redis 运维可用性和告警仍是部署前提；无 Redis bean 的
   单元/本地模式仍使用进程内 Map（仅适用于单实例）。
 
+### 9.18 第十七批：清分 PROCESSING 的安全自动恢复（2026-12-21）
+
+- `ClearingOrder` 新增 `claimedAt`（`@JsonIgnore`，不改变旧 JSON 契约）与迁移
+  `V120__clearing_claimed_at.sql`；`SettlementEventCollector.drainStaging()` 在 DB 模式
+  认领 PENDING→PROCESSING 时写入 claimedAt，并在每轮开头回收**过期且没有账本分录**的
+  PROCESSING：
+  - 用悲观锁读取 `status=PROCESSING AND claimed_at < now - staleProcessingSeconds`
+    （默认 1800 秒，可配 `nexus.settlement.stale-processing-seconds`）；
+  - 通过 `Ledger.hasSettlementEntries(orderId)` 检查账本（DB 模式查 ledger_entry 的
+    reference，内存模式查 entries）——**无分录**才安全重置为 PENDING、清空 claimedAt，
+    随后在同一事务按正常周期与 PENDING 锁重新认领；
+  - 已有分录（说明 bookSettlement 可能已发生或链上可能已执行）的陈旧 PROCESSING
+    **绝不自动重跑**，仅告警留给人工核对，避免重复贷账/重复出款。
+- `Ledger` 新增只读 `hasSettlementEntries(reference)`；不改 bookSettlement 的现行语义。
+- **验证**：`SettlementEventCollectorTest` **12/12**（新增无账本陈旧单回收并重新认领、
+  有账本陈旧单保持 PROCESSING 且不 saveAll 2 例）；`:nexus-settlement:test` 通过（同时
+  修正既有 ClearingOrder 状态枚举计数测试从 5→6 以包括之前新增的 PROCESSING）；
+  `V2ApiIntegrationTest` 22/22。BUILD SUCCESSFUL。
+- **边界**：有账本分录的 PROCESSING 仍需人工/后续对账处理（没有自动冲正或重放）；
+  stale 阈值依赖调度单实例锁与时间假设（晚于阈值且记账前长时间卡住的批次可能被回收，
+  但需符合 ShedLock 与配置前提）；未新增人工恢复 API 或报警指标；`claimedAt` 迁移需
+  在部署前执行 V120。
+
 ## 10. 本轮收尾时仍存在的发布阻断（不能说“已经全部解决”）
 
 以下不是遗漏的小修，而是仍需要架构/数据模型决策或跨服务改造；本批不能把它们标成完成：
@@ -679,8 +702,9 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
 2. **持久占位已落地但仍有 TTL 边界（B6 残留）**：渠道调用前已有 DB 唯一
    `payment_request_claims` 占位（Redis 丢失并发时仍只会一个调用渠道）；但 claim 默认
    20 分钟 TTL 过期后可被回收，若外部调用真的超过 TTL 仍可能重复；且无后台清理任务。
-3. **清分 PROCESSING 崩溃恢复（B4 残留）**：行已保留不再丢失，但没有 claimed_at /
-   自动重领/人工重跑入口；进程中途崩溃的订单可能长期停在 PROCESSING。
+3. **清分 PROCESSING 已加安全自动恢复但仍有人工分支（B4 残留）**：新增 claimed_at
+   与过期回收——无账本分录的陈旧 PROCESSING 可自动回 PENDING 重领；已有账本分录的
+   订单仍保持 PROCESSING，不做自动冲正/重放，缺少人工恢复 API 与告警指标。
 4. **ChainConnector 之外的渠道状态与广播-落库窗口（B5 残留）**：DB hydration 依赖
    支付行已写入 connectorPaymentId/txHash；进程在广播与 persist 之间崩溃仍无法恢复；
    ConsortiumConnector/其他 PSP 的进程内状态未同型治理。

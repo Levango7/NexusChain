@@ -1,6 +1,7 @@
 package org.nexus.settlement.clearing;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
@@ -65,6 +66,15 @@ public class ClearingOrder {
     @Column(name = "created_at", nullable = false, columnDefinition = "TIMESTAMP(6)")
     @JsonProperty("createdAt")
     private Instant createdAt;
+
+    /**
+     * When the scheduler claimed this order into PROCESSING. Used only by the
+     * safe stale-PROCESSING recovery (no ledger entries yet ⇒ requeue); hidden
+     * from the legacy JSON contract.
+     */
+    @JsonIgnore
+    @Column(name = "claimed_at", columnDefinition = "TIMESTAMP(6)")
+    private Instant claimedAt;
 
     /** 关联支付单 ID（来自 PaymentCompletedEvent） */
     @Column(name = "payment_id")
@@ -157,6 +167,8 @@ public class ClearingOrder {
 
     public Instant getCreatedAt() { return createdAt; }
     public void setCreatedAt(Instant createdAt) { this.createdAt = createdAt; }
+    public Instant getClaimedAt() { return claimedAt; }
+    public void setClaimedAt(Instant claimedAt) { this.claimedAt = claimedAt; }
 
     public Long getPaymentId() { return paymentId; }
     public void setPaymentId(Long paymentId) { this.paymentId = paymentId; }

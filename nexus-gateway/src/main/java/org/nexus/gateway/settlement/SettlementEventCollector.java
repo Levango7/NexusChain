@@ -3,9 +3,11 @@ package org.nexus.gateway.settlement;
 import org.nexus.analytics.event.PaymentCompletedEvent;
 import org.nexus.settlement.clearing.ClearingOrder;
 import org.nexus.settlement.clearing.ClearingOrderRepository;
+import org.nexus.settlement.clearing.Ledger;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
@@ -52,6 +54,16 @@ public class SettlementEventCollector {
 
     /** 结算周期服务（null 则回退默认 T1，保证纯单测兼容） */
     private final SettlementCycleService settlementCycleService;
+
+    private Ledger ledger;
+
+    @Value("${nexus.settlement.stale-processing-seconds:1800}")
+    private long staleProcessingSeconds = 1800;
+
+    @Autowired(required = false)
+    public void setLedger(Ledger ledger) {
+        this.ledger = ledger;
+    }
 
     /** 纯内存构造器（既有测试 new SettlementEventCollector() 走此路径） */
     public SettlementEventCollector() {
@@ -118,6 +130,7 @@ public class SettlementEventCollector {
     @Transactional
     public List<ClearingOrder> drainStaging() {
         if (clearingOrderRepository != null) {
+            recoverSafeStaleProcessing();
             // 用悲观写锁认领，而不是删除：处理失败/进程崩溃时订单仍留在 clearing_order。
             List<ClearingOrder> pending =
                     clearingOrderRepository.findByStatusForUpdate(ClearingOrder.OrderStatus.PENDING);
@@ -125,6 +138,7 @@ public class SettlementEventCollector {
             for (ClearingOrder order : pending) {
                 if (isEligibleForSettlement(order)) {
                     order.setStatus(ClearingOrder.OrderStatus.PROCESSING);
+                    order.setClaimedAt(Instant.now());
                     eligible.add(order);
                 }
             }
@@ -136,6 +150,37 @@ public class SettlementEventCollector {
         List<ClearingOrder> drained = List.copyOf(stagingOrders);
         stagingOrders.clear();
         return drained;
+    }
+
+    /**
+     * Reclaim only stale PROCESSING orders that have NO ledger entries for their
+     * orderId. A crash before bookSettlement is then safe to rerun; any order
+     * with ledger entries may already have been booked or broadcast and is left
+     * for manual reconciliation (never auto-resubmitted).
+     */
+    private void recoverSafeStaleProcessing() {
+        if (ledger == null) {
+            return;
+        }
+        Instant cutoff = Instant.now().minusSeconds(staleProcessingSeconds);
+        List<ClearingOrder> stale = clearingOrderRepository.findStaleProcessingForUpdate(
+                ClearingOrder.OrderStatus.PROCESSING, cutoff);
+        List<ClearingOrder> recovered = new java.util.ArrayList<>();
+        for (ClearingOrder order : stale) {
+            if (ledger.hasSettlementEntries(order.getOrderId())) {
+                log.warn("Stale PROCESSING clearing order has ledger entries; manual reconciliation required: orderId={}",
+                        order.getOrderId());
+                continue;
+            }
+            order.setStatus(ClearingOrder.OrderStatus.PENDING);
+            order.setClaimedAt(null);
+            recovered.add(order);
+            log.warn("Recovered stale PROCESSING clearing order with no ledger entries: orderId={}",
+                    order.getOrderId());
+        }
+        if (!recovered.isEmpty()) {
+            clearingOrderRepository.saveAll(recovered);
+        }
     }
 
     /**

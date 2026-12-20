@@ -194,6 +194,25 @@ public class Ledger {
                 account);
     }
 
+    /**
+     * Whether any ledger entry exists for this business reference. SAFE clearing
+     * recovery uses this to avoid re-running a settlement that may already have
+     * been booked (bookSettlement has no automatic reference dedup).
+     */
+    public boolean hasSettlementEntries(String reference) {
+        if (reference == null) {
+            return false;
+        }
+        if (dbMode()) {
+            Integer count = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM ledger_entry WHERE reference = ?", Integer.class, reference);
+            return count != null && count > 0;
+        }
+        return entriesByAccount.values().stream()
+                .flatMap(List::stream)
+                .anyMatch(e -> reference.equals(e.getReference()));
+    }
+
     // ============ 内部 ============
 
     private boolean dbMode() {
