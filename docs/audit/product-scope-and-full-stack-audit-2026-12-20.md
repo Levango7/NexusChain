@@ -610,14 +610,30 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
   路径仍可能错）；微信退款请求仍按 out_trade_no 发起，未改用 transaction_id/refund_id
   查询；旧 RefundController/旧 PaymentOrder 退款链仍未治理。
 
+### 9.14 第十三批：成功 webhook 纳入完成 Outbox（2026-12-21）
+
+- `PaymentCompletionOutboxDispatcher` 增加可选
+  `OrchestrationWebhookDispatcher`/`OrchestratedPaymentRepository` 注入；完成事件在
+  同一事务内发布并调用结算确认之后，按 payload 的 orchestrationPaymentId 重新读取
+  payment 并触发 webhook 派发（异步入队），随后才标记 outbox SENT。这样回调/轮询成功
+  后、afterCommit webhook 调用前崩溃，Outbox 重放仍会补上成功 webhook。
+- 幂等：`WebhookDeliveryService` 按 paymentId+event 去重（active_key / 历史记录），
+  与 `PaymentCallbackService.afterCommit` 的原派发重复时只保留一条有效投递；Dispatcher
+  在事务内触发的是 @Async 入队，不等待 HTTP。
+- **验证**：`PaymentCompletionOutboxTest` 3/3（新增断言成功 dispatch 会调用 webhook）；
+  `V2ApiIntegrationTest` 22/22（Spring context 注入无循环）。BUILD SUCCESSFUL。
+- **边界**：只覆盖成功完成事件；PROCESSING/FAILED 等非成功状态 webhook 仍是
+  afterCommit 尽力派发，没有独立 outbox；webhook 投递队列本身仍依赖
+  WebhookDeliveryService/Kafka 模式配置。
+
 ## 10. 本轮收尾时仍存在的发布阻断（不能说“已经全部解决”）
 
 以下不是遗漏的小修，而是仍需要架构/数据模型决策或跨服务改造；本批不能把它们标成完成：
 
 1. **Outbox 已落地但仍有边界（B2 残留）**：回调/轮询的状态迁移已与持久 outbox 同事务，
-   并由幂等 scheduler 重放；但创建同步 SUCCEEDED 路径是在 persist 之后才 enqueue
-   （仍有小崩溃窗口），webhook 仍是 afterCommit 进程内派发，FAILED outbox 缺运维重放
-   入口；全系统 exactly-once 仍未成立。
+   并由幂等 scheduler 重放；成功完成事件的 webhook 也已纳入 outbox；但创建同步 SUCCEEDED
+   路径是在 persist 之后才 enqueue（仍有小崩溃窗口），非成功状态 webhook 仍是
+   afterCommit 进程内派发，FAILED outbox 缺运维重放入口；全系统 exactly-once 仍未成立。
 2. **持久占位已落地但仍有 TTL 边界（B6 残留）**：渠道调用前已有 DB 唯一
    `payment_request_claims` 占位（Redis 丢失并发时仍只会一个调用渠道）；但 claim 默认
    20 分钟 TTL 过期后可被回收，若外部调用真的超过 TTL 仍可能重复；且无后台清理任务。

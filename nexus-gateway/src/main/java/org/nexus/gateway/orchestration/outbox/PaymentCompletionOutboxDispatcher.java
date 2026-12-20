@@ -3,10 +3,14 @@ package org.nexus.gateway.orchestration.outbox;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import org.nexus.analytics.event.PaymentCompletedEvent;
+import org.nexus.gateway.orchestration.model.OrchestratedPayment;
+import org.nexus.gateway.orchestration.repository.OrchestratedPaymentRepository;
+import org.nexus.gateway.orchestration.service.OrchestrationWebhookDispatcher;
 import org.nexus.gateway.orchestration.settlement.ChainSettlementConfirmationService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
@@ -32,6 +36,8 @@ public class PaymentCompletionOutboxDispatcher {
     private final ApplicationEventPublisher eventPublisher;
     private final ChainSettlementConfirmationService settlementConfirmationService;
     private final ObjectMapper objectMapper = new ObjectMapper().registerModule(new JavaTimeModule());
+    private OrchestrationWebhookDispatcher webhookDispatcher;
+    private OrchestratedPaymentRepository paymentRepository;
 
     public PaymentCompletionOutboxDispatcher(
             PaymentCompletionOutboxRepository repository,
@@ -41,6 +47,16 @@ public class PaymentCompletionOutboxDispatcher {
         this.eventPublisher = eventPublisher;
         this.settlementConfirmationService = confirmationProvider == null
                 ? null : confirmationProvider.getIfAvailable();
+    }
+
+    @Autowired(required = false)
+    public void setWebhookDispatcher(OrchestrationWebhookDispatcher webhookDispatcher) {
+        this.webhookDispatcher = webhookDispatcher;
+    }
+
+    @Autowired(required = false)
+    public void setPaymentRepository(OrchestratedPaymentRepository paymentRepository) {
+        this.paymentRepository = paymentRepository;
     }
 
     @Transactional
@@ -77,6 +93,19 @@ public class PaymentCompletionOutboxDispatcher {
                 && !payload.chainTxHash.isBlank()) {
             settlementConfirmationService.initiateConfirmation(
                     payload.orchestrationPaymentId, payload.chainTxHash);
+        }
+
+        // Close the crash-after-commit gap for the success webhook too. The
+        // dispatcher is async and WebhookDeliveryService dedups by paymentId +
+        // event; repeated callback/outbox attempts therefore enqueue at most one
+        // active delivery. (Non-success transient webhooks remain best-effort.)
+        if (webhookDispatcher != null && paymentRepository != null
+                && payload.orchestrationPaymentId != null) {
+            OrchestratedPayment payment = paymentRepository
+                    .findById(payload.orchestrationPaymentId).orElse(null);
+            if (payment != null) {
+                webhookDispatcher.dispatch(payment);
+            }
         }
 
         row.setStatus(PaymentCompletionOutbox.STATUS_SENT);

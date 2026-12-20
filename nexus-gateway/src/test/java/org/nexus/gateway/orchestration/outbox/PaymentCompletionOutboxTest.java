@@ -7,7 +7,9 @@ import org.mockito.ArgumentCaptor;
 import org.nexus.analytics.event.PaymentCompletedEvent;
 import org.nexus.gateway.orchestration.model.OrchPaymentStatus;
 import org.nexus.gateway.orchestration.model.OrchestratedPayment;
+import org.nexus.gateway.orchestration.repository.OrchestratedPaymentRepository;
 import org.nexus.gateway.orchestration.settlement.ChainSettlementConfirmationService;
+import org.nexus.gateway.orchestration.service.OrchestrationWebhookDispatcher;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.ApplicationEventPublisher;
 
@@ -75,6 +77,12 @@ class PaymentCompletionOutboxTest {
         when(confirmationProvider.getIfAvailable()).thenReturn(confirmation);
         PaymentCompletionOutboxDispatcher dispatcher =
                 new PaymentCompletionOutboxDispatcher(repository, publisher, confirmationProvider);
+        OrchestrationWebhookDispatcher webhook = mock(OrchestrationWebhookDispatcher.class);
+        OrchestratedPaymentRepository paymentRepository = mock(OrchestratedPaymentRepository.class);
+        OrchestratedPayment payment = payment();
+        when(paymentRepository.findById("pay_outbox_1")).thenReturn(Optional.of(payment));
+        dispatcher.setWebhookDispatcher(webhook);
+        dispatcher.setPaymentRepository(paymentRepository);
 
         PaymentCompletionPayload payload = new PaymentCompletionPayload();
         payload.orchestrationPaymentId = "pay_outbox_1";
@@ -107,6 +115,7 @@ class PaymentCompletionOutboxTest {
         assertEquals(0, new BigDecimal("12345").compareTo(event.getAmount()));
         assertEquals("wechat", event.getConnector());
         verify(confirmation).initiateConfirmation("pay_outbox_1", "0xTx");
+        verify(webhook).dispatch(payment);
         assertEquals("SENT", row.getStatus());
         assertNotNull(row.getSentAt());
     }
