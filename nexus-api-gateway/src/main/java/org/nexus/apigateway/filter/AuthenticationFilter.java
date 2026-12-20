@@ -2,12 +2,14 @@ package org.nexus.apigateway.filter;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.cloud.gateway.filter.GatewayFilterChain;
 import org.springframework.cloud.gateway.filter.GlobalFilter;
 import org.springframework.core.Ordered;
 import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.core.io.buffer.DataBufferUtils;
+import org.springframework.data.redis.core.ReactiveStringRedisTemplate;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.server.reactive.ServerHttpRequest;
@@ -21,6 +23,7 @@ import reactor.core.publisher.Mono;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -171,6 +174,18 @@ public class AuthenticationFilter implements GlobalFilter, Ordered {
      */
     private final Map<String, Long> seenNonces = new ConcurrentHashMap<>();
 
+    /**
+     * Optional shared nonce store (Reactive Redis SET NX + TTL). In Spring runtime
+     * this bean exists in api-gateway because RateLimitFilter also requires it;
+     * unit tests without Redis keep the local ConcurrentHashMap path.
+     */
+    private ReactiveStringRedisTemplate redisTemplate;
+
+    @Autowired(required = false)
+    public void setRedisTemplate(ReactiveStringRedisTemplate redisTemplate) {
+        this.redisTemplate = redisTemplate;
+    }
+
     @Override
     public Mono<Void> filter(ServerWebExchange exchange, GatewayFilterChain chain) {
         ServerHttpRequest request = exchange.getRequest();
@@ -243,15 +258,43 @@ public class AuthenticationFilter implements GlobalFilter, Ordered {
                     log.warn("鉴权失败：缺少 nonce 头，path={}, method={}", path, method);
                     return reject(exchange, "missing nonce");
                 }
-                long expiry = now + replayWindowMs;
-                Long previous = seenNonces.put(nonce, expiry);
-                if (previous != null && previous > now) {
-                    log.warn("鉴权失败：nonce 重放，nonce={}, path={}", nonce, path);
-                    return reject(exchange, "replayed nonce");
-                }
-                evictExpiredNonces(now);
+                return checkNonce(nonce, now).flatMap(accepted -> {
+                    if (!accepted) {
+                        log.warn("鉴权失败：nonce 重放，nonce={}, path={}", nonce, path);
+                        return reject(exchange, "replayed nonce");
+                    }
+                    return forward(exchange, cached, chain, apiKey, false);
+                });
             }
 
+            return forward(exchange, cached, chain, apiKey, true);
+        });
+    }
+
+    /**
+     * Shared Redis nonce check: SET NX with the replay TTL is atomic across
+     * replicas. If Redis is configured but unavailable, fail closed rather than
+     * silently falling back to per-instance memory (which reopens cross-pod replay).
+     */
+    private Mono<Boolean> checkNonce(String nonce, long now) {
+        if (redisTemplate != null) {
+            return redisTemplate.opsForValue()
+                    .setIfAbsent("nexus:apigateway:nonce:" + nonce, "1", Duration.ofMillis(replayWindowMs))
+                    .map(Boolean::booleanValue)
+                    .onErrorResume(e -> {
+                        log.error("Redis nonce store unavailable; rejecting request (fail-closed): {}",
+                                e.getMessage());
+                        return Mono.just(false);
+                    });
+        }
+        long expiry = now + replayWindowMs;
+        Long previous = seenNonces.put(nonce, expiry);
+        evictExpiredNonces(now);
+        return Mono.just(previous == null || previous <= now);
+    }
+
+    private Mono<Void> forward(ServerWebExchange exchange, CachedBody cached,
+                               GatewayFilterChain chain, String apiKey, boolean legacy) {
             // 鉴权通过：将 API Key 写入下游请求头，便于下游服务审计
             ServerHttpRequest mutated = cached.decorate(HEADER_API_KEY, apiKey);
             ServerWebExchange mutatedExchange = exchange.mutate().request(mutated).build();
@@ -260,7 +303,6 @@ public class AuthenticationFilter implements GlobalFilter, Ordered {
                 mutatedExchange.getResponse().getHeaders().add(HEADER_DEPRECATED, "true");
             }
             return chain.filter(mutatedExchange);
-        });
     }
 
     /**

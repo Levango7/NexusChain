@@ -653,6 +653,21 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
 - **仍未完成**：APPROVER-only 仍能看到“执行”按钮并收到后端 403（队列已不会清空），
   未按角色隐藏或显示能力；执行中的提现仍需运维走 recovery；审批动作无独立审计确认理由。
 
+### 9.17 第十六批：api-gateway 共享 Redis nonce 防重放（2026-12-21）
+
+- `AuthenticationFilter` 新增可选 `ReactiveStringRedisTemplate` 注入（与
+  RateLimitFilter 相同的 Redis bean）；Spring runtime 存在 Redis 时，nonce 防重放改为
+  `SET NX` + TTL（`nexus:apigateway:nonce:<nonce>`，TTL=replayWindowMs），多副本共享，
+  原子保证同一 nonce 只有一个请求通过。Redis 已配置但不可用时 **fail-closed** 拒绝请求
+  （不再静默回退到单实例内存 reopen 跨 Pod 重放）；无 Redis bean 的单元测试仍走本地
+  ConcurrentHashMap 路径。
+- **验证**：`AuthenticationFilterTest` **24/24**（新增 2 例：SET NX 首过次拒并验证调用
+  同一 Redis key/TTL；Redis 异常时拒绝而非本地放行）；既有白名单/委托鉴权/旧头兼容的
+  22 例继续通过。BUILD SUCCESSFUL。
+- **边界**：此改动只覆盖 api-gateway 的鉴权 nonce；nexus-gateway 的 Redis replay store
+  已在 prod compose/Helm 配置；Redis 运维可用性和告警仍是部署前提；无 Redis bean 的
+  单元/本地模式仍使用进程内 Map（仅适用于单实例）。
+
 ## 10. 本轮收尾时仍存在的发布阻断（不能说“已经全部解决”）
 
 以下不是遗漏的小修，而是仍需要架构/数据模型决策或跨服务改造；本批不能把它们标成完成：
@@ -681,10 +696,10 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
    clearing_order 与 clearing_settlement_records 的汇总和四类差异码；但旧
    `ReconciliationFileService` 仍以 PaymentOrder 为根，新报告不自动落差异账/调账，
    未解析渠道账单，也未替代银行/链上对账。
-7. **多副本剩余项（B11 残留）**：api-gateway 的 AuthenticationFilter 仍是进程内
-   nonce 表（prod compose 不发布它，但若未来作多副本边缘需改 Redis/粘性会话）；
-   gateway 的 prod compose 已补 Redis replay store，仍需部署时确认 Redis 可达与
-   fail-closed 告警。
+7. **多副本 Redis 依赖需运维前提（B11 残留）**：api-gateway AuthenticationFilter 在
+   存在 Redis bean 时已改用共享 SET NX+TTL（不可用 fail-closed），无 Redis bean 的
+   本地/单测模式仍用进程内 Map；gateway 的 prod compose 已补 Redis replay store，两者
+   仍需部署时确认 Redis 可达、告警与容量；api-gateway 当前 prod compose 不发布。
 8. **审批 UI 安全余量（B10 残留）**：执行链上广播已有二次确认 Modal（展示金额/币种/
    地址与不可撤销警告）；但 APPROVER-only 用户仍能看到“执行”按钮，点击会得到 403
    （队列仍保留，不再清空），未做按角色隐藏/显示能力；审批动作无独立理由输入。后端
