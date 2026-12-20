@@ -1,115 +1,10 @@
 import { test, expect, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import type { AddressInfo } from "node:net";
-import { createApp } from "../../backend/src/app.js";
-
-/** 与 BFF 集成测试同一形态：真实 BFF + 可控 core RPC，不 mock 前端页面。 */
-function startRpcMock() {
-  const block = {
-    height: 42,
-    hash: "0xabc",
-    parentHash: "0xdef",
-    timestamp: 1_700_000_000,
-    txCount: 0,
-    proposer: "0xproposer",
-    transactions: [],
-  };
-  const transaction = {
-    txHash: "0xt1",
-    blockHeight: 42,
-    from: "0xa",
-    to: "0xb",
-    amount: "1",
-    status: "success",
-    timestamp: 1_700_000_000,
-    data: null,
-  };
-  const contract = {
-    address: "0xcontract",
-    creator: "0xcreator",
-    codeHash: "0xcode",
-    wasmCode: "0061736d",
-    createdAt: 1_700_000_000,
-    abi: [],
-  };
-  const server = createServer((req: IncomingMessage, res: ServerResponse) => {
-    let body = "";
-    req.on("data", (chunk) => (body += chunk));
-    req.on("end", () => {
-      const request = JSON.parse(body || "{}") as { method?: string; params?: unknown[] };
-      let result: unknown;
-      switch (request.method) {
-        case "nexus_getLatestBlocks":
-          result = [block];
-          break;
-        case "nexus_getBlockByHeight":
-          result = request.params?.[0] === 42 ? block : null;
-          break;
-        case "nexus_getNodeStatus":
-          result = {
-            chainId: 1,
-            latestHeight: 42,
-            latestHash: "0xabc",
-            syncing: false,
-            peers: 3,
-            version: "2.78.1",
-          };
-          break;
-        case "nexus_getLatestTransactions":
-        case "nexus_getTransactionsByAddress":
-          result = [transaction];
-          break;
-        case "nexus_getTransactionByHash":
-          result = request.params?.[0] === transaction.txHash ? transaction : null;
-          break;
-        case "nexus_getBalance":
-          result = { balance: "12345" };
-          break;
-        case "nexus_getTransactionCount":
-          result = { count: 7 };
-          break;
-        case "nexus_getContractList":
-          result = [contract];
-          break;
-        case "nexus_getContract":
-          result = request.params?.[0] === contract.address ? contract : null;
-          break;
-        case "nexus_getCrossChainTransactions":
-          result = [];
-          break;
-        default:
-          result = null;
-      }
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ jsonrpc: "2.0", id: 1, result }));
-    });
-  });
-  return new Promise<string>((resolve) => {
-    server.listen(0, "127.0.0.1", () =>
-      resolve(`http://127.0.0.1:${(server.address() as AddressInfo).port}/rpc`),
-    );
-    server.unref();
-  });
-}
-
-let closeBff: (() => Promise<void>) | null = null;
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { startBff, wallet } from "./bff-harness";
 
 test.beforeAll(async () => {
-  const rpcUrl = await startRpcMock();
-  // BFF 默认仅放行 Vite 开发源 localhost:5173；本验收由 BFF 同源托管页面，
-  // 必须显式声明该源，否则浏览器会拦掉页面→BFF 的 API 响应（真实 CORS 约束，不能 mock 掉）。
-  process.env.CORS_ALLOWED_ORIGINS = "http://localhost:3000,http://127.0.0.1:3000";
-  const app = createApp({ rpcUrl });
-  // 不绑定单一 IPv4：本机 Chrome 对 localhost 可能走 ::1（IPv6），
-  // 仅绑 127.0.0.1 会造成「页面能开、API 连不上」的假象。
-  const server = app.listen(3000);
-  await new Promise<void>((resolve) => server.once("listening", resolve));
-  closeBff = () => new Promise<void>((resolve) => server.close(() => resolve()));
-});
-
-test.afterAll(async () => {
-  if (closeBff) await closeBff();
+  await startBff();
 });
 
 const CORS_HEADERS = {
@@ -371,17 +266,10 @@ test("支付编排：未配置时先引导，配置后支付/连接器/规则真
   await expectMobileNoOverflow(page);
 });
 
-test("提现审批：连接配置 → 余额/队列/白名单真实 HTTP 数据可见", async ({ page }) => {
-  await page.goto("/wallet/approvals");
-  await expect(page.getByText("连接托管钱包服务")).toBeVisible();
+test("提现审批：开启审批会话 → 余额/队列/白名单真实 HTTP 数据可见", async ({ page }) => {
   const payee = "0xpayee0000000000000000000000000000000001";
-  await page.route("http://localhost:8083/**", async (route) => {
-    const request = route.request();
-    if (request.method() === "OPTIONS") {
-      await route.fulfill({ status: 200, headers: CORS_HEADERS, body: "" });
-      return;
-    }
-    const url = new URL(request.url());
+  wallet.handler = (req, res) => {
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
     let payload: unknown = { message: "not found" };
     let status = 404;
     if (url.pathname === "/api/v1/wallet/withdrawal/pending") {
@@ -402,6 +290,9 @@ test("提现审批：连接配置 → 余额/队列/白名单真实 HTTP 数据�
           executedAt: null,
         },
       ];
+    } else if (url.pathname === "/api/v1/wallet/withdrawal/unverified") {
+      status = 200;
+      payload = [];
     } else if (url.pathname === "/api/v1/wallet/custody/balance") {
       status = 200;
       payload = { hot: "10", cold: "1000" };
@@ -409,14 +300,16 @@ test("提现审批：连接配置 → 余额/队列/白名单真实 HTTP 数据�
       status = 200;
       payload = { address: payee, whitelisted: true, firstTimeDelay: false };
     }
-    await route.fulfill({
-      status,
-      headers: { ...CORS_HEADERS, "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-  });
-  await page.locator("#wallet-jwt").fill(randomUUID());
-  await page.getByRole("button", { name: "连接", exact: true }).click();
+    res.writeHead(status, { "Content-Type": "application/json" });
+    res.end(JSON.stringify(payload));
+  };
+  await page.goto("/wallet/approvals");
+  await expect(page.getByText("只读模式")).toBeVisible();
+  await page.getByRole("button", { name: "开启审批会话" }).click();
+  await page.locator("#operator-token").fill("e2e-operator-token");
+  await page.locator("#approver-name").fill("审批人A");
+  await page.locator("form").getByRole("button", { name: "开启审批会话" }).click();
+  await expect(page.getByText("审批会话已开启 · 审批人：审批人A")).toBeVisible();
   await expect(page.getByText("待审批（1 笔）")).toBeVisible();
   await expect(page.getByText("50 NEX")).toBeVisible();
   await expect(page.getByText(payee)).toBeVisible();
@@ -509,27 +402,64 @@ test("支付编排：401 与 500 分别映射，旧数据不会残留", async ({
   await expect(page.locator("main")).not.toContainText("pay-e2e-1");
 });
 
-test("提现审批：401 与 403 明确分流且可重取", async ({ page }) => {
-  let failureStatus = 401;
-  await page.route("http://localhost:8083/**", async (route) => {
-    const request = route.request();
-    if (request.method() === "OPTIONS") {
-      await route.fulfill({ status: 200, headers: CORS_HEADERS, body: "" });
-      return;
+test("提现审批：鉴权失败与上游不可达明确分流且可重取", async ({ page }) => {
+  const payee = "0xpayee0000000000000000000000000000001";
+  const pendingOk = (req: IncomingMessage, res: ServerResponse) => {
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    let payload: unknown = { message: "not found" };
+    let status = 404;
+    if (url.pathname === "/api/v1/wallet/withdrawal/pending") {
+      status = 200;
+      payload = [
+        {
+          requestId: "wd-e2e-1",
+          toAddress: payee,
+          amount: "50",
+          currency: "NEX",
+          status: "PENDING",
+          approvers: [],
+          requiredApprovers: 2,
+          approvedCount: 0,
+          chainTxHash: null,
+          rejectionReason: null,
+          createdAt: "2026-10-24T10:00:00",
+          executedAt: null,
+        },
+      ];
+    } else if (url.pathname === "/api/v1/wallet/withdrawal/unverified") {
+      status = 200;
+      payload = [];
+    } else if (url.pathname === "/api/v1/wallet/custody/balance") {
+      status = 200;
+      payload = { hot: "10", cold: "1000" };
+    } else if (url.pathname === "/api/v1/wallet/whitelist/check") {
+      status = 200;
+      payload = { address: payee, whitelisted: true, firstTimeDelay: false };
     }
-    await route.fulfill({
-      status: failureStatus,
-      headers: { ...CORS_HEADERS, "Content-Type": "application/json" },
-      body: JSON.stringify({ message: failureStatus === 401 ? "expired" : "denied" }),
-    });
-  });
+    res.writeHead(status, { "Content-Type": "application/json" });
+    res.end(JSON.stringify(payload));
+  };
+
+  // 鉴权类失败：上游 401 → BFF 透传 401 → 页面归一为「托管钱包服务未就绪」。
+  wallet.handler = (_req, res) => {
+    res.writeHead(401, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ message: "expired" }));
+  };
   await page.goto("/wallet/approvals");
-  await page.locator("#wallet-jwt").fill(randomUUID());
-  await page.getByRole("button", { name: "连接", exact: true }).click();
-  await expect(page.getByText("JWT 无效或已过期——请重新配置")).toBeVisible();
-  failureStatus = 403;
+  await expect(page.getByText("托管钱包服务未就绪或无访问权限")).toBeVisible();
+
+  // 可用性类失败：上游连接被销毁 → BFF fetch 失败 → 502 → 页面显示「请求失败 (502)」。
+  wallet.handler = (req) => {
+    req.socket.destroy();
+  };
   await page.getByRole("button", { name: "刷新" }).click();
-  await expect(page.getByText("当前 JWT 角色不足（审批需要 APPROVER）")).toBeVisible();
+  await expect(page.getByText("请求失败 (502)")).toBeVisible();
+
+  // 恢复上游后手动重取成功。
+  wallet.handler = pendingOk;
+  await page.getByRole("button", { name: "刷新" }).click();
+  await expect(page.getByText("待审批（1 笔）")).toBeVisible();
+  await expect(page.getByText("50 NEX")).toBeVisible();
 });
 
 test("清除凭证弹窗：Escape 关闭并把焦点还给触发按钮", async ({ page }) => {
