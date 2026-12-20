@@ -98,6 +98,13 @@ public class WebConfig implements WebMvcConfigurer {
                 // 不应受商户 API Key 拦截器保护（管理员无商户 API Key）。
                 .excludePathPatterns(
                         "/api/v1/checkout/**",       // Cashier page APIs (payer-facing)
+                        // 支付渠道异步回调由控制器内的渠道签名/解密校验保护（微信 RSA+APIv3、
+                        // 支付宝 RSA2），不能要求商户 API Key；此前遗漏导致真实回调恒 401。
+                        "/api/v1/callbacks/**",
+                        // 扫码支付的公开两段：解析二维码内容、付款人发起 PAY。
+                        // /generate 与 /collect 是商户动作，仍留在此拦截器保护下。
+                        "/api/v1/qr/parse",
+                        "/api/v1/qr/pay",
                         // 仅链事件接收端点（POST /api/v1/webhooks/chain-events，验签保护）公开；
                         // 投递管理端点已迁至 /api/v1/webhook-admin/**（Top3 鉴权修正
                         // 2026-09-10），随 /api/v1/** 模式进入 ApiKeyInterceptor。
@@ -167,6 +174,9 @@ public class WebConfig implements WebMvcConfigurer {
                 .addPathPatterns("/api/v1/**", "/api/v2/**")
                 .excludePathPatterns(
                         "/api/v1/checkout/**",
+                        "/api/v1/callbacks/**",
+                        "/api/v1/qr/parse",
+                        "/api/v1/qr/pay",
                         "/api/v1/webhooks/**",
                         "/api/v1/merchants/**",
                         "/api/v2/merchants/**",

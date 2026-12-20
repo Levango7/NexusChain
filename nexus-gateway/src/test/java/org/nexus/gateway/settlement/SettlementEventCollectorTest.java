@@ -4,12 +4,20 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.nexus.analytics.event.PaymentCompletedEvent;
 import org.nexus.settlement.clearing.ClearingOrder;
+import org.nexus.settlement.clearing.ClearingOrderRepository;
 
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
+import java.util.ArrayList;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /**
  * {@link SettlementEventCollector} 单元测试。
@@ -120,5 +128,46 @@ class SettlementEventCollectorTest {
 
         collector.drainStaging();
         assertEquals(0, collector.stagingSize());
+    }
+
+    @Test
+    void dbDrainClaimsPendingAsProcessingWithoutDeleting() {
+        ClearingOrderRepository repository = mock(ClearingOrderRepository.class);
+        ClearingOrder order = new ClearingOrder();
+        order.setOrderId("clr_claim");
+        order.setMerchantId("100");
+        order.setStatus(ClearingOrder.OrderStatus.PENDING);
+        order.setCreatedAt(Instant.now());
+        when(repository.findByStatusForUpdate(ClearingOrder.OrderStatus.PENDING))
+                .thenReturn(new ArrayList<>(List.of(order)));
+
+        SettlementEventCollector dbCollector = new SettlementEventCollector(repository, null);
+        List<ClearingOrder> claimed = dbCollector.drainStaging();
+
+        assertEquals(List.of(order), claimed);
+        assertEquals(ClearingOrder.OrderStatus.PROCESSING, order.getStatus());
+        verify(repository).saveAll(List.of(order));
+        verify(repository, never()).deleteAll(anyList());
+    }
+
+    @Test
+    void dbDrainLeavesOrdersPendingWhenSettlementCycleIsNotDue() {
+        ClearingOrderRepository repository = mock(ClearingOrderRepository.class);
+        SettlementCycleService cycleService = mock(SettlementCycleService.class);
+        ClearingOrder order = new ClearingOrder();
+        order.setOrderId("clr_deferred");
+        order.setMerchantId("100");
+        order.setStatus(ClearingOrder.OrderStatus.PENDING);
+        order.setCreatedAt(Instant.now());
+        when(repository.findByStatusForUpdate(ClearingOrder.OrderStatus.PENDING))
+                .thenReturn(new ArrayList<>(List.of(order)));
+        when(cycleService.isEligibleForSettlement(any(java.time.LocalDateTime.class), org.mockito.ArgumentMatchers.eq(100L)))
+                .thenReturn(false);
+
+        SettlementEventCollector dbCollector = new SettlementEventCollector(repository, cycleService);
+
+        assertTrue(dbCollector.drainStaging().isEmpty());
+        assertEquals(ClearingOrder.OrderStatus.PENDING, order.getStatus());
+        verify(repository, never()).saveAll(anyList());
     }
 }

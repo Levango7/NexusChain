@@ -147,9 +147,21 @@ public class DefaultClearingEngine implements ClearingEngine {
         }
 
         batch.setSettlementAmount(netAmount);
-        batch.setStatus(SettlementBatch.BatchStatus.SETTLED);
-        log.info("batchClear completed: batchNo={}, orders={}, netAmount={}",
-                batch.getBatchNo(), orders.size(), netAmount);
+        // 批次只有在每一笔都 SETTLED 时才是 SETTLED。旧实现无条件写 SETTLED，
+        // 会让一笔 FAILED/AWAITING/UNVERIFIED 被整批“成功”掩盖，调度器还会发布
+        // ClearingBatchCompletedEvent。异常单笔仍留在库内（PROCESSING→FAILED/…）。
+        boolean allSettled = orders.stream()
+                .allMatch(o -> o.getStatus() == ClearingOrder.OrderStatus.SETTLED);
+        batch.setStatus(allSettled
+                ? SettlementBatch.BatchStatus.SETTLED
+                : SettlementBatch.BatchStatus.FAILED);
+        if (allSettled) {
+            log.info("batchClear completed: batchNo={}, orders={}, netAmount={}",
+                    batch.getBatchNo(), orders.size(), netAmount);
+        } else {
+            log.warn("batchClear not fully settled: batchNo={}, orders={}, settledAmount={}",
+                    batch.getBatchNo(), orders.size(), netAmount);
+        }
         return batch;
     }
 
@@ -159,6 +171,13 @@ public class DefaultClearingEngine implements ClearingEngine {
             return null;
         }
         if (order.getStatus() == ClearingOrder.OrderStatus.SETTLED) {
+            return order;
+        }
+        // 只允许从未认领 PENDING 或本批已认领 PROCESSING 进入 settle；FAILED 是终态，
+        // AWAITING/UNVERIFIED 由审批/人工收口，均不得被同一批再次记账。
+        if (order.getStatus() != null
+                && order.getStatus() != ClearingOrder.OrderStatus.PENDING
+                && order.getStatus() != ClearingOrder.OrderStatus.PROCESSING) {
             return order;
         }
         if (!settlementEnabled) {

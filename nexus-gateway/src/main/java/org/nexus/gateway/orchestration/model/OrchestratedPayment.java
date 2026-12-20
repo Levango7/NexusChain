@@ -12,7 +12,9 @@ import java.time.Instant;
     @Index(name = "idx_op_status", columnList = "status"),
     @Index(name = "idx_op_connector", columnList = "connectorId")
 }, uniqueConstraints = {
-    @UniqueConstraint(name = "uk_op_request_id", columnNames = "request_id")
+    // request_id is only idempotent inside one merchant: two merchants may use
+    // the same caller-supplied key without seeing each other's payments.
+    @UniqueConstraint(name = "uk_op_request_id", columnNames = {"merchant_id", "request_id"})
 })
 public class OrchestratedPayment {
 
@@ -20,8 +22,9 @@ public class OrchestratedPayment {
     @Column(length = 64)
     private String id;
 
-    // Idempotency key supplied by the caller. Enforced unique at DB level
-    // (uk_op_request_id) so duplicate creates collapse to the same payment.
+    // Idempotency key supplied by the caller. Enforced unique per merchant
+    // (uk_op_request_id on merchant_id+request_id) so duplicate creates in
+    // the same tenant collapse, while other tenants cannot collide.
     // Nullable: not every payment carries an explicit request_id.
     @Column(name = "request_id", length = 128)
     private String requestId;

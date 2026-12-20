@@ -144,7 +144,7 @@ class OrchestrationIdempotencyConcurrencyTest {
         OrchestratedPayment first = service.createPayment(100L, 1000, "NEX", "d",
                 null, null, null, "req-replay");
         assertEquals(1, connectorCalls.get());
-        assertEquals(first.getId(), store.checkDuplicate("req-replay"),
+        assertEquals(first.getId(), store.checkDuplicate(OrchestrationService.scopedRequestKey(100L, "req-replay")),
                 "persist() 必须把 IN_FLIGHT 换成真实 paymentId");
 
         OrchestratedPayment replay = service.createPayment(100L, 1000, "NEX", "d",

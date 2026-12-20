@@ -394,3 +394,38 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
   支付状态机/回调 Outbox（B2）、清分持久化（B4）、ChainConnector 跨进程状态（B5）、
   幂等与路由（B6/B7）、退款/对账（B8/B9）、审批角色/队列（B10）、多副本 replay（B11），
   以及测试/CI/交付门禁。BFF 只代理控制台只读网关端点，写操作仍不经过它。
+
+### 9.2 第三批：可到达的回调、完成事件、清分认领、幂等与路由（2026-12-20）
+
+- **B3 已修（入口层）**：gateway 的 `ApiKeyInterceptor` 与 `TenantApiKeyInterceptor` 排除
+  `/api/v1/callbacks/**`、`/api/v1/qr/parse`、`/api/v1/qr/pay`；`/qr/generate` 与
+  `/qr/collect` 仍受商户鉴权。api-gateway 增加 `callbacks-route`、`qr-route`，并对
+  回调、收银台、webhooks、QR parse/pay 放行到下游自行验签；商户 QR 生成仍被 401 拒绝。
+  控制器内的微信 RSA/APIv3、支付宝 RSA2 验签现成为公开入口的实际保护。
+- **B2 状态层面已修（仍有 Outbox 残留）**：`OrchestrationService` 仅在 connector 结果
+  `SUCCEEDED` 时发布 `PaymentCompletedEvent`（PROCESSING 不再创建清分订单）；
+  `PaymentCallbackService.save()` 改为数据库行锁内的状态迁移门：SUCCEEDED 只从受限前态
+  进入，已成功回调不再回退到 PROCESSING/FAILED，重复成功回调不重复发事件；成功后
+  after-commit 才投递 webhook、发布完成事件、创建链上结算确认。微信/支付宝真实回调
+  与 `refreshStatus` 共用该门。**残留**：完成事件本身仍在进程内，没有与状态写入同一
+  事务的持久 Outbox（进程在提交后、发布前崩溃仍可能漏清分）；本批没有声称“恰好一次”。
+- **B4 清分先删先清已修**：DB 模式的 `drainStaging()` 在悲观锁事务内把
+  PENDING 认领为 `PROCESSING` 并保留行，不再 `deleteAll`；`SettlementCycleService`
+  按 T+N/WEEKLY/MONTHLY/CUSTOM 判断到期，未到期订单留在 PENDING；清分批次只有全部
+  订单 SETTLED 才返回 SETTLED，混合失败/待审批批次不再发布“批次完成”；`settle()`
+  不再重复处理 FAILED/AWAITING/UNVERIFIED。**残留**：没有 claimed_at 与自动超时重领，
+  进程崩在清分中途的 PROCESSING 行需人工/对账恢复；内存 staging 模式仍仅用于单测。
+- **B6 已收紧**：Redis 受理键改为 `m<merchantId>:<requestId>`，DB 唯一约束改为
+  `(merchant_id, request_id)`（迁移 V116），并在调用 connector 前查永久 DB 映射：Redis
+  TTL 过期后同商户重试仍重放，不再二次调渠道；商户 B 不再命中商户 A 的 request_id/拿回
+  A 的支付。**残留**：仍未建立“调用渠道前持久占位”的独立 reservation；若 Redis 在
+  并发窗口完全丢失，DB 约束只能在完成落库时拒绝，无法阻止两个并发请求都先打到渠道。
+- **B7 已修**：explicit、priority、weight、cost、MULTI_OBJECTIVE、fallback chain 都按
+  `supportedCurrencies()` 过滤（空集合仍表示全币种，大小写不敏感），没有兼容通道时
+  fail-closed 而非退回全部 active；ChainConnector 与 ConsortiumConnector 对非 NEX 币种
+  在 oracle 缺失/失败/非正数时直接拒绝，不再把 100 USD 当 100 NEX 签名。
+- **验证（Windows JDK17 + Gradle 8.14，独立 home）**：组合门禁 BUILD SUCCESSFUL ——
+  gateway **145 tests / 0 fail / 0 skip**（含新增 `PaymentCallbackServiceTest` 5 例、
+  `OrchestrationServiceTest` 40 例、`RoutingEngineTest` 19 例，以及 webhook/回调/清分
+  相关回归），nexus-settlement **38/38**，nexus-api-gateway **21/21**（白名单回归）。
+  API-gateway 测试依赖是在线补全到独立 Gradle home 后执行；不是 `--offline` 的假跳过。

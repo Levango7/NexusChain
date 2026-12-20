@@ -56,6 +56,40 @@ class WebConfigApiKeyExclusionTest {
                 "服务间执行入口必须走 JWT ROLE_SERVICE，不能被商户 API Key 放行");
         assertTrue(List.of(mapped.getExcludePathPatterns()).contains("/api/v1/webhook-admin/**"),
                 "Webhook 运维面必须走 JWT ROLE_ADMIN，不能把跨租户投递记录暴露给商户");
+        assertTrue(List.of(mapped.getExcludePathPatterns()).contains("/api/v1/callbacks/**"),
+                "支付渠道回调由控制器验签，不能被商户 API Key 拦截成 401");
+        assertTrue(List.of(mapped.getExcludePathPatterns()).contains("/api/v1/qr/parse"),
+                "公开的二维码解析不能被商户 API Key 拦截");
+        assertTrue(List.of(mapped.getExcludePathPatterns()).contains("/api/v1/qr/pay"),
+                "付款人发起扫码支付不能被商户 API Key 拦截");
+        assertTrue(!List.of(mapped.getExcludePathPatterns()).contains("/api/v1/qr/**"),
+                "商户 QR 生成/收款能力必须继续受保护");
+    }
+
+    @Test
+    @DisplayName("公开回调与 QR 付款路径同样从租户 API Key 拦截器排除")
+    void publicPathsAreExcludedFromTenantApiKeyInterceptor() {
+        TenantApiKeyInterceptor tenantInterceptor = mock(TenantApiKeyInterceptor.class);
+        ExposingRegistry registry = new ExposingRegistry();
+        WebConfig config = new WebConfig(
+                mock(ApiKeyInterceptor.class),
+                mock(RateLimiter.class),
+                mock(ApiVersionInterceptor.class),
+                mock(RequestSignatureInterceptor.class),
+                tenantInterceptor,
+                mock(TenantRateLimiter.class));
+
+        config.addInterceptors(registry);
+
+        MappedInterceptor mapped = registry.interceptors().stream()
+                .filter(MappedInterceptor.class::isInstance)
+                .map(MappedInterceptor.class::cast)
+                .filter(m -> m.getInterceptor() == tenantInterceptor)
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("TenantApiKeyInterceptor 应已注册"));
+        assertTrue(List.of(mapped.getExcludePathPatterns()).contains("/api/v1/callbacks/**"));
+        assertTrue(List.of(mapped.getExcludePathPatterns()).contains("/api/v1/qr/parse"));
+        assertTrue(List.of(mapped.getExcludePathPatterns()).contains("/api/v1/qr/pay"));
     }
 
     @Test

@@ -116,15 +116,19 @@ public class ClearingOrder {
      * 两者都绝不能记成 {@link #FAILED}。</p>
      *
      * <p>为什么不复用 {@link #PENDING}：{@code SettlementEventCollector.drainStaging()}
-     * 每轮把 PENDING 重新捞出并再跑一次 {@code settle()}，而落账在前、动链在后且
-     * {@code Ledger.bookSettlement} 无按 reference 去重 ⇒ 留在 PENDING 等于**每轮重复贷账**。
-     * 因此待审批必须用独立状态，由 {@code SettlementApprovalReconciler} 一次性收口。</p>
+     * 每轮认领 PENDING 并置为 {@link #PROCESSING}，而落账在前、动链在后且
+     * {@code Ledger.bookSettlement} 无按 reference 去重 ⇒ 待审批若留在可认领状态，
+     * 等于**每轮重复贷账**。因此待审批必须用独立状态，由
+     * {@code SettlementApprovalReconciler} 一次性收口；崩溃残留的 PROCESSING 行
+     * 保留在库内用于人工/对账恢复，不再“先删后清”静默丢失。</p>
      *
      * <p>状态名故意取短（列 {@code status VARCHAR(16)}）：与退款侧的
      * {@code AWAITING_APPROVAL} / {@code RECONCILIATION_NEEDED} 同语义但免一次 DDL 加宽。</p>
      */
     public enum OrderStatus {
         PENDING,
+        /** 调度器已原子认领、正在本批处理；崩溃后保留供人工核对，不会被重复认领 */
+        PROCESSING,
         /** 大额结算转人工审批（钱未出，非终态，由审批推进器收口） */
         AWAITING,
         /** 结算已执行但结果不可核对（非终态，禁止自动重试，等人工核对） */

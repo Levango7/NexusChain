@@ -251,6 +251,7 @@ public class RoutingEngine {
         if (preferredConnector != null && !preferredConnector.isBlank()) {
             List<PaymentConnector> explicit = registry.get(preferredConnector)
                     .filter(PaymentConnector::isActive)
+                    .filter(c -> supportsCurrency(c, currency))
                     .filter(c -> !circuitOpen(c.getId()))
                     .map(List::of)
                     .orElseGet(() -> fallbackConnectors(currency));
@@ -394,7 +395,9 @@ public class RoutingEngine {
     private MultiObjectiveResult resolveMultiObjective(RoutingRule rule, RoutingContext ctx, String currency) {
         List<PaymentConnector> candidates = new ArrayList<>();
         for (String id : rule.getConnectors()) {
-            registry.get(id).filter(PaymentConnector::isActive).ifPresent(candidates::add);
+            registry.get(id).filter(PaymentConnector::isActive)
+                    .filter(c -> supportsCurrency(c, currency))
+                    .ifPresent(candidates::add);
         }
         if (candidates.isEmpty()) {
             return new MultiObjectiveResult(fallbackConnectors(currency), new LinkedHashMap<>());
@@ -447,7 +450,9 @@ public class RoutingEngine {
             for (String id : chain) {
                 boolean present = result.stream().anyMatch(c -> c.getId().equals(id));
                 if (present) continue;
-                registry.get(id).filter(PaymentConnector::isActive).ifPresent(result::add);
+                registry.get(id).filter(PaymentConnector::isActive)
+                        .filter(c -> supportsCurrency(c, ctx.currency()))
+                        .ifPresent(result::add);
             }
             return result;
         } catch (RuntimeException e) {
@@ -504,7 +509,9 @@ public class RoutingEngine {
     private List<PaymentConnector> resolvePriority(RoutingRule rule, String currency) {
         List<PaymentConnector> result = new ArrayList<>();
         for (String id : rule.getConnectors()) {
-            registry.get(id).filter(PaymentConnector::isActive).ifPresent(result::add);
+            registry.get(id).filter(PaymentConnector::isActive)
+                    .filter(c -> supportsCurrency(c, currency))
+                    .ifPresent(result::add);
         }
         if (result.isEmpty()) result.addAll(fallbackConnectors(currency));
         return result;
@@ -513,7 +520,9 @@ public class RoutingEngine {
     private List<PaymentConnector> resolveWeight(RoutingRule rule, String currency) {
         List<PaymentConnector> candidates = new ArrayList<>();
         for (String id : rule.getConnectors()) {
-            registry.get(id).filter(PaymentConnector::isActive).ifPresent(candidates::add);
+            registry.get(id).filter(PaymentConnector::isActive)
+                    .filter(c -> supportsCurrency(c, currency))
+                    .ifPresent(candidates::add);
         }
         if (candidates.isEmpty()) return fallbackConnectors(currency);
         // Shuffle by weight (simple: random pick first, rest as failover)
@@ -524,7 +533,9 @@ public class RoutingEngine {
     private List<PaymentConnector> resolveCost(RoutingRule rule, String currency, long amount) {
         List<PaymentConnector> candidates = new ArrayList<>();
         for (String id : rule.getConnectors()) {
-            registry.get(id).filter(PaymentConnector::isActive).ifPresent(candidates::add);
+            registry.get(id).filter(PaymentConnector::isActive)
+                    .filter(c -> supportsCurrency(c, currency))
+                    .ifPresent(candidates::add);
         }
         if (candidates.isEmpty()) return fallbackConnectors(currency);
         candidates.sort(Comparator.comparingInt(PaymentConnector::feeBasisPoints));
@@ -532,9 +543,24 @@ public class RoutingEngine {
     }
 
     private List<PaymentConnector> fallbackConnectors(String currency) {
-        List<PaymentConnector> active = registry.getActiveForCurrency(currency);
-        if (active.isEmpty()) active = registry.getActive();
-        return excludeOpenCircuits(active);
+        // Never fall back to the whole registry: a connector that declared
+        // supportedCurrencies must not receive a currency it does not support.
+        return excludeOpenCircuits(registry.getActiveForCurrency(currency));
+    }
+
+    /** Empty supportedCurrencies means "all currencies"; otherwise compare case-insensitively. */
+    private boolean supportsCurrency(PaymentConnector connector, String currency) {
+        if (connector == null) {
+            return false;
+        }
+        Set<String> supported = connector.supportedCurrencies();
+        if (supported == null || supported.isEmpty()) {
+            return true;
+        }
+        if (currency == null) {
+            return false;
+        }
+        return supported.stream().anyMatch(s -> s.equalsIgnoreCase(currency));
     }
 
     /** 该 connector 的熔断器是否 OPEN/FORCED_OPEN（无 breaker 或读状态异常时恒 false）。 */

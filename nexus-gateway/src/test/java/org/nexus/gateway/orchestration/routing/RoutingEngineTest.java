@@ -58,9 +58,8 @@ class RoutingEngineTest {
     @DisplayName("resolve: preferredConnector 不存在 -> fallback")
     void resolve_explicitMissing_fallback() {
         when(registry.get("ghost")).thenReturn(Optional.empty());
-        when(registry.getActiveForCurrency("NEX")).thenReturn(List.of());
         PaymentConnector any = mockConnector("mock", true, 0);
-        when(registry.getActive()).thenReturn(List.of(any));
+        when(registry.getActiveForCurrency("NEX")).thenReturn(List.of(any));
         RoutingEngine engine = new RoutingEngine(registry, cfg);
 
         List<PaymentConnector> result = engine.resolve("NEX", 1000, "ghost");
@@ -72,9 +71,8 @@ class RoutingEngineTest {
     void resolve_explicitInactive_fallback() {
         PaymentConnector chain = mockConnector("chain", false, 5, "NEX");
         when(registry.get("chain")).thenReturn(Optional.of(chain));
-        when(registry.getActiveForCurrency("NEX")).thenReturn(List.of());
         PaymentConnector any = mockConnector("mock", true, 0);
-        when(registry.getActive()).thenReturn(List.of(any));
+        when(registry.getActiveForCurrency("NEX")).thenReturn(List.of(any));
         RoutingEngine engine = new RoutingEngine(registry, cfg);
 
         List<PaymentConnector> result = engine.resolve("NEX", 1000, "chain");
@@ -247,9 +245,8 @@ class RoutingEngineTest {
     void resolve_costAllInactive_fallback() {
         when(registry.get("chain")).thenReturn(Optional.empty());
         when(registry.get("mock")).thenReturn(Optional.empty());
-        when(registry.getActiveForCurrency("NEX")).thenReturn(List.of());
         PaymentConnector any = mockConnector("stripe", true, 10);
-        when(registry.getActive()).thenReturn(List.of(any));
+        when(registry.getActiveForCurrency("NEX")).thenReturn(List.of(any));
         RoutingEngine engine = new RoutingEngine(registry, cfg);
 
         RoutingRule rule = new RoutingRule("c", "cost", java.util.Map.of("currency", "NEX"),
@@ -295,8 +292,8 @@ class RoutingEngineTest {
     }
 
     @Test
-    @DisplayName("fallbackConnectors: getActiveForCurrency 空时返回 getActive")
-    void fallback_allActive() {
+    @DisplayName("fallbackConnectors: 无币种兼容 connector 时 fail-closed，不退回全量 getActive")
+    void fallback_noCurrencyCompatibleConnector_failsClosed() {
         PaymentConnector any = mockConnector("stripe", true, 10);
         when(registry.get("ghost")).thenReturn(Optional.empty());
         when(registry.getActiveForCurrency("USD")).thenReturn(List.of());
@@ -304,7 +301,22 @@ class RoutingEngineTest {
         RoutingEngine engine = new RoutingEngine(registry, cfg);
 
         List<PaymentConnector> result = engine.resolve("USD", 1000, "ghost");
-        assertEquals(1, result.size());
+        assertTrue(result.isEmpty());
+        verify(registry, never()).getActive();
+    }
+
+    @Test
+    @DisplayName("显式指定不支持当前币种的 connector -> 过滤并按币种 fallback")
+    void explicitConnectorThatDoesNotSupportCurrencyIsFiltered() {
+        PaymentConnector chain = mockConnector("chain", true, 5, "NEX");
+        PaymentConnector stripe = mockConnector("stripe", true, 10, "USD");
+        when(registry.get("chain")).thenReturn(Optional.of(chain));
+        when(registry.getActiveForCurrency("USD")).thenReturn(List.of(stripe));
+        RoutingEngine engine = new RoutingEngine(registry, cfg);
+
+        List<PaymentConnector> result = engine.resolve("USD", 1000, "chain");
+
+        assertEquals(List.of(stripe), result);
     }
 
     // === ③ 裁决（板 20261110-1511）接线：熔断 OPEN 通道快否决 ===

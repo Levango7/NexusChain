@@ -107,6 +107,30 @@ class AuthenticationFilterTest {
         assertNotEquals(org.springframework.http.HttpStatus.UNAUTHORIZED, ex.getResponse().getStatusCode());
     }
 
+    @Test
+    void publicProviderCallbacksAndPayerQrPaths_skipEdgeAuth() {
+        for (String path : new String[]{
+                "/api/v1/callbacks/wechat",
+                "/api/v1/callbacks/alipay",
+                "/api/v1/qr/parse",
+                "/api/v1/qr/pay",
+                "/api/v1/checkout/order",
+                "/api/v1/webhooks/chain-events"
+        }) {
+            var ex = exchange(MockServerHttpRequest.post(path));
+            filter.filter(ex, chain()).block();
+            assertNotEquals(org.springframework.http.HttpStatus.UNAUTHORIZED, ex.getResponse().getStatusCode(),
+                    path + " 应由下游签名/令牌校验，不应在边缘被 API Key 拦成 401");
+        }
+    }
+
+    @Test
+    void merchantQrGenerateStillRequiresEdgeAuth() {
+        var ex = exchange(MockServerHttpRequest.post("/api/v1/qr/generate"));
+        runFilter(ex);
+        assertEquals(org.springframework.http.HttpStatus.UNAUTHORIZED, ex.getResponse().getStatusCode());
+    }
+
     // === 新头 X-NexusChain-* ===
 
     @Test

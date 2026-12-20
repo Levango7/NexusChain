@@ -323,8 +323,8 @@ class ConsortiumConnectorTest {
     }
 
     @Test
-    @DisplayName("createPayment: 非 NEX 币种 + oracle 返回 null -> 回退原始金额")
-    void createPayment_oracleNull_fallback() {
+    @DisplayName("createPayment: 非 NEX 币种 + oracle 返回 null -> fail-closed，不按原始金额签名")
+    void createPayment_oracleNull_failsClosed() {
         ConsortiumRpcClient rpc = mock(ConsortiumRpcClient.class);
         SigningServiceFeignClient signing = mock(SigningServiceFeignClient.class);
         WalletMgmtFeignClient walletMgmt = mock(WalletMgmtFeignClient.class);
@@ -342,8 +342,9 @@ class ConsortiumConnectorTest {
             req.setPayeeAddress("0xPayee");
             ConnectorPaymentResult r = c.createPayment(req);
 
-            assertTrue(r.isSuccess());
-            org.mockito.Mockito.verify(signing).signTransfer(anyString(), anyString(), eq(BigDecimal.valueOf(50000)));
+            assertFalse(r.isSuccess());
+            org.mockito.Mockito.verify(signing, org.mockito.Mockito.never())
+                    .signTransfer(anyString(), anyString(), any());
         }
     }
 

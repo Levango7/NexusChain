@@ -82,6 +82,11 @@ public class OrchestrationService {
     private final ConnectorRateLimiter rateLimiter;
     /** 限流拒绝累计（进程生命周期；监控用，详见 slo 口径后续登记）。 */
     private final AtomicLong rateLimitDenied = new AtomicLong();
+    /**
+     * Provider-state transition gate. Optional setter keeps the many direct
+     * unit-test constructors source-compatible; Spring always injects it.
+     */
+    private PaymentCallbackService paymentCallbackService;
 
     @Autowired
     public OrchestrationService(OrchestratedPaymentRepository repo,
@@ -110,6 +115,11 @@ public class OrchestrationService {
         this.circuitBreaker = circuitBreaker;
         this.inflightMetrics = inflightMetrics;
         this.rateLimiter = rateLimiter;
+    }
+
+    @Autowired(required = false)
+    public void setPaymentCallbackService(PaymentCallbackService paymentCallbackService) {
+        this.paymentCallbackService = paymentCallbackService;
     }
 
     /**
@@ -190,6 +200,8 @@ public class OrchestrationService {
         // 抢到占位才走到动账；catch 子句据此决定是否需要释放（声明在 try 之外，
         // 否则 catch 看不到作用域内的局部变量）。
         boolean claimed = false;
+        final String idemKey = requestId == null || requestId.isBlank()
+                ? null : scopedRequestKey(merchantId, requestId);
         // P3-T5：支付创建主 span（payment.create），覆盖整个支付全链路
         try (BusinessSpan rootSpan = BusinessSpan.start(tracer, "payment.create")
                 .attr("payment.merchant.id", merchantId)
@@ -197,9 +209,11 @@ public class OrchestrationService {
                 .attr("payment.currency", currency)
                 .attr("payment.request.id", requestId)) {
 
-            // Idempotency: replay an already-processed request_id instead of creating a new payment.
-            if (requestId != null && !requestId.isBlank()) {
-                String existingPaymentId = idempotencyStore.checkDuplicate(requestId);
+            // Idempotency is scoped per merchant and backed by BOTH Redis and the DB.
+            // Redis is a 24h cache; the durable DB row must still win after TTL expiry,
+            // otherwise a retry would call the connector again for the same request_id.
+            if (idemKey != null) {
+                String existingPaymentId = idempotencyStore.checkDuplicate(idemKey);
                 if (existingPaymentId != null) {
                     OrchestratedPayment existing = repo.findById(existingPaymentId).orElse(null);
                     if (existing != null) {
@@ -209,22 +223,39 @@ public class OrchestrationService {
                                 .attr("payment.idempotent", true);
                         return existing;
                     }
-                    // 映射在、记录不可见（需带外删除才会出现）：沿用原行为继续建单，
-                    // 不在此占位 —— 该分支不属于本次并发窗口修复的范围。
-                } else if (!idempotencyStore.tryClaim(requestId)) {
+                }
+
+                // Durable replay: Redis may have expired/been flushed while the payment row
+                // still exists. Only same merchant + same request_id may match.
+                OrchestratedPayment byRequest = repo.findByMerchantIdAndRequestId(merchantId, requestId)
+                        .orElse(null);
+                if (byRequest != null) {
+                    repopulateIdempotencyMapping(idemKey, byRequest.getId());
+                    rootSpan.attr("payment.id", byRequest.getId())
+                            .attr("payment.idempotent", true);
+                    return byRequest;
+                }
+
+                if (!idempotencyStore.tryClaim(idemKey)) {
                     // P1（2026-10-12）：原先是入口 checkDuplicate（读）+ persist 内
                     // record（写），而 persist 在渠道调用**之后** —— 并发两个同
                     // requestId 双双读到 null，各自调一次渠道；走 ChainConnector 即
                     // 链上真实转账两次。占位提前到渠道之前，由底层 putIfAbsent
                     // （Redis SET NX / CHM CAS）一次性裁决，与 OrderServiceImpl:87、
                     // PaymentCallbackController:209 已有的原子语义对齐。
-                    String racedPaymentId = idempotencyStore.checkDuplicate(requestId);
+                    String racedPaymentId = idempotencyStore.checkDuplicate(idemKey);
                     OrchestratedPayment raced = racedPaymentId == null
                             ? null : repo.findById(racedPaymentId).orElse(null);
+                    if (raced == null) {
+                        raced = repo.findByMerchantIdAndRequestId(merchantId, requestId).orElse(null);
+                        if (raced != null) {
+                            repopulateIdempotencyMapping(idemKey, raced.getId());
+                        }
+                    }
                     if (raced != null) {
                         log.info("Idempotent replay after race: requestId={} -> paymentId={}",
-                                requestId, racedPaymentId);
-                        rootSpan.attr("payment.id", racedPaymentId)
+                                requestId, raced.getId());
+                        rootSpan.attr("payment.id", raced.getId())
                                 .attr("payment.idempotent", true);
                         return raced;
                     }
@@ -235,6 +266,17 @@ public class OrchestrationService {
                             "Duplicate payment request in flight for requestId=" + requestId);
                 } else {
                     claimed = true;
+                    // Redis expired and two requests both observed no DB row before either
+                    // finished: re-check after winning the claim so only one can proceed.
+                    OrchestratedPayment committed = repo.findByMerchantIdAndRequestId(merchantId, requestId)
+                            .orElse(null);
+                    if (committed != null) {
+                        repopulateIdempotencyMapping(idemKey, committed.getId());
+                        claimed = false;
+                        rootSpan.attr("payment.id", committed.getId())
+                                .attr("payment.idempotent", true);
+                        return committed;
+                    }
                 }
             }
 
@@ -385,8 +427,13 @@ public class OrchestrationService {
                         recordConnectorOutcome(connector.getId(), true, result.getLatencyMs(), result.getCostBps());
                         recordBreakerSuccess(connector.getId(), elapsedNanos);
                         routingEngine.recordRouteOutcome(routeDecisionId, true);
-                        publishPaymentCompleted(payment, result.getTransactionHash(),
-                                result.getLatencyMs(), result.getCostBps());
+                        // Only a confirmed SUCCEEDED result is completion. PROCESSING means
+                        // the PSP accepted the request but the payer has not paid yet;
+                        // publishing here used to create clearing orders for unpaid payments.
+                        if (result.getStatus() == PaymentStatus.SUCCEEDED) {
+                            publishPaymentCompleted(payment, result.getTransactionHash(),
+                                    result.getLatencyMs(), result.getCostBps());
+                        }
                         // 链上 txHash 非空才触发：法币渠道无链上交易，fail-closed 口径不变
                         initiateSettlementConfirmation(paymentId, result.getTransactionHash());
                         rootSpan.attr("payment.connector.id", connector.getId())
@@ -421,7 +468,7 @@ public class OrchestrationService {
             // persist() 把占位换成真实 paymentId，故此处只会见到异常路径。
             if (claimed) {
                 try {
-                    idempotencyStore.releaseClaim(requestId);
+                    idempotencyStore.releaseClaim(idemKey);
                 } catch (RuntimeException releaseFailure) {
                     e.addSuppressed(releaseFailure);
                 }
@@ -456,7 +503,11 @@ public class OrchestrationService {
                 return null;
             }
             span.attr("payment.status", payment.getStatus().name());
-            if (payment.getStatus() == OrchPaymentStatus.SUCCEEDED || payment.getStatus() == OrchPaymentStatus.FAILED) {
+            if (payment.getStatus() == OrchPaymentStatus.SUCCEEDED
+                    || payment.getStatus() == OrchPaymentStatus.FAILED
+                    || payment.getStatus() == OrchPaymentStatus.CANCELLED
+                    || payment.getStatus() == OrchPaymentStatus.EXPIRED
+                    || payment.getStatus() == OrchPaymentStatus.REFUNDED) {
                 return payment;
             }
             PaymentConnector connector = connectorRegistry.get(payment.getConnectorId()).orElse(null);
@@ -472,10 +523,17 @@ public class OrchestrationService {
             if (status == PaymentStatus.SUCCEEDED && payment.getConfirmedAt() == null) {
                 payment.setConfirmedAt(Instant.now());
             }
-            OrchestratedPayment saved = repo.save(payment);
+            OrchestratedPayment saved;
+            if (paymentCallbackService != null) {
+                // Locks the row, applies monotonic transition, and schedules webhook,
+                // PaymentCompletedEvent (→ clearing) and settlement confirmation after commit.
+                saved = paymentCallbackService.save(payment);
+            } else {
+                saved = repo.save(payment);
+                webhookDispatcher.dispatch(saved);
+            }
             span.attr("payment.status.new", saved.getStatus().name())
                     .attr("payment.connector.latency_ms", elapsedMs);
-            webhookDispatcher.dispatch(saved);
             return saved;
         }
     }
@@ -494,9 +552,26 @@ public class OrchestrationService {
     private void persist(String requestId, OrchestratedPayment payment) {
         OrchestratedPayment saved = repo.save(payment);
         if (requestId != null && !requestId.isBlank()) {
-            idempotencyStore.record(requestId, saved.getId());
+            idempotencyStore.record(scopedRequestKey(saved.getMerchantId(), requestId), saved.getId());
         }
         webhookDispatcher.dispatch(saved);
+    }
+
+    /**
+     * Merchant namespaced idempotency key. Never share a key across tenants:
+     * the old global key let one merchant's request_id replay another's payment.
+     */
+    static String scopedRequestKey(Long merchantId, String requestId) {
+        return "m" + (merchantId != null ? merchantId : "unknown") + ":" + requestId;
+    }
+
+    /** Best-effort cache repopulation; DB replay must still succeed if Redis is down. */
+    private void repopulateIdempotencyMapping(String idemKey, String paymentId) {
+        try {
+            idempotencyStore.record(idemKey, paymentId);
+        } catch (RuntimeException e) {
+            log.warn("Idempotency cache repopulation failed for {}: {}", idemKey, e.getMessage());
+        }
     }
 
     /**

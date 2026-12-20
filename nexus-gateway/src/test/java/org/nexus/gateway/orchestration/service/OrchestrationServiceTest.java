@@ -87,7 +87,8 @@ class OrchestrationServiceTest {
     @DisplayName("createPayment: 相同 requestId 重放返回已存在支付")
     void createPayment_idempotentReplay() {
         OrchestratedPayment existing = samplePayment("pay_existing", OrchPaymentStatus.SUCCEEDED);
-        when(idempotencyStore.checkDuplicate("req-1")).thenReturn("pay_existing");
+        when(idempotencyStore.checkDuplicate(OrchestrationService.scopedRequestKey(100L, "req-1")))
+                .thenReturn("pay_existing");
         when(repo.findById("pay_existing")).thenReturn(Optional.of(existing));
 
         OrchestratedPayment result = service.createPayment(100L, 1000, "NEX", "desc",
@@ -100,7 +101,8 @@ class OrchestrationServiceTest {
     @Test
     @DisplayName("createPayment: 幂等命中但 repo 无记录则继续新建流程")
     void createPayment_idempotentHitButMissing() {
-        when(idempotencyStore.checkDuplicate("req-2")).thenReturn("pay_ghost");
+        when(idempotencyStore.checkDuplicate(OrchestrationService.scopedRequestKey(100L, "req-2")))
+                .thenReturn("pay_ghost");
         when(repo.findById("pay_ghost")).thenReturn(Optional.empty());
         when(riskService.evaluatePayment(any())).thenReturn(RiskDecision.APPROVED);
         PaymentConnector connector = mock(PaymentConnector.class);
@@ -114,6 +116,51 @@ class OrchestrationServiceTest {
                 null, null, null, "req-2");
 
         assertEquals(OrchPaymentStatus.SUCCEEDED, result.getStatus());
+    }
+
+    @Test
+    @DisplayName("createPayment: Redis 映射过期但 DB 同商户 request_id 仍在 -> 重放不调渠道")
+    void createPayment_durableDbRequestIdReplayAfterRedisExpiry() {
+        OrchestratedPayment existing = samplePayment("pay_db_replay", OrchPaymentStatus.SUCCEEDED);
+        String key = OrchestrationService.scopedRequestKey(100L, "req-db");
+        when(idempotencyStore.checkDuplicate(key)).thenReturn(null);
+        when(repo.findByMerchantIdAndRequestId(100L, "req-db")).thenReturn(Optional.of(existing));
+
+        OrchestratedPayment result = service.createPayment(100L, 1000, "NEX", "desc",
+                null, null, null, "req-db");
+
+        assertEquals("pay_db_replay", result.getId());
+        verify(idempotencyStore).record(key, "pay_db_replay");
+        verify(riskService, never()).evaluatePayment(any());
+    }
+
+    @Test
+    @DisplayName("createPayment: 商户 B 可复用商户 A 的 request_id，且不会读回 A 的支付")
+    void createPayment_requestIdIsScopedPerMerchant() {
+        OrchestratedPayment merchantA = samplePayment("pay_a", OrchPaymentStatus.SUCCEEDED);
+        when(idempotencyStore.checkDuplicate(OrchestrationService.scopedRequestKey(100L, "shared-key")))
+                .thenReturn("pay_a");
+        when(repo.findById("pay_a")).thenReturn(Optional.of(merchantA));
+
+        OrchestratedPayment a = service.createPayment(100L, 1000, "NEX", "a",
+                null, null, null, "shared-key");
+        assertEquals("pay_a", a.getId());
+
+        when(riskService.evaluatePayment(any())).thenReturn(RiskDecision.APPROVED);
+        PaymentConnector connector = mock(PaymentConnector.class);
+        when(connector.getId()).thenReturn("stripe");
+        when(connector.createPayment(any())).thenReturn(
+                ConnectorPaymentResult.ok("c-b", PaymentStatus.SUCCEEDED));
+        when(routingEngine.resolveDetailed(any())).thenReturn(w16(List.of(connector)));
+        when(repo.save(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(repo.findByMerchantIdAndRequestId(200L, "shared-key")).thenReturn(Optional.empty());
+
+        OrchestratedPayment b = service.createPayment(200L, 1000, "USD", "b",
+                null, null, null, "shared-key");
+
+        assertNotEquals("pay_a", b.getId());
+        verify(riskService).evaluatePayment(any());
+        verify(connector).createPayment(any());
     }
 
     // === createPayment: 风控拒绝 ===
@@ -196,7 +243,7 @@ class OrchestrationServiceTest {
         assertEquals("c-1", result.getConnectorPaymentId());
         assertEquals("0xTx", result.getTransactionHash());
         assertNotNull(result.getConfirmedAt());
-        verify(idempotencyStore).record("req-3", result.getId());
+        verify(idempotencyStore).record(OrchestrationService.scopedRequestKey(100L, "req-3"), result.getId());
         verify(webhookDispatcher).dispatch(any());
     }
 
@@ -216,6 +263,7 @@ class OrchestrationServiceTest {
 
         assertEquals(OrchPaymentStatus.PROCESSING, result.getStatus());
         assertNull(result.getConfirmedAt());
+        verify(applicationEventPublisher, never()).publishEvent(any(PaymentCompletedEvent.class));
     }
 
     @Test

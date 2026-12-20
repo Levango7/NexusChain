@@ -5,9 +5,14 @@ import org.nexus.gateway.orchestration.model.OrchPaymentStatus;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
+import jakarta.persistence.LockModeType;
 import java.util.List;
+import java.util.Optional;
 
 @Repository
 public interface OrchestratedPaymentRepository extends JpaRepository<OrchestratedPayment, String> {
@@ -15,4 +20,14 @@ public interface OrchestratedPaymentRepository extends JpaRepository<Orchestrate
     Page<OrchestratedPayment> findByMerchantIdAndStatus(Long merchantId, OrchPaymentStatus status, Pageable pageable);
     List<OrchestratedPayment> findByStatus(OrchPaymentStatus status);
     long countByMerchantIdAndStatus(Long merchantId, OrchPaymentStatus status);
+    Optional<OrchestratedPayment> findByMerchantIdAndRequestId(Long merchantId, String requestId);
+
+    /**
+     * Lock the payment row for a state transition. Used by provider callbacks and
+     * refresh so two pods cannot both observe PROCESSING and both publish a
+     * completion event (and create two clearing orders).
+     */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select p from OrchestratedPayment p where p.id = :id")
+    Optional<OrchestratedPayment> findByIdForUpdate(@Param("id") String id);
 }

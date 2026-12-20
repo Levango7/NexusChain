@@ -110,8 +110,18 @@ public class AuthenticationFilter implements GlobalFilter, Ordered {
     /** HMAC 算法名。 */
     private static final String HMAC_ALGORITHM = "HmacSHA256";
 
-    /** 放行路径前缀（不鉴权）。 */
-    private static final List<String> WHITELIST_PREFIXES = List.of("/actuator/");
+    /** 放行路径前缀（不鉴权；下游控制器自行验签/校验）。 */
+    private static final List<String> WHITELIST_PREFIXES = List.of(
+            "/actuator/",
+            "/api/v1/callbacks/",
+            "/api/v1/checkout/",
+            "/api/v1/webhooks/"
+    );
+    /** 放行路径（精确匹配）。 */
+    private static final List<String> WHITELIST_EXACT = List.of(
+            "/api/v1/qr/parse",
+            "/api/v1/qr/pay"
+    );
 
     /** 鉴权开关。 */
     @Value("${nexus.api-gateway.auth.enabled:true}")
@@ -254,6 +264,9 @@ public class AuthenticationFilter implements GlobalFilter, Ordered {
 
     /** 判断路径是否在白名单中。 */
     private boolean isWhitelisted(String path) {
+        if (WHITELIST_EXACT.contains(path)) {
+            return true;
+        }
         for (String prefix : WHITELIST_PREFIXES) {
             if (path.startsWith(prefix)) {
                 return true;

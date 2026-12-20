@@ -42,11 +42,9 @@ import java.util.concurrent.ConcurrentHashMap;
  * （Feign 调用 nexus-wallet-service）。The gateway only polls confirmation via
  * the consortium RPC client.</p>
  *
- * <p>Price oracle integration: when an {@link OraclePriceAdapter} is available,
- * the fiat amount from the payment request is converted to the on-chain token
- * amount via the oracle price. If the oracle is absent or the conversion fails,
- * the original request amount is used — preserving the legacy behaviour and not
- * breaking existing tests.</p>
+ * <p>Price oracle integration: non-NEX amounts must be converted through an
+ * {@link OraclePriceAdapter}; if conversion is unavailable or fails, the
+ * connector refuses the payment instead of treating e.g. 100 USD as 100 NEX.</p>
  *
  * <p>Phase 1 任务 #55：原注入 {@code ExchangeWalletClient} 兼容委托层，改为直接
  * 注入 {@link SigningServiceFeignClient}（签名类操作）+ {@link WalletMgmtFeignClient}
@@ -140,11 +138,12 @@ public class ConsortiumConnector implements PaymentConnector {
                 return ConnectorPaymentResult.fail("invalid payee address: " + request.getPayeeAddress());
             }
 
-            // Resolve the on-chain token amount: when a PriceOracle is available and the
-            // request currency is a fiat (not the native NEX), convert fiat -> chain token
-            // via the oracle price. Falls back to the raw request amount when the oracle
-            // is absent, the currency is already the chain token, or conversion fails.
+            // Fiat -> NEX conversion must succeed; never treat 100 USD as 100 NEX.
             BigDecimal settlementAmount = resolveChainAmount(request);
+            if (settlementAmount == null) {
+                return ConnectorPaymentResult.fail("cannot convert " + request.getCurrency()
+                        + " to NEX: price oracle unavailable or conversion failed");
+            }
 
             String connectorId = "consortium_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
             // 业务请求标识优先用编排支付 ID，保证同一笔支付重试时复用同一审批请求
@@ -199,26 +198,28 @@ public class ConsortiumConnector implements PaymentConnector {
      * 解析链上币结算金额。
      *
      * <p>当 {@link OraclePriceAdapter} 可用且请求币种非链上本币（NEX）时，
-     * 用法币金额÷oracle 价格换算链上币金额；否则回退到请求原始金额。</p>
+     * 用法币金额÷oracle 价格换算链上币金额；oracle 缺失/失败返回 null，调用方 fail-closed。</p>
      *
      * @param request 支付请求
-     * @return 链上币结算金额（始终非 null）
+     * @return 链上币结算金额；无法换算时为 null
      */
     private BigDecimal resolveChainAmount(ConnectorPaymentRequest request) {
         BigDecimal fiatAmount = BigDecimal.valueOf(request.getAmount());
         String currency = request.getCurrency();
-        // 链上本币无需换算；仅当币种非 NEX 且 oracle 可用时尝试换算
-        if (oraclePriceAdapter != null && currency != null && !currency.isBlank()
-                && !"NEX".equalsIgnoreCase(currency)) {
+        if (currency == null || currency.isBlank() || "NEX".equalsIgnoreCase(currency)) {
+            return fiatAmount;
+        }
+        if (oraclePriceAdapter != null) {
             BigDecimal converted = oraclePriceAdapter.convertToChainAmount(fiatAmount, "NEX");
             if (converted != null && converted.compareTo(BigDecimal.ZERO) > 0) {
                 log.info("Fiat->chain amount converted via oracle (consortium): fiat={} {} -> chain={} NEX",
                         fiatAmount, currency, converted);
                 return converted;
             }
-            log.debug("Oracle conversion unavailable, falling back to raw amount: {} {}", fiatAmount, currency);
         }
-        return fiatAmount;
+        log.warn("Oracle conversion unavailable for {} {}; refusing to submit raw fiat amount as NEX",
+                fiatAmount, currency);
+        return null;
     }
 
     @Override

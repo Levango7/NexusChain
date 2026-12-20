@@ -117,7 +117,7 @@ class DefaultClearingEngineBranchTest {
     }
 
     @Test
-    void batchClear_mixedSuccessAndFailure_shouldOnlySumSettled() {
+    void batchClear_mixedSuccessAndFailure_shouldBeFailedAndOnlySumSettled() {
         OnChainExecutionChannel conditional = new OnChainExecutionChannel() {
             @Override
             public TransactionResult execute(TransactionRequest request) {
@@ -141,7 +141,8 @@ class DefaultClearingEngineBranchTest {
                 order("O-BAD", "M001", "50")));
 
         SettlementBatch result = engine.batchClear(batch);
-        assertEquals(SettlementBatch.BatchStatus.SETTLED, result.getStatus());
+        // 只要有一笔没 SETTLED，就不能把整批标成 SETTLED（否则会误发批次完成事件）。
+        assertEquals(SettlementBatch.BatchStatus.FAILED, result.getStatus());
         assertEquals(new BigDecimal("100"), result.getSettlementAmount());
     }
 
