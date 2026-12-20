@@ -626,6 +626,20 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
   afterCommit 尽力派发，没有独立 outbox；webhook 投递队列本身仍依赖
   WebhookDeliveryService/Kafka 模式配置。
 
+### 9.15 第十四批：旧链上退款路径的非 NEX 资产 fail-closed（2026-12-21）
+
+- `DefaultRefundApprovalService.executeOnChain` 在付款人与平台地址校验之后、提交
+  `TransactionRequest` 之前新增资产检查：旧链上退款执行腿只支持 `NEX`；若旧
+  `PaymentOrder.tokenSymbol` 为空或非 NEX（如 USDT），直接抛出明确错误，退款请求
+  落 FAILED，**不会把 NEX 当作原资产发给付款人**。orchestrated 付款继续走各 connector
+  的退款路径，不使用此旧链上腿。
+- **验证**：`DefaultRefundApprovalServiceTest` **26/26**（新增非 NEX 在
+  `executionChannel.execute` 之前失败、不调用通道且记录 supports only NEX 的错误）。
+  BUILD SUCCESSFUL。
+- **边界**：这是让旧腿在不能正确退款时拒绝，不等于旧 PaymentOrder 退款链已支持
+  多资产；旧 `RefundController` 的审批/执行与旧 `PaymentOrder` 的退款额度/对账仍未
+  完全迁移到新退款模型；WeChat 部分退款的 amount.total 也未改。
+
 ## 10. 本轮收尾时仍存在的发布阻断（不能说“已经全部解决”）
 
 以下不是遗漏的小修，而是仍需要架构/数据模型决策或跨服务改造；本批不能把它们标成完成：
@@ -646,8 +660,9 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
    `POST /api/v1/payments/{id}/refund` 带 request_id+全额校验、并发锁与
    SUCCEEDED→payment REFUNDED 状态闭环；但部分退款账本未实现、PENDING_APPROVAL 无
    推进/对账器、WeChat 的 `PENDING_CONFIRMATION` 无结果轮询推进器、PROCESSING 中途
-   崩溃无自动恢复；旧 `RefundController`/旧 PaymentOrder 路径与 WeChat 部分退款的
-   amount.total、默认 NEX 地址仍未改；退款不写清分/对账流水。
+   崩溃无自动恢复；旧 `RefundController`/旧 PaymentOrder 路径仍独立且仅支持 NEX（已
+  fail-closed，但未统一迁移），WeChat 部分退款的 amount.total 也未改；退款不写
+  清分/对账流水。
 6. **已有编排/清分只读对账报告，但全面对账仍未完成（B9 残留）**：
    `/api/v1/reconciliation/orchestrated/{summary,export}` 已覆盖编排支付、退款、
    clearing_order 与 clearing_settlement_records 的汇总和四类差异码；但旧

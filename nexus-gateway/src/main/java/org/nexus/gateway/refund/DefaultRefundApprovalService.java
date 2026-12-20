@@ -459,6 +459,14 @@ public class DefaultRefundApprovalService implements RefundApprovalService {
                     "Payer address is null for order: " + request.getOrderId()
                             + "; refund cannot be sent to an unknown recipient");
         }
+        String asset = order.getTokenSymbol();
+        if (asset == null || !"NEX".equalsIgnoreCase(asset.trim())) {
+            // This legacy on-chain path only knows how to sign a NEX transfer.
+            // Sending NEX for a USDT/other-asset order would refund the wrong asset.
+            throw new IllegalStateException(
+                    "legacy on-chain refund supports only NEX; order " + request.getOrderId()
+                            + " asset is " + asset + " — use the orchestrated connector refund");
+        }
         TransactionRequest txReq = new TransactionRequest(
                 TransactionRequest.Type.REFUND,
                 platformRefundAddress,

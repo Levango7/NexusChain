@@ -293,6 +293,28 @@ class DefaultRefundApprovalServiceTest {
     }
 
     @Test
+    void executeRefund_nonNexAssetFailsClosedBeforeChannelCall() {
+        paidOrder.setTokenSymbol("USDT");
+        RefundRequest approved = newPendingRequest();
+        approved.setStatus(RefundRequest.RefundStatus.APPROVED);
+        when(refundRequestRepository.claimForExecution(eq(10L), any())).thenReturn(1);
+        when(refundRequestRepository.findById(10L)).thenReturn(Optional.of(approved));
+        when(refundRequestRepository.markFailed(eq(10L), any(), any()))
+                .thenAnswer(inv -> {
+                    approved.setStatus(RefundRequest.RefundStatus.FAILED);
+                    approved.setRejectionReason(inv.getArgument(1));
+                    return 1;
+                });
+        when(paymentOrderRepository.findById(1L)).thenReturn(Optional.of(paidOrder));
+
+        RefundRequest result = service.executeRefund(10L);
+
+        assertEquals(RefundRequest.RefundStatus.FAILED, result.getStatus());
+        assertTrue(result.getRejectionReason().contains("supports only NEX"));
+        verify(executionChannel, never()).execute(any());
+    }
+
+    @Test
     void executeRefund_unsetPlatformRefundAddressFailsClosed() {
         // 2026-11-02（板 20261102-0321，与 wallet 2026-10-27 同型）：平台退款地址未配置
         // ⇒ 执行前 fail-closed 拒绝（FAILED + 原因明写 not configured），
