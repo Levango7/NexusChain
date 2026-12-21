@@ -9,7 +9,9 @@
 #       CI 步骤见 k8s-sync-check.yml「promtool 规则演练」（PLAN-064，2026-11-01）。
 #
 # 设计原则（避免告警疲劳）：
-#   1. 告警数 30 条（2026-12-15 链上托管余额观察器 v1 +3：链上/账本不一致 /
+#   1. 告警数 34 条（2026-12-22 支付/退款 Recovery Gauge +4：pending approval /
+#      pending confirmation / completion outbox failed / clearing processing；
+#      2026-12-15 链上托管余额观察器 v1 +3：链上/账本不一致 /
 #      观察器连续失败 / enabled 但无成功轮次；2026-12-13 D Phase 2 托管 ADJUSTMENT 观测 +2：
 #      POSTED / 限额命中；2026-09-09 "告警真值"整合 11 条 + PLAN-040 区块持久化 4 条
 #      + PLAN-045 最终性 2 条 + PLAN-052 弃权风险 1 条；2026-11-01 PLAN-064
@@ -17,7 +19,8 @@
 #      数量漂移从不触发；2026-11-02 PLAN-066 再 +2 条投票拒绝计数告警：
 #      19 → 20；2026-11-04 PLAN-073 最终性 outbox +4：20 → 24；2026-11-09
 #      20261105-0003 裁决⑤ 调账日上限观测 +1：24 → 25；2026-12-13 ADJUSTMENT
-#      观测 +2：25 → 27；2026-12-15 链上观察器 +3：27 → 30）：
+#      观测 +2：25 → 27；2026-12-15 链上观察器 +3：27 → 30；2026-12-22
+#      Recovery Gauge +4：30 → 34）：
 #      原 5 条 + 从 legacy deploy/monitoring/alerting-rules.yaml 并入 6 条真实指标告警
 #      （JVM/GC、Pod 资源、ServiceDown、SeataTcDown）+ 2026-10-26 的 4 条区块持久化告警
 #      + 2 条最终性告警；legacy 文件中 11 条引用幽灵指标名（代码从未注册）的告警
@@ -553,3 +556,50 @@ spec:
         summary: "托管链上观察器启用但 15min 内无成功轮次（tier={{ $labels.tier }}, asset={{ $labels.asset }}）"
         description: "enabled=1 但 run counter 15 分钟内没有增长：可能是调度线程饿死、Bean 未装配、MeterRegistry 缺失，或 RPC/账本持续失败。它不是余额差异结论；先确认 /actuator/prometheus 有 enabled/run 指标，再查调度池与 RPC。该表达式按默认 60s 间隔设计，若 interval-ms 远大于 5min 需同步调整窗口。"
 
+  # ---- 支付/退款恢复 Gauge（RecoveryMetrics，nexus-gateway Actuator）----
+  # 与 V122/V123 的 AlertEngine 默认规则同一批信号；Prometheus 规则用于
+  # 集群现有 Alertmanager 路由（Slack/PagerDuty 等）。指标由 scheduled refresh
+  # 每 60s 刷新；DB 刷新失败保留旧值，旧值持续 fired 仍需查日志确认。
+  - name: nexuschain.recovery
+    interval: 30s
+    rules:
+    - alert: RecoveryRefundPendingApproval
+      expr: nexus_recovery_refund_pending_approval > 0
+      for: 15m
+      labels:
+        severity: warning
+        component: payments
+      annotations:
+        runbook_url: "https://github.com/Levango7/NexusChain/blob/master/docs/runbooks/alerts.md"
+        summary: "退款待签名审批连续 15 分钟 > 0（当前 {{ $value }}）"
+        description: "nexus.recovery.refund_pending_approval 持续大于 0：退款停在 PENDING_APPROVAL，钱尚未出账。查 GET /api/v1/recovery-admin/refunds/pending 与审批/签名服务状态；确认外部事实后用 ADMIN resolve（confirmed=true + reason），不要重复发起退款。"
+    - alert: RecoveryRefundPendingConfirmation
+      expr: nexus_recovery_refund_pending_confirmation > 0
+      for: 15m
+      labels:
+        severity: warning
+        component: payments
+      annotations:
+        runbook_url: "https://github.com/Levango7/NexusChain/blob/master/docs/runbooks/alerts.md"
+        summary: "退款待渠道确认连续 15 分钟 > 0（当前 {{ $value }}）"
+        description: "nexus.recovery.refund_pending_confirmation 持续大于 0：退款停在 PENDING_CONFIRMATION。确认退款确认推进器与连接器查询可用（GET /api/v1/recovery-admin/refunds/pending）；渠道结果未知时不要直接标成功，按人工核对流程处理。"
+    - alert: RecoveryCompletionOutboxFailed
+      expr: nexus_recovery_completion_outbox_failed > 0
+      for: 5m
+      labels:
+        severity: critical
+        component: payments
+      annotations:
+        runbook_url: "https://github.com/Levango7/NexusChain/blob/master/docs/runbooks/alerts.md"
+        summary: "支付 Outbox FAILED 行 > 0（当前 {{ $value }}）"
+        description: "payment_completion_outbox 出现 FAILED 行（PAYMENT_COMPLETED 或 PAYMENT_WEBHOOK_<STATUS>）。查 GET /api/v1/recovery-admin/outbox/completion/failed 的 eventType 与 lastError，修复下游后用 ADMIN replay（confirmed=true + reason）；重放为 at-least-once。"
+    - alert: RecoveryClearingProcessing
+      expr: nexus_recovery_clearing_processing > 0
+      for: 15m
+      labels:
+        severity: warning
+        component: clearing
+      annotations:
+        runbook_url: "https://github.com/Levango7/NexusChain/blob/master/docs/runbooks/alerts.md"
+        summary: "清分 PROCESSING 连续 15 分钟 > 0（当前 {{ $value }}）"
+        description: "clearing_order 仍有 PROCESSING 超过 15 分钟。查 GET /api/v1/recovery-admin/clearing/processing 的 ledgerBooked/reversalExists 与 SettlementEventCollector 日志；无分录的陈旧单会回到 PENDING，有分录的用 ADMIN resolve 并确认链上事实。"

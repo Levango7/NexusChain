@@ -471,4 +471,37 @@ kubectl exec -n monitoring alertmanager-kube-prometheus-stack-alertmanager-0 \
 3. Slack webhook 本身（curl 发 webhook 看 Slack 是否真有该频道）
 4. Alertmanager 日志（`kubectl logs` 看发送失败原因）
 
+## 支付/退款恢复告警（nexuschain.recovery）
+
+`nexus-gateway` 的 `RecoveryMetrics`（默认每 60s 刷新）注册了以下 Micrometer Gauge，
+`deploy/k8s/50-prometheus-rules.yaml` 的 `nexuschain.recovery` 组会通过现有
+Alertmanager 路由发出告警：
+
+| 告警 | 指标 | 条件/时长 | 级别 |
+|---|---|---|---|
+| `RecoveryRefundPendingApproval` | `nexus_recovery_refund_pending_approval` | `> 0`，15m | warning |
+| `RecoveryRefundPendingConfirmation` | `nexus_recovery_refund_pending_confirmation` | `> 0`，15m | warning |
+| `RecoveryCompletionOutboxFailed` | `nexus_recovery_completion_outbox_failed` | `> 0`，5m | critical |
+| `RecoveryClearingProcessing` | `nexus_recovery_clearing_processing` | `> 0`，15m | warning |
+
+排查顺序：
+
+1. 先确认 `/actuator/prometheus` 中对应 Gauge 存在且在变化。刷新失败会保留旧值并记
+   WARN，所以旧值持续触发时要同时查 gateway 日志，不能只看指标归零判断已恢复。
+2. 退款 pending：`GET /api/v1/recovery-admin/refunds/pending`，确认审批链接 / 渠道
+   查询推进器；必要时用 `POST /api/v1/recovery-admin/refunds/{refundId}/resolve`
+   （`confirmed=true` + `reason`，可带外部 `connectorRefundId` 证据）。不要重复发起退款。
+3. Outbox FAILED：`GET /api/v1/recovery-admin/outbox/completion/failed`，按响应中的
+   `eventType` 区分 `PAYMENT_COMPLETED` 与 `PAYMENT_WEBHOOK_<STATUS>`；修复下游后
+   `POST /api/v1/recovery-admin/outbox/completion/{id}/replay`（`confirmed=true` + `reason`）。
+   重放是 at-least-once。
+4. 清分 PROCESSING：`GET /api/v1/recovery-admin/clearing/processing` 看
+   `ledgerBooked` / `reversalExists`，有分录的用
+   `POST /api/v1/recovery-admin/clearing/{orderId}/resolve`（先确认链上事实）；不要
+   手工重复记账。
+
+数据库 `alert_rules` 中的 V122/V123 默认规则与这里的 Prometheus 规则是同一信号的
+两个通道；AlertEngine 的 Webhook notifier 需要显式启用
+（`nexus.alert.webhook.enabled=true` + `nexus.alert.webhook.url`），外部路由
+凭据与值班接收人必须在部署环境中配置，仓库默认不包含真实 webhook/Slack/PagerDuty 凭据。
 

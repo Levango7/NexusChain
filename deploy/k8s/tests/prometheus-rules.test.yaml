@@ -10,7 +10,9 @@
 #   （promtool 固定版本与 sha256 见 workflow；测试文件里的 rule_files 用相对
 #    路径 rules.yaml——两者必须放在同一目录运行。）
 #
-# 覆盖口径：规则文件中 30 条告警逐条演练——含 2026-12-13 新增的
+# 覆盖口径：规则文件中 34 条告警逐条演练——含 2026-12-22 新增的 4 条 Recovery Gauge
+#   RecoveryRefundPendingApproval / RecoveryRefundPendingConfirmation /
+#   RecoveryCompletionOutboxFailed / RecoveryClearingProcessing，以及 2026-12-13 新增的
 #   CustodyAdjustmentPosted / CustodyAdjustmentLimitHit，以及 2026-12-15 新增的
 #   CustodyChainObserverMismatch / CustodyChainObserverFailure /
 #   CustodyChainObserverStale（trigger / for 边界 / 不触发三态）；注解按
@@ -1002,3 +1004,85 @@ tests:
         runbook_url: https://github.com/Levango7/NexusChain/blob/master/docs/money-outlet-boundary.md
         summary: 托管链上观察器启用但 15min 内无成功轮次（tier=COLD, asset=NEX）
         description: enabled=1 但 run counter 15 分钟内没有增长：可能是调度线程饿死、Bean 未装配、MeterRegistry 缺失，或 RPC/账本持续失败。它不是余额差异结论；先确认 /actuator/prometheus 有 enabled/run 指标，再查调度池与 RPC。该表达式按默认 60s 间隔设计，若 interval-ms 远大于 5min 需同步调整窗口。
+
+# ---- 支付/退款 Recovery Gauge（2026-12-22，RecoveryMetrics）----
+- name: recovery-refund-pending-approval
+  interval: 1m
+  input_series:
+  - series: nexus_recovery_refund_pending_approval{job="nexus-gateway"}
+    values: 1x30
+  alert_rule_test:
+  - eval_time: 14m
+    alertname: RecoveryRefundPendingApproval
+    exp_alerts: []
+  - eval_time: 16m
+    alertname: RecoveryRefundPendingApproval
+    exp_alerts:
+    - exp_labels:
+        job: nexus-gateway
+        severity: warning
+        component: payments
+      exp_annotations:
+        runbook_url: https://github.com/Levango7/NexusChain/blob/master/docs/runbooks/alerts.md
+        summary: 退款待签名审批连续 15 分钟 > 0（当前 1）
+        description: nexus.recovery.refund_pending_approval 持续大于 0：退款停在 PENDING_APPROVAL，钱尚未出账。查 GET /api/v1/recovery-admin/refunds/pending 与审批/签名服务状态；确认外部事实后用 ADMIN resolve（confirmed=true + reason），不要重复发起退款。
+- name: recovery-refund-pending-confirmation
+  interval: 1m
+  input_series:
+  - series: nexus_recovery_refund_pending_confirmation{job="nexus-gateway"}
+    values: 1x30
+  alert_rule_test:
+  - eval_time: 14m
+    alertname: RecoveryRefundPendingConfirmation
+    exp_alerts: []
+  - eval_time: 16m
+    alertname: RecoveryRefundPendingConfirmation
+    exp_alerts:
+    - exp_labels:
+        job: nexus-gateway
+        severity: warning
+        component: payments
+      exp_annotations:
+        runbook_url: https://github.com/Levango7/NexusChain/blob/master/docs/runbooks/alerts.md
+        summary: 退款待渠道确认连续 15 分钟 > 0（当前 1）
+        description: nexus.recovery.refund_pending_confirmation 持续大于 0：退款停在 PENDING_CONFIRMATION。确认退款确认推进器与连接器查询可用（GET /api/v1/recovery-admin/refunds/pending）；渠道结果未知时不要直接标成功，按人工核对流程处理。
+- name: recovery-completion-outbox-failed
+  interval: 1m
+  input_series:
+  - series: nexus_recovery_completion_outbox_failed{job="nexus-gateway"}
+    values: 1x30
+  alert_rule_test:
+  - eval_time: 4m
+    alertname: RecoveryCompletionOutboxFailed
+    exp_alerts: []
+  - eval_time: 6m
+    alertname: RecoveryCompletionOutboxFailed
+    exp_alerts:
+    - exp_labels:
+        job: nexus-gateway
+        severity: critical
+        component: payments
+      exp_annotations:
+        runbook_url: https://github.com/Levango7/NexusChain/blob/master/docs/runbooks/alerts.md
+        summary: 支付 Outbox FAILED 行 > 0（当前 1）
+        description: payment_completion_outbox 出现 FAILED 行（PAYMENT_COMPLETED 或 PAYMENT_WEBHOOK_<STATUS>）。查 GET /api/v1/recovery-admin/outbox/completion/failed 的 eventType 与 lastError，修复下游后用 ADMIN replay（confirmed=true + reason）；重放为 at-least-once。
+- name: recovery-clearing-processing
+  interval: 1m
+  input_series:
+  - series: nexus_recovery_clearing_processing{job="nexus-gateway"}
+    values: 1x30
+  alert_rule_test:
+  - eval_time: 14m
+    alertname: RecoveryClearingProcessing
+    exp_alerts: []
+  - eval_time: 16m
+    alertname: RecoveryClearingProcessing
+    exp_alerts:
+    - exp_labels:
+        job: nexus-gateway
+        severity: warning
+        component: clearing
+      exp_annotations:
+        runbook_url: https://github.com/Levango7/NexusChain/blob/master/docs/runbooks/alerts.md
+        summary: 清分 PROCESSING 连续 15 分钟 > 0（当前 1）
+        description: clearing_order 仍有 PROCESSING 超过 15 分钟。查 GET /api/v1/recovery-admin/clearing/processing 的 ledgerBooked/reversalExists 与 SettlementEventCollector 日志；无分录的陈旧单会回到 PENDING，有分录的用 ADMIN resolve 并确认链上事实。

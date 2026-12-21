@@ -1099,6 +1099,27 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
 - **验证**：`AdyenConnectorTest` **25/25**、`HttpPspConnectorTest` **22/22**
   （各含新增 header 断言），`DynamicHttpPspConnector` 编译通过，BUILD SUCCESSFUL。
 
+### 9.38 第三十六批：Recovery Gauge 接入 PrometheusRule 现有告警路由（2026-12-22）
+
+- 在 `deploy/k8s/50-prometheus-rules.yaml` 新增 `nexuschain.recovery` 组 4 条
+  PrometheusRule（总数 30 → 34），引用 `RecoveryMetrics` 真实注册的 Gauge：
+  - `RecoveryRefundPendingApproval`：`nexus_recovery_refund_pending_approval > 0`，
+    for 15m，warning/payments；
+  - `RecoveryRefundPendingConfirmation`：`...pending_confirmation > 0`，for 15m，
+    warning/payments；
+  - `RecoveryCompletionOutboxFailed`：`...completion_outbox_failed > 0`，for 5m，
+    critical/payments；
+  - `RecoveryClearingProcessing`：`...clearing_processing > 0`，for 15m，
+    warning/clearing。
+  这样集群现有 Alertmanager 的 Slack/PagerDuty 路由即可接收（不再只依赖
+  AlertEngine 的 DB 告警事件）；规则注解给出各 ADMIN 诊断/恢复端点。
+- 同步在 `deploy/k8s/tests/prometheus-rules.test.yaml` 增加 4 条告警各
+  trigger / for 边界 / 不触发用例（覆盖口径 30 → 34），并更新规则文件头注释。
+  `scripts/extract-prometheus-rules.py` 提取成功（13 groups / 34 rules）、
+  Python YAML 解析通过。**本机未安装 promtool**，`promtool test rules` 需在 CI/
+  有 promtool 的环境实跑；Alertmanager receiver（Slack/PagerDuty/SMTP 凭据）仍需
+  运维配置才能实际送达到人。
+
 ## 10. 本轮收尾时仍存在的发布阻断（不能说“已经全部解决”）
 
 以下不是遗漏的小修，而是仍需要架构/数据模型决策或跨服务改造；本批不能把它们标成完成：
@@ -1147,8 +1168,9 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
    PROCESSING，不调 connector）；`GET .../refunds/pending`
    只读列出 pending 退款，5 个 Micrometer Gauge 暴露 pending/refund/outbox/clearing
    计数；9.31 已为 pending approval/confirmation 与 failed completion outbox 插入 3 条
-   AlertEngine 默认阈值规则（9.33 增加 clearing_processing 规则），但外部通知路由
-   仍需运维配置；部分退款未写清分/退款对账流水；9.33 起陈旧 PROCESSING 可由推进器
+   AlertEngine 默认阈值规则（9.33 增加 clearing_processing 规则），9.38 又把 4 个
+   Recovery Gauge 写入 PrometheusRule 走现有 Alertmanager 路由，但 Alertmanager
+   receiver/凭据与值班接收仍需运维配置；部分退款未写清分/退款对账流水；9.33 起陈旧 PROCESSING 可由推进器
    查询收口，查询不支持的保留 pending/仍未知的由 ADMIN 在陈旧阈值后人工 resolve；
    旧 `RefundController`/旧 PaymentOrder 路径仍独立，9.31 已把非 NEX 拒绝提前到
    requestRefund（不再先创建/审批），但仍未统一迁移，旧链也不是新部分退款账本的
