@@ -35,6 +35,10 @@ public class OrchestratedPayment {
     @Column(nullable = false)
     private long amount;
 
+    /** Cumulative amount of SUCCEEDED full/partial refunds (never above amount). */
+    @Column(name = "refunded_amount", nullable = false)
+    private long refundedAmount = 0;
+
     @Column(nullable = false, length = 16)
     private String currency;
 
@@ -109,6 +113,8 @@ public class OrchestratedPayment {
     public void setMerchantId(Long merchantId) { this.merchantId = merchantId; }
     public long getAmount() { return amount; }
     public void setAmount(long amount) { this.amount = amount; }
+    public long getRefundedAmount() { return refundedAmount; }
+    public void setRefundedAmount(long refundedAmount) { this.refundedAmount = refundedAmount; }
     public String getCurrency() { return currency; }
     public void setCurrency(String currency) { this.currency = currency; }
     public String getDescription() { return description; }

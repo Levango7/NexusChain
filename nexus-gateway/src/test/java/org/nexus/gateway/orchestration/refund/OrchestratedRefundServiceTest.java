@@ -3,6 +3,7 @@ package org.nexus.gateway.orchestration.refund;
 import org.junit.jupiter.api.Test;
 import org.nexus.gateway.orchestration.connector.ConnectorRefundResult;
 import org.nexus.gateway.orchestration.connector.ConnectorRegistry;
+import org.nexus.gateway.orchestration.connector.KeyedRefundConnector;
 import org.nexus.gateway.orchestration.connector.PaymentConnector;
 
 import java.time.Instant;
@@ -12,6 +13,8 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class OrchestratedRefundServiceTest {
+
+    interface TestKeyedConnector extends PaymentConnector, KeyedRefundConnector {}
 
     private final OrchestratedRefundStateService state = mock(OrchestratedRefundStateService.class);
     private final ConnectorRegistry registry = mock(ConnectorRegistry.class);
@@ -34,7 +37,7 @@ class OrchestratedRefundServiceTest {
     }
 
     private OrchestratedRefundStateService.Claim claim(boolean created) {
-        return new OrchestratedRefundStateService.Claim(processingRefund(), created, "wx_pay_1");
+        return new OrchestratedRefundStateService.Claim(processingRefund(), created, "wx_pay_1", 5000L);
     }
 
     @Test
@@ -114,6 +117,48 @@ class OrchestratedRefundServiceTest {
 
         assertEquals(OrchestratedRefund.STATUS_PROCESSING, result.getStatus());
         verifyNoInteractions(registry, connector);
+    }
+
+    @Test
+    void partialRefundUsesKeyedConnectorWithRefundId() {
+        OrchestratedRefund partial = processingRefund();
+        partial.setAmount(1000L);
+        when(state.claim(100L, "pay_1", 1000L, "req-p1"))
+                .thenReturn(new OrchestratedRefundStateService.Claim(
+                        partial, true, "wx_pay_1", 5000L));
+        TestKeyedConnector keyed = mock(TestKeyedConnector.class);
+        when(registry.get("wechat")).thenReturn(Optional.of(keyed));
+        when(keyed.refundWithKey("wx_pay_1", 1000L, "rf_1"))
+                .thenReturn(ConnectorRefundResult.ok("wx_partial_1"));
+        OrchestratedRefund succeeded = processingRefund();
+        succeeded.setAmount(1000L);
+        succeeded.setStatus(OrchestratedRefund.STATUS_SUCCEEDED);
+        when(state.succeed("rf_1", "wx_partial_1")).thenReturn(succeeded);
+
+        OrchestratedRefund result = service.refund(100L, "pay_1", 1000L, "req-p1");
+
+        assertEquals(OrchestratedRefund.STATUS_SUCCEEDED, result.getStatus());
+        verify(keyed).refundWithKey("wx_pay_1", 1000L, "rf_1");
+        verify(keyed, never()).refund(anyString(), anyLong());
+    }
+
+    @Test
+    void partialRefundWithoutKeyedConnectorFailsBeforeCallingConnector() {
+        OrchestratedRefund partial = processingRefund();
+        partial.setAmount(1000L);
+        when(state.claim(100L, "pay_1", 1000L, "req-p2"))
+                .thenReturn(new OrchestratedRefundStateService.Claim(
+                        partial, true, "wx_pay_1", 5000L));
+        when(registry.get("wechat")).thenReturn(Optional.of(connector));
+        OrchestratedRefund failed = processingRefund();
+        failed.setStatus(OrchestratedRefund.STATUS_FAILED);
+        when(state.fail(eq("rf_1"), contains("partial refund not supported"))).thenReturn(failed);
+
+        OrchestratedRefund result = service.refund(100L, "pay_1", 1000L, "req-p2");
+
+        assertEquals(OrchestratedRefund.STATUS_FAILED, result.getStatus());
+        verify(connector, never()).refund(anyString(), anyLong());
+        verify(state).fail(eq("rf_1"), contains("partial refund not supported"));
     }
 
     @Test

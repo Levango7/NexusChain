@@ -2,14 +2,15 @@ package org.nexus.gateway.orchestration.refund;
 
 import org.nexus.gateway.orchestration.connector.ConnectorRefundResult;
 import org.nexus.gateway.orchestration.connector.ConnectorRegistry;
+import org.nexus.gateway.orchestration.connector.KeyedRefundConnector;
 import org.nexus.gateway.orchestration.connector.PaymentConnector;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 /**
- * Orchestrates a durable full refund: short claim transaction -> connector
- * refund outside any DB transaction -> short finalize transaction.
+ * Orchestrates a durable full or keyed partial refund: short claim transaction
+ * -> connector refund outside any DB transaction -> short finalize transaction.
  */
 @Service
 public class OrchestratedRefundService {
@@ -39,8 +40,17 @@ public class OrchestratedRefundService {
             if (connector == null) {
                 return stateService.fail(refund.getId(), "connector not found: " + refund.getConnectorId());
             }
-            ConnectorRefundResult result = connector.refund(
-                    claim.connectorPaymentId(), refund.getAmount());
+            ConnectorRefundResult result;
+            if (refund.getAmount() < claim.paymentAmount()) {
+                if (!(connector instanceof KeyedRefundConnector keyed)) {
+                    return stateService.fail(refund.getId(),
+                            "partial refund not supported by connector: " + connector.getId());
+                }
+                result = keyed.refundWithKey(
+                        claim.connectorPaymentId(), refund.getAmount(), refund.getId());
+            } else {
+                result = connector.refund(claim.connectorPaymentId(), refund.getAmount());
+            }
             if (result == null) {
                 return stateService.fail(refund.getId(), "connector returned empty refund result");
             }

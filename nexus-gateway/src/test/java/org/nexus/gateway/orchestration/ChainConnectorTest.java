@@ -261,6 +261,26 @@ class ChainConnectorTest {
         assertFalse(h.isHealthy());
     }
 
+    @Test
+    @DisplayName("queryRefundWithKey: 使用 refundRequestId 生成独立 signing requestKey")
+    void queryRefundWithKey_usesRefundRequestId() {
+        ChainConnector c = connectorWith(mock(ChainRpcClient.class),
+                mock(SigningServiceFeignClient.class), mock(WalletMgmtFeignClient.class),
+                gatewayConfigWith("platformPk"));
+        SigningApprovalExecutionService approval = mock(SigningApprovalExecutionService.class);
+        c.setApprovalExecutionService(approval);
+        String refundId = "chain_refund_rf_partial_1";
+        String key = SigningTransfers.requestKey("CHAIN_REFUND", "rf_partial_1", refundId);
+        when(approval.refresh(key))
+                .thenReturn(new SigningOutcome(ApprovalExecutionLink.Status.EXECUTED, "ap3", "tx3", null));
+
+        ConnectorRefundResult result = c.queryRefundWithKey("c_1", 1000L, "rf_partial_1");
+
+        assertTrue(result.isSuccess());
+        assertEquals(refundId, result.getRefundId());
+        Mockito.verify(approval).refresh(key);
+    }
+
     /** 契约修正（2026-09-10）：signTransfer 真实响应形状 {statusCode, data, message} 的成功响应构造器。 */
     private static java.util.Map<String, Object> okResp(String txHash) {
         return java.util.Map.of("statusCode", 2000, "data", txHash);

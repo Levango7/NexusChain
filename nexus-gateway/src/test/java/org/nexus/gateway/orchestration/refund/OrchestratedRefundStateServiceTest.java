@@ -85,14 +85,34 @@ class OrchestratedRefundStateServiceTest {
     }
 
     @Test
-    void partialRefundIsRejected() {
+    void partialRefundClaimsAmountWithinRemainingRefundable() {
         when(refunds.findByMerchantIdAndRequestId(100L, "req-partial")).thenReturn(Optional.empty());
-        when(payments.findByIdForUpdate("pay_1"))
-                .thenReturn(Optional.of(payment(OrchPaymentStatus.SUCCEEDED)));
+        OrchestratedPayment partialPaid = payment(OrchPaymentStatus.SUCCEEDED);
+        partialPaid.setRefundedAmount(2000L);
+        when(payments.findByIdForUpdate("pay_1")).thenReturn(Optional.of(partialPaid));
+        when(refunds.findFirstByPaymentIdAndStatusInOrderByCreatedAtDesc(eq("pay_1"), anyCollection()))
+                .thenReturn(Optional.empty());
+        when(refunds.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        OrchestratedRefundStateService.Claim claim =
+                service.claim(100L, "pay_1", 1000L, "req-partial");
+
+        assertTrue(claim.created());
+        assertEquals(1000L, claim.refund().getAmount());
+        assertEquals(5000L, claim.paymentAmount());
+        verify(payments, never()).save(any());
+    }
+
+    @Test
+    void refundBeyondRemainingAmountIsRejected() {
+        when(refunds.findByMerchantIdAndRequestId(100L, "req-over")).thenReturn(Optional.empty());
+        OrchestratedPayment partiallyRefunded = payment(OrchPaymentStatus.SUCCEEDED);
+        partiallyRefunded.setRefundedAmount(4500L);
+        when(payments.findByIdForUpdate("pay_1")).thenReturn(Optional.of(partiallyRefunded));
 
         IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
-                () -> service.claim(100L, "pay_1", 1000L, "req-partial"));
-        assertTrue(ex.getMessage().contains("only full refunds"));
+                () -> service.claim(100L, "pay_1", 1000L, "req-over"));
+        assertTrue(ex.getMessage().contains("remaining refundable"));
         verify(refunds, never()).save(any());
     }
 
@@ -127,6 +147,24 @@ class OrchestratedRefundStateServiceTest {
         assertEquals("wx_refund_1", result.getConnectorRefundId());
         assertEquals(OrchPaymentStatus.REFUNDED, payment.getStatus());
         verify(payments).save(payment);
+        assertEquals(5000L, payment.getRefundedAmount());
+    }
+
+    @Test
+    void partialSucceedKeepsPaymentSucceededAndAccumulatesRefundedAmount() {
+        OrchestratedRefund partial = refund(OrchestratedRefund.STATUS_PROCESSING);
+        partial.setAmount(1000L);
+        OrchestratedPayment payment = payment(OrchPaymentStatus.SUCCEEDED);
+        payment.setRefundedAmount(1000L);
+        when(refunds.findByIdForUpdate("rf_1")).thenReturn(Optional.of(partial));
+        when(payments.findByIdForUpdate("pay_1")).thenReturn(Optional.of(payment));
+        when(refunds.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        OrchestratedRefund result = service.succeed("rf_1", "wx_partial");
+
+        assertEquals(OrchestratedRefund.STATUS_SUCCEEDED, result.getStatus());
+        assertEquals(2000L, payment.getRefundedAmount());
+        assertEquals(OrchPaymentStatus.SUCCEEDED, payment.getStatus());
     }
 
     @Test

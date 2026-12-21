@@ -166,18 +166,33 @@ public class OrchestratedReconciliationService {
 
         int refundSucceededCount = 0;
         BigDecimal refundSucceededAmount = BigDecimal.ZERO;
+        Map<String, Long> succeededRefundByPayment = new LinkedHashMap<>();
         for (OrchestratedRefund refund : refunds) {
             if (!OrchestratedRefund.STATUS_SUCCEEDED.equals(refund.getStatus())) {
                 continue;
             }
             refundSucceededCount++;
             refundSucceededAmount = refundSucceededAmount.add(BigDecimal.valueOf(refund.getAmount()));
-            OrchestratedPayment payment = paymentRepository.findById(refund.getPaymentId()).orElse(null);
-            if (payment == null || payment.getStatus() != OrchPaymentStatus.REFUNDED) {
+            succeededRefundByPayment.merge(refund.getPaymentId(), refund.getAmount(), Long::sum);
+        }
+        for (Map.Entry<String, Long> entry : succeededRefundByPayment.entrySet()) {
+            OrchestratedPayment payment = paymentRepository.findById(entry.getKey()).orElse(null);
+            boolean consistent = false;
+            if (payment != null) {
+                long recorded = payment.getRefundedAmount();
+                consistent = recorded == entry.getValue()
+                        && ((payment.getStatus() == OrchPaymentStatus.REFUNDED
+                                && recorded == payment.getAmount())
+                            || (payment.getStatus() == OrchPaymentStatus.SUCCEEDED
+                                && recorded < payment.getAmount()));
+            }
+            if (!consistent) {
                 addDiscrepancy(discrepancies, "REFUND_SUCCEEDED_PAYMENT_NOT_REFUNDED",
-                        refund.getPaymentId(),
-                        "refund " + refund.getId() + " SUCCEEDED but payment status is "
-                                + (payment == null ? "missing" : payment.getStatus()));
+                        entry.getKey(),
+                        "SUCCEEDED refunds total " + entry.getValue() + " but payment "
+                                + (payment == null ? "is missing"
+                                    : "status=" + payment.getStatus()
+                                      + ", refundedAmount=" + payment.getRefundedAmount()));
             }
         }
 

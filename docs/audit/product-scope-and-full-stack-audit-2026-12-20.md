@@ -928,6 +928,45 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
   旧退款链、非成功 webhook outbox、即将到期的 claim TTL、PROCESSING 退款崩溃恢复、
   AlertEngine 规则/告警路由、release preflight 未在 GitHub runner 实跑）仍然成立。
 
+### 9.30 第二十八批：部分退款账本与按退款 id 的幂等连接器能力（2026-12-21）
+
+- 数据模型与迁移：`orchestrated_payments` 新增 `refunded_amount`（累计
+  SUCCEEDED 退款金额）；`V121__partial_refund_tracking.sql` 加列并把已有
+  `status='REFUNDED'` 的历史行回填为 `amount`，保留老数据不变量。
+  `succeed` 同事务累加 `refunded_amount`，达到 `amount` 才翻 payment REFUNDED；
+  未达则保持 SUCCEEDED；超出则抛异常并回滚。`fail` 不动 payment。
+- `claim` 改为允许部分金额：必须 >0、<= `payment.amount - refundedAmount`，同一
+  payment 仍只允许一个 in-flight 退款，request_id 幂等校验保留；超过剩余额度
+  返回明确错误。
+- 新增可选连接器能力 `KeyedRefundConnector`（按 orchestrated refund id 做
+  幂等/查询）；
+  - **WeChat**：部分退款的 `out_refund_no` 由 refundRequestId 派生（不再只由金额
+    派生，避免两次相同部分金额碰撞）；先 GET 原交易读取 `amount.total` 作为
+    `amount.total`，查询失败 fail-closed 不提交；部分成功不把本地 queryPayment
+    缓存翻为 REFUNDED；`queryRefundWithKey` 用同一 out_refund_no 查询。
+  - **Alipay**：部分退款请求带 `out_request_no=refundRequestId`，refundId 绑定
+    refundRequestId，不翻 queryPayment 的整单缓存。
+  - **ChainConnector**：部分退款用 `chain_refund_<refundRequestId>` 作为
+    connectorRefundId 与 signing approval request key；查询/审批刷新同样使用
+    refundRequestId，可推进部分退款的 PENDING_APPROVAL。
+  - 不支持 `KeyedRefundConnector` 的其他 connector 收到部分退款请求时在调用
+    connector 之前 fail（不会把部分金额当全额退）。
+- `OrchestratedRefundConfirmationReconciler` 对部分退款走 `queryRefundWithKey`；
+  full refund 仍走原 `RefundStatusQuery.queryRefund` 保持兼容。对账报告改为按
+  payment 聚合 SUCCEEDED 退款总额，与 `refundedAmount`/payment 终态交叉核对
+  （部分退款 SUCCEEDED 且 payment 仍 SUCCEEDED 不再误报差异）。
+- **验证**：`OrchestratedRefundStateServiceTest` **11/11**、
+  `OrchestratedRefundServiceTest` **8/8**、`OrchestratedRefundConfirmationReconcilerTest`
+  **6/6**、`OrchestratedReconciliationServiceTest` **4/4**；
+  `WeChatPayConnectorTest` **38/38**、`AlipayConnectorTest` **33/33**、
+  `ChainConnectorTest` **11/11**；`V2ApiIntegrationTest` 通过（新字段/接口/Spring
+  context）。BUILD SUCCESSFUL。
+- **仍未完成/边界**：部分退款只对实现 `KeyedRefundConnector` 的 WeChat/Alipay/Chain
+  三条路径开放；Consortium/其他 PSP 仍拒绝；部分退款没有写清分/退款对账流水；
+  旧 `RefundController`/`PaymentOrder` 旧链仍独立且仅支持 NEX（未统一迁移），旧链
+  WeChat 部分退款 amount.total 问题未改；`PROCESSING` 退款崩溃恢复仍缺；V121 迁移
+  需部署时执行。
+
 ## 10. 本轮收尾时仍存在的发布阻断（不能说“已经全部解决”）
 
 以下不是遗漏的小修，而是仍需要架构/数据模型决策或跨服务改造；本批不能把它们标成完成：
@@ -953,16 +992,19 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
    支付行已写入 connectorPaymentId/txHash；进程在广播与 persist 之间崩溃仍无法恢复；
    ConsortiumConnector/其他 PSP 的进程内状态未同型治理。
 5. **编排全额退款已闭环但退款产品化仍未完成（B8 残留）**：新增
-   `POST /api/v1/payments/{id}/refund` 带 request_id+全额校验、并发锁与
-   SUCCEEDED→payment REFUNDED 状态闭环；PENDING_CONFIRMATION（WeChat）与
+   `POST /api/v1/payments/{id}/refund` 带 request_id、并发锁与
+   SUCCEEDED→payment REFUNDED 状态闭环；9.30 已支持有界部分退款（`refunded_amount`
+   + `KeyedRefundConnector`：WeChat 原单 total/按 refund id 的 out_refund_no、
+   Alipay out_request_no、Chain 按 refund id 的 signing key），其余 connector 在调用前
+   拒绝部分退款；对账按 payment 聚合核对已成功退款总额。PENDING_CONFIRMATION（WeChat）与
    PENDING_APPROVAL（ChainConnector 审批链接 refresh）已有 ShedLock 推进器，且 9.26
    修正状态门使两种 PENDING 状态能真实 SUCCEEDED/FAILED 收口；9.27 增加 ADMIN 人工
    resolve 入口（confirmed+reason，仅 pending 状态，不调 connector）；`GET .../refunds/pending`
    只读列出 pending 退款，5 个 Micrometer Gauge 暴露 pending/refund/outbox/clearing
-   计数；仍无 AlertEngine 阈值规则/告警路由；部分退款账本未实现；PROCESSING 中途崩溃
-   无自动恢复；旧
-   `RefundController`/旧 PaymentOrder 路径仍独立且仅支持 NEX（已 fail-closed，但未统一
-   迁移），WeChat 部分退款的 amount.total 也未改；退款不写清分/对账流水。
+   计数；仍无 AlertEngine 阈值规则/告警路由；部分退款未写清分/退款对账流水；
+   PROCESSING 中途崩溃无自动恢复；旧 `RefundController`/旧 PaymentOrder 路径仍独立且
+   仅支持 NEX（已 fail-closed，但未统一迁移），旧链 WeChat 部分退款的 amount.total
+   未改；V121 迁移需部署时执行。
 6. **已有编排/清分只读对账报告，但全面对账仍未完成（B9 残留）**：
    `/api/v1/reconciliation/orchestrated/{summary,export}` 已覆盖编排支付、退款、
    clearing_order 与 clearing_settlement_records 的汇总和四类差异码；但旧

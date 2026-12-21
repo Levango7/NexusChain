@@ -40,6 +40,9 @@ class OrchestratedReconciliationServiceTest {
         p.setCurrency("USD");
         p.setConnectorId("wechat");
         p.setStatus(status);
+        if (status == OrchPaymentStatus.REFUNDED) {
+            p.setRefundedAmount(amount);
+        }
         p.setCreatedAt(Instant.now());
         return p;
     }

@@ -471,6 +471,63 @@ class WeChatPayConnectorTest {
     }
 
     @Test
+    @DisplayName("real partial refundWithKey：查询原单总额 total，out_refund_no 绑定退款请求 id")
+    @SuppressWarnings("unchecked")
+    void real_partialRefundUsesOriginalTotalAndKeyedOutRefundNo() throws Exception {
+        WeChatPayConnector c = newConnector();
+        setRealMode(c);
+        RestTemplate rt = injectRestTemplate(c);
+        when(rt.exchange(anyString(), eq(HttpMethod.GET), any(HttpEntity.class), eq(Map.class)))
+                .thenReturn(new ResponseEntity<>(Map.of("amount", Map.of("total", 10000)),
+                        HttpStatus.OK));
+        ArgumentCaptor<HttpEntity> body = ArgumentCaptor.forClass(HttpEntity.class);
+        when(rt.postForEntity(anyString(), body.capture(), eq(Map.class)))
+                .thenReturn(new ResponseEntity<>(
+                        Map.of("refund_id", "r_partial", "refund_status", "SUCCESS"), HttpStatus.OK));
+
+        ConnectorRefundResult first = c.refundWithKey("pay_1", 3000L, "rf_partial_1");
+        ConnectorRefundResult second = c.refundWithKey("pay_1", 3000L, "rf_partial_1");
+
+        assertTrue(first.isSuccess());
+        assertEquals("r_partial", first.getRefundId());
+        assertTrue(second.isSuccess());
+        ObjectMapper om = new ObjectMapper();
+        var sent = om.readTree(String.valueOf(body.getAllValues().get(0).getBody()));
+        assertEquals(10000L, sent.get("amount").get("total").asLong(),
+                "partial refund total must be original order total, not refund amount");
+        assertEquals(3000L, sent.get("amount").get("refund").asLong());
+        String no1 = sent.get("out_refund_no").asText();
+        String no2 = om.readTree(String.valueOf(body.getAllValues().get(1).getBody()))
+                .get("out_refund_no").asText();
+        assertTrue(no1.startsWith("nxr_"));
+        assertEquals(no1, no2);
+
+        when(rt.exchange(anyString(), eq(HttpMethod.GET), any(HttpEntity.class), eq(Map.class)))
+                .thenReturn(new ResponseEntity<>(Map.of("refund_id", "r_partial", "status", "SUCCESS"),
+                        HttpStatus.OK));
+        ConnectorRefundResult queried = c.queryRefundWithKey("pay_1", 3000L, "rf_partial_1");
+        assertTrue(queried.isSuccess());
+        assertEquals("r_partial", queried.getRefundId());
+    }
+
+    @Test
+    @DisplayName("real partial refundWithKey：原单总额查询缺失时 fail-closed，不提交退款")
+    void real_partialRefundFailsClosedWhenOriginalTotalMissing() throws Exception {
+        WeChatPayConnector c = newConnector();
+        setRealMode(c);
+        RestTemplate rt = injectRestTemplate(c);
+        when(rt.exchange(anyString(), eq(HttpMethod.GET), any(HttpEntity.class), eq(Map.class)))
+                .thenReturn(new ResponseEntity<>(Map.of(), HttpStatus.OK));
+
+        ConnectorRefundResult result = c.refundWithKey("pay_1", 3000L, "rf_partial_2");
+
+        assertFalse(result.isSuccess());
+        assertTrue(result.getErrorMessage().contains("original order amount"));
+        org.mockito.Mockito.verify(rt, org.mockito.Mockito.never())
+                .postForEntity(anyString(), any(), eq(Map.class));
+    }
+
+    @Test
     @DisplayName("real queryRefund：SUCCESS → ok，PROCESSING → pending")
     void real_queryRefund_successAndProcessing() throws Exception {
         WeChatPayConnector c = newConnector();

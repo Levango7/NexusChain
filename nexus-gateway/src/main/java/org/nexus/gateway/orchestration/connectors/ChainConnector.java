@@ -56,7 +56,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * （地址类操作），通过 Nacos 服务发现 + OpenFeign 声明式调用独立部署的微服务。</p>
  */
 @Component
-public class ChainConnector implements PaymentConnector, RefundStatusQuery {
+public class ChainConnector implements PaymentConnector, RefundStatusQuery, KeyedRefundConnector {
 
     private static final Logger log = LoggerFactory.getLogger(ChainConnector.class);
 
@@ -517,6 +517,81 @@ public class ChainConnector implements PaymentConnector, RefundStatusQuery {
             return ConnectorRefundResult.pending(refundId, outcome.approvalId());
         } catch (RuntimeException e) {
             log.warn("Chain refund status query failed for {}: {}", connectorPaymentId, e.getMessage());
+            return ConnectorRefundResult.pending(refundId, null);
+        }
+    }
+
+    /**
+     * Keyed partial refund: the durable orchestrated refund id is both the
+     * connector refund id and the signing-approval business key. Multiple
+     * partial refunds for the same payment therefore have distinct request keys.
+     * A partial success never flips the connector's whole-payment cache.
+     */
+    @Override
+    public ConnectorRefundResult refundWithKey(String connectorPaymentId, long amount,
+                                               String refundRequestId) {
+        try {
+            String platformPubkey = gatewayConfig.getExchangeWallet().getPlatformPubkey();
+            if (platformPubkey == null || platformPubkey.isBlank()) {
+                return ConnectorRefundResult.fail("exchange-wallet platform pubkey not configured");
+            }
+            if (!payeeHashMap.containsKey(connectorPaymentId) && !payerHashMap.containsKey(connectorPaymentId)) {
+                hydrateFromPersistentPayment(connectorPaymentId);
+            }
+            String refundDirection = System.getProperty("nexus.refund.direction", "payer");
+            String targetHash = "payee".equalsIgnoreCase(refundDirection)
+                    ? payeeHashMap.get(connectorPaymentId)
+                    : payerHashMap.get(connectorPaymentId);
+            if (targetHash == null && !"payee".equalsIgnoreCase(refundDirection)) {
+                targetHash = payeeHashMap.get(connectorPaymentId);
+            }
+            if (targetHash == null) {
+                return ConnectorRefundResult.fail("original payment not found: " + connectorPaymentId);
+            }
+            String refundId = "chain_refund_" + refundRequestId;
+            SigningOutcome outcome = submitTransfer(
+                    SigningTransfers.requestKey("CHAIN_REFUND", refundRequestId, refundId),
+                    "CHAIN_REFUND", platformPubkey, targetHash, BigDecimal.valueOf(amount));
+            if (outcome.isExecuted()) {
+                return ConnectorRefundResult.ok(refundId);
+            }
+            if (outcome.isAwaiting() || outcome.requiresManualVerification()) {
+                return ConnectorRefundResult.pending(refundId, outcome.approvalId());
+            }
+            return ConnectorRefundResult.fail("exchange-wallet refund signing failed: " + outcome.error());
+        } catch (RuntimeException e) {
+            return ConnectorRefundResult.fail("Chain refund failed: " + e.getMessage());
+        }
+    }
+
+    @Override
+    public ConnectorRefundResult queryRefundWithKey(String connectorPaymentId, long amount,
+                                                    String refundRequestId) {
+        String refundId = "chain_refund_" + refundRequestId;
+        if (approvalExecutionService == null) {
+            return ConnectorRefundResult.pending(refundId, null);
+        }
+        String requestKey = SigningTransfers.requestKey("CHAIN_REFUND", refundRequestId, refundId);
+        try {
+            SigningOutcome outcome = approvalExecutionService.refresh(requestKey);
+            if (outcome == null) {
+                return ConnectorRefundResult.pending(refundId, null);
+            }
+            if (outcome.isExecuted()) {
+                return ConnectorRefundResult.ok(refundId);
+            }
+            if (outcome.isAwaiting() || outcome.requiresManualVerification()) {
+                return ConnectorRefundResult.pending(refundId, outcome.approvalId());
+            }
+            if (outcome.isFailed()) {
+                if (outcome.error() != null && outcome.error().contains("approval execution link not found")) {
+                    return ConnectorRefundResult.pending(refundId, null);
+                }
+                return ConnectorRefundResult.fail(outcome.error() != null ? outcome.error() : "chain refund failed");
+            }
+            return ConnectorRefundResult.pending(refundId, outcome.approvalId());
+        } catch (RuntimeException e) {
+            log.warn("Chain partial refund status query failed for {}: {}", connectorPaymentId, e.getMessage());
             return ConnectorRefundResult.pending(refundId, null);
         }
     }

@@ -32,7 +32,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * <p>性能优化（任务 #310）：注入共享的连接池化 RestTemplate。</p>
  */
 @Component
-public class WeChatPayConnector implements PaymentConnector, RefundStatusQuery {
+public class WeChatPayConnector implements PaymentConnector, RefundStatusQuery, KeyedRefundConnector {
 
     private static final Logger log = LoggerFactory.getLogger(WeChatPayConnector.class);
     private static final String DEFAULT_WECHAT_API_BASE = "https://api.mch.weixin.qq.com";
@@ -330,6 +330,123 @@ public class WeChatPayConnector implements PaymentConnector, RefundStatusQuery {
             return "nxr_" + HexFormat.of().formatHex(digest).substring(0, 32);
         } catch (java.security.NoSuchAlgorithmException e) {
             throw new IllegalStateException("SHA-256 unavailable", e);
+        }
+    }
+
+    private String keyedRefundNo(String refundRequestId) {
+        try {
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            byte[] digest = md.digest(("refund-request|" + refundRequestId + "|CNY")
+                    .getBytes(StandardCharsets.UTF_8));
+            return "nxr_" + HexFormat.of().formatHex(digest).substring(0, 32);
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 unavailable", e);
+        }
+    }
+
+    /**
+     * Partial (keyed) refund: out_refund_no is derived from the durable refund id
+     * (not amount), and amount.total is the original WeChat order total, not this
+     * partial amount. Read-only localState: a partial success must not make
+     * queryPayment report the whole payment REFUNDED.
+     */
+    @Override
+    public ConnectorRefundResult refundWithKey(String connectorPaymentId, long amount,
+                                                String refundRequestId) {
+        if (isDryRun()) {
+            return ConnectorRefundResult.ok("wechat_refund_" + refundRequestId);
+        }
+        try {
+            Long originalTotal = fetchOriginalOrderTotal(connectorPaymentId);
+            if (originalTotal == null || originalTotal < amount) {
+                return ConnectorRefundResult.fail(
+                        "WeChat Pay original order amount unavailable for refund");
+            }
+            String apiPath = "/v3/refund/domestic/refunds";
+            Map<String, Object> refundBody = new LinkedHashMap<>();
+            refundBody.put("out_trade_no", connectorPaymentId);
+            refundBody.put("out_refund_no", keyedRefundNo(refundRequestId));
+            Map<String, Object> refundAmount = new LinkedHashMap<>();
+            refundAmount.put("refund", amount);
+            refundAmount.put("total", originalTotal);
+            refundAmount.put("currency", "CNY");
+            refundBody.put("amount", refundAmount);
+            String json = objectMapper.writeValueAsString(refundBody);
+            HttpHeaders headers = buildSignedHeaders("POST", apiPath, json);
+            ResponseEntity<Map> resp = restTemplate.postForEntity(
+                    apiBase + apiPath, new HttpEntity<>(json, headers), Map.class);
+            if (resp == null || resp.getBody() == null) {
+                return ConnectorRefundResult.fail("WeChat Pay refund returned empty response");
+            }
+            String refundId = String.valueOf(resp.getBody().getOrDefault("refund_id", refundRequestId));
+            String refundStatus = String.valueOf(resp.getBody().getOrDefault("refund_status", "SUCCESS"));
+            if ("SUCCESS".equals(refundStatus)) {
+                log.info("[WeChat] partial refund success: out_trade_no={} refund_id={} refund={}/{}",
+                        connectorPaymentId, refundId, amount, originalTotal);
+                return ConnectorRefundResult.ok(refundId);
+            }
+            if ("PROCESSING".equals(refundStatus)) {
+                return ConnectorRefundResult.pending(refundId, null);
+            }
+            return ConnectorRefundResult.fail("WeChat Pay refund status: " + refundStatus);
+        } catch (Exception e) {
+            log.error("[WeChat] partial refund failed for {}: {}", connectorPaymentId, e.getMessage());
+            return ConnectorRefundResult.fail("WeChat Pay refund error: " + e.getMessage());
+        }
+    }
+
+    private Long fetchOriginalOrderTotal(String connectorPaymentId) {
+        try {
+            String apiPath = "/v3/pay/transactions/out-trade-no/" + connectorPaymentId
+                    + "?mchid=" + mchId;
+            HttpHeaders headers = buildSignedHeaders("GET", apiPath, "");
+            ResponseEntity<Map> resp = restTemplate.exchange(
+                    apiBase + apiPath, HttpMethod.GET, new HttpEntity<>(headers), Map.class);
+            if (resp == null || resp.getBody() == null) {
+                return null;
+            }
+            Object amountObj = resp.getBody().get("amount");
+            if (!(amountObj instanceof Map<?, ?> amountMap)) {
+                return null;
+            }
+            Object total = amountMap.get("total");
+            if (total instanceof Number number) {
+                return number.longValue();
+            }
+            return total == null ? null : Long.parseLong(String.valueOf(total));
+        } catch (RuntimeException e) {
+            log.warn("[WeChat] original order query failed for {}: {}", connectorPaymentId, e.getMessage());
+            return null;
+        }
+    }
+
+    @Override
+    public ConnectorRefundResult queryRefundWithKey(String connectorPaymentId, long amount,
+                                                    String refundRequestId) {
+        if (isDryRun()) {
+            return ConnectorRefundResult.ok("wechat_refund_" + refundRequestId);
+        }
+        try {
+            String apiPath = "/v3/refund/domestic/refunds/" + keyedRefundNo(refundRequestId);
+            HttpHeaders headers = buildSignedHeaders("GET", apiPath, "");
+            ResponseEntity<Map> resp = restTemplate.exchange(
+                    apiBase + apiPath, HttpMethod.GET, new HttpEntity<>(headers), Map.class);
+            if (resp == null || resp.getBody() == null) {
+                return ConnectorRefundResult.pending(null, null);
+            }
+            String refundId = resp.getBody().get("refund_id") != null
+                    ? String.valueOf(resp.getBody().get("refund_id")) : null;
+            String refundStatus = String.valueOf(resp.getBody().getOrDefault("status", ""));
+            if ("SUCCESS".equals(refundStatus)) {
+                return ConnectorRefundResult.ok(refundId);
+            }
+            if ("CLOSED".equals(refundStatus) || "ABNORMAL".equals(refundStatus)) {
+                return ConnectorRefundResult.fail("WeChat Pay refund status: " + refundStatus);
+            }
+            return ConnectorRefundResult.pending(refundId, null);
+        } catch (Exception e) {
+            log.warn("[WeChat] partial refund query pending for {}: {}", connectorPaymentId, e.getMessage());
+            return ConnectorRefundResult.pending(null, null);
         }
     }
 

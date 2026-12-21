@@ -3,6 +3,7 @@ package org.nexus.gateway.orchestration.refund;
 import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
 import org.nexus.gateway.orchestration.connector.ConnectorRefundResult;
 import org.nexus.gateway.orchestration.connector.ConnectorRegistry;
+import org.nexus.gateway.orchestration.connector.KeyedRefundConnector;
 import org.nexus.gateway.orchestration.connector.PaymentConnector;
 import org.nexus.gateway.orchestration.connector.RefundStatusQuery;
 import org.nexus.gateway.orchestration.model.OrchestratedPayment;
@@ -64,7 +65,7 @@ public class OrchestratedRefundConfirmationReconciler {
 
     private void reconcileOne(OrchestratedRefund refund) {
         PaymentConnector connector = connectorRegistry.get(refund.getConnectorId()).orElse(null);
-        if (!(connector instanceof RefundStatusQuery query)) {
+        if (!(connector instanceof RefundStatusQuery) && !(connector instanceof KeyedRefundConnector)) {
             log.debug("Connector does not support refund status query; leaving pending: refundId={}, connector={}",
                     refund.getId(), refund.getConnectorId());
             return;
@@ -75,8 +76,23 @@ public class OrchestratedRefundConfirmationReconciler {
             log.warn("Cannot query pending refund {}: payment connector reference missing", refund.getId());
             return;
         }
-        ConnectorRefundResult result = query.queryRefund(
-                payment.getConnectorPaymentId(), refund.getAmount());
+        ConnectorRefundResult result;
+        if (refund.getAmount() < payment.getAmount()) {
+            if (!(connector instanceof KeyedRefundConnector keyed)) {
+                log.debug("Connector does not support keyed partial refund query; leaving pending: refundId={}, connector={}",
+                        refund.getId(), refund.getConnectorId());
+                return;
+            }
+            result = keyed.queryRefundWithKey(
+                    payment.getConnectorPaymentId(), refund.getAmount(), refund.getId());
+        } else {
+            if (!(connector instanceof RefundStatusQuery query)) {
+                log.debug("Connector does not support refund status query; leaving pending: refundId={}, connector={}",
+                        refund.getId(), refund.getConnectorId());
+                return;
+            }
+            result = query.queryRefund(payment.getConnectorPaymentId(), refund.getAmount());
+        }
         if (result == null || result.isPending()) {
             return; // still processing or unknown; try again next poll
         }

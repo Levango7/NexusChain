@@ -182,10 +182,11 @@ requestId = requireMaxLength("request_id", requestId, 128);
     }
 
     /**
-     * Durable full refund of an orchestrated payment. The request_id makes the
-     * POST retry-safe; only a full amount equal to the SUCCEEDED payment is
-     * accepted (partial-refund ledger not implemented yet). Connector pending
-     * approval returns 202 and leaves the payment SUCCEEDED until reconciled.
+     * Durable full or partial refund of a SUCCEEDED orchestrated payment. The
+     * request_id makes the POST retry-safe; cumulative refunds cannot exceed the
+     * payment amount. Partial refunds require a KeyedRefundConnector and unique
+     * per-refund idempotency; the payment stays SUCCEEDED until fully refunded.
+     * Connector pending approval returns 202 and leaves it SUCCEEDED until reconciled.
      */
     @PostMapping("/{id}/refund")
     public ResponseEntity<Map<String, Object>> refund(@PathVariable String id,

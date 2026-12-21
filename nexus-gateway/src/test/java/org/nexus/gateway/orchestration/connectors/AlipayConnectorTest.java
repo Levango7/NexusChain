@@ -3,6 +3,7 @@ package org.nexus.gateway.orchestration.connectors;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.nexus.gateway.orchestration.connector.ConnectorHealth;
 import org.nexus.gateway.orchestration.connector.ConnectorPaymentRequest;
 import org.nexus.gateway.orchestration.connector.ConnectorPaymentResult;
@@ -460,5 +461,27 @@ class AlipayConnectorTest {
         ConnectorRefundResult rejected = c.refund("t1", 1000L);
         assertFalse(rejected.isSuccess());
         assertTrue(rejected.getErrorMessage().contains("40004"));
+    }
+
+    @Test
+    @DisplayName("real refundWithKey：部分退款携带 out_request_no，refundId 绑定退款请求")
+    @SuppressWarnings("unchecked")
+    void real_refundWithKeyIncludesOutRequestNo() throws Exception {
+        AlipayConnector c = newConnector();
+        setRealMode(c);
+        RestTemplate rt = injectRestTemplate(c);
+        ArgumentCaptor<HttpEntity> req = ArgumentCaptor.forClass(HttpEntity.class);
+        when(rt.postForEntity(anyString(), req.capture(), eq(Map.class)))
+                .thenReturn(new ResponseEntity<>(Map.of(
+                        "alipay_trade_refund_response", Map.of(
+                                "code", "10000", "fund_change", "Y")), HttpStatus.OK));
+
+        ConnectorRefundResult result = c.refundWithKey("t1", 3000L, "rf_partial_1");
+
+        assertTrue(result.isSuccess());
+        assertEquals("alipay_refund_rf_partial_1", result.getRefundId());
+        String body = String.valueOf(req.getValue().getBody());
+        assertTrue(body.contains("out_request_no"));
+        assertTrue(body.contains("rf_partial_1"));
     }
 }

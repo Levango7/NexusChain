@@ -10,11 +10,11 @@ import jakarta.persistence.UniqueConstraint;
 import java.time.Instant;
 
 /**
- * Durable full-refund request for an orchestrated payment. The payment row is
- * locked while a refund is claimed, and a connector success flips the payment
- * to REFUNDED in the same DB transaction as the refund SUCCEEDED transition.
- * Partial refunds are explicitly rejected by the service until a proper
- * partial-refund ledger exists.
+ * Durable full or keyed partial refund for an orchestrated payment. The payment
+ * row is locked while a refund is claimed; cumulative SUCCEEDED refunds are
+ * tracked in payment.refundedAmount and the payment flips to REFUNDED only when
+ * the full amount has been refunded. Partial refunds require a connector that
+ * implements the keyed refund capability; others are rejected before calling.
  */
 @Entity
 @Table(name = "orchestrated_refunds",

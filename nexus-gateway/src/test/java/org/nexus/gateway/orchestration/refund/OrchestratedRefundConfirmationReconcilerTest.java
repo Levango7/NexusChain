@@ -3,6 +3,7 @@ package org.nexus.gateway.orchestration.refund;
 import org.junit.jupiter.api.Test;
 import org.nexus.gateway.orchestration.connector.ConnectorRefundResult;
 import org.nexus.gateway.orchestration.connector.ConnectorRegistry;
+import org.nexus.gateway.orchestration.connector.KeyedRefundConnector;
 import org.nexus.gateway.orchestration.connector.PaymentConnector;
 import org.nexus.gateway.orchestration.connector.RefundStatusQuery;
 import org.nexus.gateway.orchestration.model.OrchestratedPayment;
@@ -15,7 +16,7 @@ import static org.mockito.Mockito.*;
 
 class OrchestratedRefundConfirmationReconcilerTest {
 
-    interface TestRefundConnector extends PaymentConnector, RefundStatusQuery {}
+    interface TestRefundConnector extends PaymentConnector, RefundStatusQuery, KeyedRefundConnector {}
 
     private final OrchestratedRefundRepository refunds = mock(OrchestratedRefundRepository.class);
     private final OrchestratedPaymentRepository payments = mock(OrchestratedPaymentRepository.class);
@@ -39,6 +40,7 @@ class OrchestratedRefundConfirmationReconcilerTest {
         OrchestratedPayment p = new OrchestratedPayment();
         p.setId("pay_1");
         p.setConnectorPaymentId("wx_pay_1");
+        p.setAmount(5000L);
         return p;
     }
 
@@ -111,5 +113,23 @@ class OrchestratedRefundConfirmationReconcilerTest {
         reconciler.reconcilePendingConfirmations();
 
         verify(state).succeed("rf_1", "chain_refund_final");
+    }
+
+    @Test
+    void partialRefundUsesKeyedQueryWithRefundId() {
+        OrchestratedRefund partial = pendingRefund();
+        partial.setAmount(1000L);
+        when(refunds.findTop100ByStatusOrderByUpdatedAtAsc("PENDING_CONFIRMATION"))
+                .thenReturn(List.of(partial));
+        TestRefundConnector connector = mock(TestRefundConnector.class);
+        when(registry.get("wechat")).thenReturn(Optional.of(connector));
+        when(payments.findById("pay_1")).thenReturn(Optional.of(payment()));
+        when(connector.queryRefundWithKey("wx_pay_1", 1000L, "rf_1"))
+                .thenReturn(ConnectorRefundResult.ok("wx_partial_final"));
+
+        reconciler.reconcilePendingConfirmations();
+
+        verify(state).succeed("rf_1", "wx_partial_final");
+        verify(connector, never()).queryRefund(anyString(), anyLong());
     }
 }

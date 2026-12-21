@@ -18,7 +18,8 @@ import java.util.UUID;
 @Service
 public class OrchestratedRefundStateService {
 
-    public record Claim(OrchestratedRefund refund, boolean created, String connectorPaymentId) {}
+    public record Claim(OrchestratedRefund refund, boolean created, String connectorPaymentId,
+                        long paymentAmount) {}
 
     private final OrchestratedRefundRepository refundRepository;
     private final OrchestratedPaymentRepository paymentRepository;
@@ -38,7 +39,7 @@ public class OrchestratedRefundStateService {
                 throw new IllegalArgumentException(
                         "request_id already used with different refund payment or amount");
             }
-            return new Claim(replay, false, null);
+            return new Claim(replay, false, null, 0L);
         }
 
         OrchestratedPayment payment = paymentRepository.findByIdForUpdate(paymentId)
@@ -53,9 +54,14 @@ public class OrchestratedRefundStateService {
             throw new IllegalStateException("only a SUCCEEDED payment can be refunded, current="
                     + payment.getStatus());
         }
-        if (amount != payment.getAmount()) {
+        long remaining = payment.getAmount() - payment.getRefundedAmount();
+        if (remaining <= 0) {
+            throw new IllegalStateException("payment has no remaining refundable amount");
+        }
+        if (amount > remaining) {
             throw new IllegalArgumentException(
-                    "only full refunds are supported: amount must equal payment amount");
+                    "refund amount exceeds remaining refundable amount: requested=" + amount
+                            + ", remaining=" + remaining);
         }
         if (payment.getConnectorId() == null || payment.getConnectorId().isBlank()
                 || payment.getConnectorPaymentId() == null || payment.getConnectorPaymentId().isBlank()) {
@@ -85,7 +91,8 @@ public class OrchestratedRefundStateService {
         refund.setConnectorId(payment.getConnectorId());
         refund.setCreatedAt(now);
         refund.setUpdatedAt(now);
-        return new Claim(refundRepository.save(refund), true, payment.getConnectorPaymentId());
+        return new Claim(refundRepository.save(refund), true, payment.getConnectorPaymentId(),
+                payment.getAmount());
     }
 
     @Transactional
@@ -101,7 +108,16 @@ public class OrchestratedRefundStateService {
         OrchestratedPayment payment = paymentRepository.findByIdForUpdate(refund.getPaymentId())
                 .orElseThrow(() -> new IllegalStateException("payment not found for refund"));
         if (payment.getStatus() == OrchPaymentStatus.SUCCEEDED) {
-            payment.setStatus(OrchPaymentStatus.REFUNDED);
+            long newRefundedAmount = payment.getRefundedAmount() + refund.getAmount();
+            if (newRefundedAmount > payment.getAmount()) {
+                throw new IllegalStateException("refund total would exceed payment amount: refunded="
+                        + payment.getRefundedAmount() + ", refund=" + refund.getAmount()
+                        + ", payment=" + payment.getAmount());
+            }
+            payment.setRefundedAmount(newRefundedAmount);
+            if (newRefundedAmount == payment.getAmount()) {
+                payment.setStatus(OrchPaymentStatus.REFUNDED);
+            }
             paymentRepository.save(payment);
         } else if (payment.getStatus() != OrchPaymentStatus.REFUNDED) {
             throw new IllegalStateException("payment moved out of SUCCEEDED while refunding: "
