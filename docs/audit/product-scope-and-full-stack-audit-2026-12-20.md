@@ -1120,6 +1120,20 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
   有 promtool 的环境实跑；Alertmanager receiver（Slack/PagerDuty/SMTP 凭据）仍需
   运维配置才能实际送达到人。
 
+### 9.39 第三十七批：Consortium 连接器补齐 keyed 部分退款与退款查询（2026-12-22）
+
+- `ConsortiumConnector` 现在实现 `RefundStatusQuery` 与 `KeyedRefundConnector`：
+  - 全额退款的 `queryRefund` 使用原审批 requestKey 调用
+    `approvalExecutionService.refresh`，EXECUTED 才返回成功；awaiting/manual
+    保持 pending；审批链接缺失也保持 pending，不误判失败；
+  - 新增 `refundWithKey` / `queryRefundWithKey`：用持久化 `refundRequestId`
+    生成 `consortium_refund_<refundRequestId>` 与 `CONSORTIUM_REFUND`
+    审批业务键，与全额退款键隔离；部分成功不翻整单 pendingPayments 为 REFUNDED。
+  - `OrchestratedRefundService`/推进器现在可对 Consortium 部分退款使用 keyed 路径，
+    PENDING_APPROVAL 可由推进器刷新收口。
+- **验证**：`ConsortiumConnectorApprovalTest` **7/7**（含新增全额审批推进与
+  keyed 部分退款 refresh 用例）、`ConsortiumConnectorTest` **19/19**，BUILD SUCCESSFUL。
+
 ## 10. 本轮收尾时仍存在的发布阻断（不能说“已经全部解决”）
 
 以下不是遗漏的小修，而是仍需要架构/数据模型决策或跨服务改造；本批不能把它们标成完成：
@@ -1160,9 +1174,10 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
    `POST /api/v1/payments/{id}/refund` 带 request_id、并发锁与
    SUCCEEDED→payment REFUNDED 状态闭环；9.30 已支持有界部分退款（`refunded_amount`
    + `KeyedRefundConnector`：WeChat 原单 total/按 refund id 的 out_refund_no、
-   Alipay out_request_no、Chain 按 refund id 的 signing key），其余 connector 在调用前
-   拒绝部分退款；对账按 payment 聚合核对已成功退款总额。PENDING_CONFIRMATION（WeChat）与
-   PENDING_APPROVAL（ChainConnector 审批链接 refresh）已有 ShedLock 推进器，且 9.26
+   Alipay out_request_no、Chain 按 refund id 的 signing key，9.39 起 Consortium
+   也支持 keyed 部分退款/退款查询），其余 connector 在调用前拒绝部分退款；对账按
+   payment 聚合核对已成功退款总额。PENDING_CONFIRMATION（WeChat）与
+   PENDING_APPROVAL（Chain/Consortium 审批链接 refresh）已有 ShedLock 推进器，且 9.26
    修正状态门使两种 PENDING 状态能真实 SUCCEEDED/FAILED 收口；9.27 增加 ADMIN 人工
    resolve 入口（confirmed+reason，支持 pending 与 9.33 起可确认的陈旧
    PROCESSING，不调 connector）；`GET .../refunds/pending`

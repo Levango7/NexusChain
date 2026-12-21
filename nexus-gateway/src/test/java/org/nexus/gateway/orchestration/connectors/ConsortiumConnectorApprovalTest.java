@@ -166,4 +166,50 @@ class ConsortiumConnectorApprovalTest {
             assertEquals("0xDirectConsortium", result.getTransactionHash());
         }
     }
+
+    @Test
+    @DisplayName("refund query: 全额退款待审批可由 refresh 推进为成功")
+    void refundQuery_advancesAwaitingFullRefund() {
+        try (MockedStatic<WalletUtils> walletUtils = Mockito.mockStatic(WalletUtils.class)) {
+            stubAwaiting(walletUtils);
+            ConsortiumConnector connector = connectorWithApproval();
+            String connectorId = connector.createPayment(request()).getConnectorPaymentId();
+            String refundKey = "execution:CONSORTIUM_REFUND:" + connectorId + ":200";
+            when(approvalService.signOrAwait(eq(refundKey), eq("CONSORTIUM_REFUND"),
+                    eq("platformPk"), eq("payerHash"), eq(new BigDecimal("200")), eq("NEX")))
+                    .thenReturn(awaiting());
+            assertTrue(connector.refund(connectorId, 200L).isPending());
+
+            when(approvalService.refresh(refundKey)).thenReturn(executed("0xRefundTx"));
+            ConnectorRefundResult result = connector.queryRefund(connectorId, 200L);
+
+            assertTrue(result.isSuccess());
+            assertEquals("consortium_refund_" + connectorId, result.getRefundId());
+            assertEquals(PaymentStatus.REFUNDED, connector.queryPayment(connectorId));
+        }
+    }
+
+    @Test
+    @DisplayName("keyed partial refund: 使用 refundRequestId 独立审批键并可由 refresh 收口")
+    void keyedPartialRefund_usesRefundRequestIdAndQueries() {
+        try (MockedStatic<WalletUtils> walletUtils = Mockito.mockStatic(WalletUtils.class)) {
+            stubAwaiting(walletUtils);
+            ConsortiumConnector connector = connectorWithApproval();
+            String connectorId = connector.createPayment(request()).getConnectorPaymentId();
+            String refundKey = "execution:CONSORTIUM_REFUND:rf_partial_1";
+            when(approvalService.signOrAwait(eq(refundKey), eq("CONSORTIUM_REFUND"),
+                    eq("platformPk"), eq("payerHash"), eq(new BigDecimal("1000")), eq("NEX")))
+                    .thenReturn(awaiting());
+
+            ConnectorRefundResult awaiting = connector.refundWithKey(connectorId, 1000L, "rf_partial_1");
+            assertTrue(awaiting.isPending());
+            assertEquals("consortium_refund_rf_partial_1", awaiting.getRefundId());
+
+            when(approvalService.refresh(refundKey)).thenReturn(executed("0xPartialRefundTx"));
+            ConnectorRefundResult executed = connector.queryRefundWithKey(
+                    connectorId, 1000L, "rf_partial_1");
+            assertTrue(executed.isSuccess());
+            assertEquals("consortium_refund_rf_partial_1", executed.getRefundId());
+        }
+    }
 }
