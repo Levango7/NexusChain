@@ -123,6 +123,12 @@ public class HttpPspConnector implements PaymentConnector {
 
         try {
             HttpHeaders headers = jsonHeadersWithAuth();
+            if (request.getPaymentId() != null && !request.getPaymentId().isBlank()) {
+                // Deterministic orchestration payment id also serves as the
+                // best-effort idempotency key for generic HTTP PSPs that honor it
+                // (the reference field is already the same value).
+                headers.set("Idempotency-Key", request.getPaymentId());
+            }
             String body = String.format(
                     "{\"amount\":%d,\"currency\":\"%s\",\"reference\":\"%s\",\"description\":\"%s\"}",
                     request.getAmount(),

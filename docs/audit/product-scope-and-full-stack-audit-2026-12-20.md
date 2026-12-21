@@ -1088,6 +1088,17 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
   guard/order/approval service），BUILD SUCCESSFUL。`RefundApprovalE2ETest` 标有
   `@Tag("integration")`，普通 test task 不包含；默认关闭开关保持 `true` 的原行为。
 
+### 9.37 第三十五批：Adyen / 通用 HTTP PSP 也发送 Idempotency-Key（2026-12-22）
+
+- `AdyenConnector`、`HttpPspConnector`、`DynamicHttpPspConnector` 的 real
+  `createPayment` 在 paymentId 非空时发送 `Idempotency-Key: request.paymentId`
+  （`reference` 字段原本已是 paymentId）。配合确定性 paymentId，TTL 过期重试会复用
+  同一个键；对支持该 header 的 PSP 可减少重复下单，对不支持者仅为额外请求头。
+  generic HTTP PSP 无法强制所有 provider 识别该头，因此报告口径仍是「best-effort」，
+  不宣称所有通道端到端去重。
+- **验证**：`AdyenConnectorTest` **25/25**、`HttpPspConnectorTest` **22/22**
+  （各含新增 header 断言），`DynamicHttpPspConnector` 编译通过，BUILD SUCCESSFUL。
+
 ## 10. 本轮收尾时仍存在的发布阻断（不能说“已经全部解决”）
 
 以下不是遗漏的小修，而是仍需要架构/数据模型决策或跨服务改造；本批不能把它们标成完成：
@@ -1110,9 +1121,9 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
    ShedLock 定时清理孤儿 claim（每 10 分钟、最多 100 条、跳过已映射付款的记录），
    但它只是 housekeeping；9.34 起 paymentId 由 merchant+request_id 确定性派生，
    TTL 重入仍使用同一渠道 out_trade_no，依赖渠道幂等/DB 主键降低双扣风险，
-   9.35 起 Stripe 也发送 Idempotency-Key；但没有渠道侧幂等合同/头部的其他
-   connector（如 generic HTTP PSP、Adyen/Consortium 视 provider 合同而定）仍不能
-   宣称彻底消除 TTL 竞态，需按通道确认幂等支持。
+   9.35 起 Stripe 也发送 Idempotency-Key，9.37 起 Adyen/generic HTTP PSP 也发送
+   best-effort Idempotency-Key；但 Adyen/generic PSP/Consortium 是否真正按该键
+   去重仍取决于 provider 合同，不能仅凭请求头宣称彻底消除 TTL 竞态，需按通道确认。
 3. **清分 PROCESSING 已有自动恢复、人工处置、只读列表与指标（B4 残留）**：无账本
    分录的陈旧 PROCESSING 可自动回 PENDING 重领；有账本分录的订单可通过 ADMIN
    `POST /api/v1/recovery-admin/clearing/{orderId}/resolve` 显式 SETTLED 或

@@ -2,6 +2,7 @@ package org.nexus.gateway.orchestration.connectors;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.nexus.gateway.orchestration.connector.ConnectorHealth;
 import org.nexus.gateway.orchestration.connector.ConnectorPaymentRequest;
 import org.nexus.gateway.orchestration.connector.ConnectorPaymentResult;
@@ -170,6 +171,24 @@ class AdyenConnectorTest {
         assertTrue(r.isSuccess());
         assertEquals(PaymentStatus.SUCCEEDED, r.getStatus());
         assertEquals("ref1", r.getConnectorPaymentId());
+    }
+
+    @Test
+    @DisplayName("real createPayment: Idempotency-Key 使用稳定 paymentId")
+    void real_createPayment_setsIdempotencyKey() throws Exception {
+        AdyenConnector c = newConnector();
+        setField(c, "apiKey", "apiKey_123");
+        setField(c, "merchantAccount", "TestAccount");
+        RestTemplate rt = injectRestTemplate(c);
+        ArgumentCaptor<HttpEntity> request = ArgumentCaptor.forClass(HttpEntity.class);
+        when(rt.postForEntity(anyString(), request.capture(), eq(Map.class)))
+                .thenReturn(new ResponseEntity<>(
+                        Map.of("pspReference", "ref_idem", "resultCode", "Authorised"),
+                        HttpStatus.OK));
+
+        c.createPayment(sampleRequest());
+
+        assertEquals("pay_1", request.getValue().getHeaders().getFirst("Idempotency-Key"));
     }
 
     @Test

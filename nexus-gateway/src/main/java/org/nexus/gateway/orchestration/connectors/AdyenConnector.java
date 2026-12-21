@@ -89,6 +89,9 @@ public class AdyenConnector implements PaymentConnector {
             HttpHeaders headers = new HttpHeaders();
             headers.set("X-API-Key", apiKey);
             headers.setContentType(MediaType.APPLICATION_JSON);
+            if (request.getPaymentId() != null && !request.getPaymentId().isBlank()) {
+                headers.set("Idempotency-Key", request.getPaymentId());
+            }
 
             String json = String.format(
                 "{\"amount\":{\"value\":%d,\"currency\":\"%s\"},\"reference\":\"%s\",\"merchantAccount\":\"%s\"}",

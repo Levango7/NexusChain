@@ -112,10 +112,15 @@ public class DynamicHttpPspConnector implements PaymentConnector {
                     "currency", request.getCurrency() == null ? "" : request.getCurrency(),
                     "reference", request.getPaymentId() == null ? "" : request.getPaymentId(),
                     "description", request.getDescription() == null ? "" : request.getDescription());
-            HttpRequest httpRequest = newBuilder(apiKey)
+            HttpRequest.Builder builder = newBuilder(apiKey)
                     .POST(HttpRequest.BodyPublishers.ofString(MAPPER.writeValueAsString(payload)))
-                    .uri(URI.create(baseUrl + "/payments"))
-                    .build();
+                    .uri(URI.create(baseUrl + "/payments"));
+            if (request.getPaymentId() != null && !request.getPaymentId().isBlank()) {
+                // reference already carries paymentId; also send the standard
+                // best-effort idempotency header for PSPs that honor it.
+                builder.header("Idempotency-Key", request.getPaymentId());
+            }
+            HttpRequest httpRequest = builder.build();
             HttpResponse<String> resp = httpClient.send(httpRequest, HttpResponse.BodyHandlers.ofString());
             if (resp.statusCode() < 200 || resp.statusCode() >= 300) {
                 return ConnectorPaymentResult.fail(

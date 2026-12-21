@@ -3,6 +3,7 @@ package org.nexus.gateway.orchestration.connectors;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
+import org.mockito.ArgumentCaptor;
 import org.nexus.gateway.orchestration.connector.ConnectorHealth;
 import org.nexus.gateway.orchestration.connector.ConnectorPaymentRequest;
 import org.nexus.gateway.orchestration.connector.ConnectorPaymentResult;
@@ -157,6 +158,22 @@ class HttpPspConnectorTest {
         assertTrue(r.isSuccess());
         assertEquals(PaymentStatus.SUCCEEDED, r.getStatus());
         assertEquals("pay_xyz", r.getConnectorPaymentId());
+    }
+
+    @Test
+    @DisplayName("real createPayment: Idempotency-Key 使用稳定 paymentId")
+    @SuppressWarnings("unchecked")
+    void real_createPayment_setsIdempotencyKey() {
+        RestTemplate rt = mock(RestTemplate.class);
+        ArgumentCaptor<HttpEntity> request = ArgumentCaptor.forClass(HttpEntity.class);
+        when(rt.postForEntity(anyString(), request.capture(), eq(Map.class)))
+                .thenReturn(new ResponseEntity<>(
+                        Map.of("id", "pay_idem", "status", "succeeded"), HttpStatus.OK));
+        HttpPspConnector c = realConnector(rt);
+
+        c.createPayment(sampleRequest());
+
+        assertEquals("pay_1", request.getValue().getHeaders().getFirst("Idempotency-Key"));
     }
 
     @Test
