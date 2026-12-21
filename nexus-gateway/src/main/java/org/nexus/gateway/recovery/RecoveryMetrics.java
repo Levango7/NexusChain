@@ -24,6 +24,7 @@ public class RecoveryMetrics {
     private final AtomicInteger completionOutboxFailed = new AtomicInteger();
     private final AtomicInteger completionOutboxPending = new AtomicInteger();
     private final AtomicInteger clearingProcessing = new AtomicInteger();
+    private final AtomicInteger refundLedgerPending = new AtomicInteger();
 
     public RecoveryMetrics(MeterRegistry registry, RecoveryDiagnosticsService diagnostics) {
         this.diagnostics = diagnostics;
@@ -42,6 +43,9 @@ public class RecoveryMetrics {
         Gauge.builder("nexus.recovery.clearing_processing", clearingProcessing, AtomicInteger::get)
                 .description("Clearing orders currently PROCESSING")
                 .register(registry);
+        Gauge.builder("nexus.recovery.refund_ledger_pending", refundLedgerPending, AtomicInteger::get)
+                .description("SUCCEEDED refunds with NULL ledger_posting_state (only actionable when refund-ledger enabled)")
+                .register(registry);
     }
 
     @Scheduled(fixedDelayString = "${nexus.recovery.metrics-interval-ms:60000}")
@@ -53,6 +57,7 @@ public class RecoveryMetrics {
             completionOutboxFailed.set(Math.toIntExact(counts.completionOutboxFailed()));
             completionOutboxPending.set(Math.toIntExact(counts.completionOutboxPending()));
             clearingProcessing.set(Math.toIntExact(counts.clearingProcessing()));
+            refundLedgerPending.set(Math.toIntExact(counts.refundLedgerPending()));
         } catch (RuntimeException e) {
             log.warn("Recovery metrics refresh failed; keeping previous gauges: {}", e.getMessage());
         }

@@ -24,6 +24,8 @@ public interface OrchestratedRefundRepository extends JpaRepository<Orchestrated
 
     List<OrchestratedRefund> findTop100ByStatusAndLedgerPostingStateIsNullOrderByUpdatedAtAsc(String status);
 
+    long countByStatusAndLedgerPostingStateIsNull(String status);
+
     List<OrchestratedRefund> findTop100ByStatusAndUpdatedAtBeforeOrderByUpdatedAtAsc(
             String status, java.time.Instant cutoff);
 

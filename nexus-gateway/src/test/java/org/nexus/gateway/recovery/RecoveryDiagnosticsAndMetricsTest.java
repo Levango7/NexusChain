@@ -34,10 +34,12 @@ class RecoveryDiagnosticsAndMetricsTest {
         when(outbox.countByStatus("FAILED")).thenReturn(4L);
         when(outbox.countByStatus("PENDING")).thenReturn(5L);
         when(clearing.countByStatus(ClearingOrder.OrderStatus.PROCESSING)).thenReturn(6L);
+        when(refunds.countByStatusAndLedgerPostingStateIsNull(OrchestratedRefund.STATUS_SUCCEEDED))
+                .thenReturn(7L);
 
         RecoveryDiagnosticsService.Counts counts = diagnostics.counts();
 
-        assertEquals(new RecoveryDiagnosticsService.Counts(2, 3, 4, 5, 6), counts);
+        assertEquals(new RecoveryDiagnosticsService.Counts(2, 3, 4, 5, 6, 7), counts);
     }
 
     @Test
@@ -86,7 +88,7 @@ class RecoveryDiagnosticsAndMetricsTest {
     void metricsRefreshSetsGaugeValuesFromDiagnostics() {
         SimpleMeterRegistry registry = new SimpleMeterRegistry();
         RecoveryDiagnosticsService source = mock(RecoveryDiagnosticsService.class);
-        when(source.counts()).thenReturn(new RecoveryDiagnosticsService.Counts(2, 3, 4, 5, 6));
+        when(source.counts()).thenReturn(new RecoveryDiagnosticsService.Counts(2, 3, 4, 5, 6, 7));
         RecoveryMetrics metrics = new RecoveryMetrics(registry, source);
 
         metrics.refresh();
@@ -96,5 +98,6 @@ class RecoveryDiagnosticsAndMetricsTest {
         assertEquals(4.0, registry.get("nexus.recovery.completion_outbox_failed").gauge().value());
         assertEquals(5.0, registry.get("nexus.recovery.completion_outbox_pending").gauge().value());
         assertEquals(6.0, registry.get("nexus.recovery.clearing_processing").gauge().value());
+        assertEquals(7.0, registry.get("nexus.recovery.refund_ledger_pending").gauge().value());
     }
 }

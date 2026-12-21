@@ -1281,6 +1281,18 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
 - **验证**：`OrchestratedReconciliationServiceTest` **9/9**（新增
   posted/pending/N/A 三状态计数 + CSV 表头断言），BUILD SUCCESSFUL。
 
+### 9.50 第四十八批：退款 Ledger 待处理计数纳入 Recovery Gauge（2026-12-22）
+
+- `RecoveryDiagnosticsService.Counts` 增加 `refundLedgerPending`：
+  `OrchestratedRefundRepository.countByStatusAndLedgerPostingStateIsNull(SUCCEEDED)`；
+  `RecoveryMetrics` 注册 `nexus.recovery.refund_ledger_pending` Gauge 并随 60s
+  refresh 更新。该 Gauge 只有 `nexus.refund-ledger.enabled=true` 时可作为记账
+  待办/卡住信号；**默认关闭时历史成功退款也会计入，不能把它当作故障告警**。
+  同步在 `docs/runbooks/alerts.md` 注明。本次不添加 PrometheusRule（避免默认关闭
+  时误报），Prometheus 仍会抓取 Gauge 供面板/排障使用。
+- **验证**：`RecoveryDiagnosticsAndMetricsTest` **4/4**（Counts 多字段 + Gauge 值），
+  BUILD SUCCESSFUL。
+
 ## 10. 本轮收尾时仍存在的发布阻断（不能说“已经全部解决”）
 
 以下不是遗漏的小修，而是仍需要架构/数据模型决策或跨服务改造；本批不能把它们标成完成：

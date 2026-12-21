@@ -24,7 +24,7 @@ public class RecoveryDiagnosticsService {
 
     public record Counts(long refundPendingApproval, long refundPendingConfirmation,
                          long completionOutboxFailed, long completionOutboxPending,
-                         long clearingProcessing) {}
+                         long clearingProcessing, long refundLedgerPending) {}
 
     private final OrchestratedRefundRepository refundRepository;
     private final PaymentCompletionOutboxRepository outboxRepository;
@@ -48,7 +48,9 @@ public class RecoveryDiagnosticsService {
                 refundRepository.countByStatus(OrchestratedRefund.STATUS_PENDING_CONFIRMATION),
                 outboxRepository.countByStatus(PaymentCompletionOutbox.STATUS_FAILED),
                 outboxRepository.countByStatus(PaymentCompletionOutbox.STATUS_PENDING),
-                clearingOrderRepository.countByStatus(ClearingOrder.OrderStatus.PROCESSING));
+                clearingOrderRepository.countByStatus(ClearingOrder.OrderStatus.PROCESSING),
+                refundRepository.countByStatusAndLedgerPostingStateIsNull(
+                        OrchestratedRefund.STATUS_SUCCEEDED));
     }
 
     @Transactional(readOnly = true)

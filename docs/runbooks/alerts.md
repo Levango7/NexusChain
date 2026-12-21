@@ -484,6 +484,11 @@ Alertmanager 路由发出告警：
 | `RecoveryCompletionOutboxFailed` | `nexus_recovery_completion_outbox_failed` | `> 0`，5m | critical |
 | `RecoveryClearingProcessing` | `nexus_recovery_clearing_processing` | `> 0`，15m | warning |
 
+补充：`nexus_recovery_refund_ledger_pending` 统计 SUCCEEDED 且
+`ledger_posting_state` 仍为 NULL 的退款。它只在
+`nexus.refund-ledger.enabled=true` 时代表待记账/卡住；默认关闭时历史成功退款也会
+计入，**不配置 PrometheusRule**，仅用于面板/排障。
+
 排查顺序：
 
 1. 先确认 `/actuator/prometheus` 中对应 Gauge 存在且在变化。刷新失败会保留旧值并记
