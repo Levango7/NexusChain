@@ -1076,6 +1076,18 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
   Idempotency-Key，由 Stripe 端对重复 Intent 创建去重。dry-run/无 key 路径不受影响。
 - **验证**：`StripeConnectorTest` **26/26**（含新增 header 断言），BUILD SUCCESSFUL。
 
+### 9.36 第三十四批：旧退款 API 可运维关闭开关（2026-12-22）
+
+- `RefundController` 新增配置 `nexus.legacy-refund.enabled`（默认 `true` 保持
+  既有客户端兼容）。设为 `false` 时，旧退款 API 的
+  `POST /api/v1/refunds`、`POST /api/v1/refunds/approve`、
+  `POST /api/v1/refunds/{id}/execute` 均在进入业务前返回 **410 Gone**，响应给出
+  替代入口 `POST /api/v1/payments/{id}/refund`（并保留 legacy 非 NEX 早拒绝）。
+  该开关用于运维在完成客户端迁移后关闭旧链，**不改变默认值、不等于旧链已迁移**。
+- **验证**：`LegacyRefundEndpointSwitchTest` **1/1**（三个端点禁用时均 410 且不触达
+  guard/order/approval service），BUILD SUCCESSFUL。`RefundApprovalE2ETest` 标有
+  `@Tag("integration")`，普通 test task 不包含；默认关闭开关保持 `true` 的原行为。
+
 ## 10. 本轮收尾时仍存在的发布阻断（不能说“已经全部解决”）
 
 以下不是遗漏的小修，而是仍需要架构/数据模型决策或跨服务改造；本批不能把它们标成完成：
@@ -1129,7 +1141,8 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
    查询收口，查询不支持的保留 pending/仍未知的由 ADMIN 在陈旧阈值后人工 resolve；
    旧 `RefundController`/旧 PaymentOrder 路径仍独立，9.31 已把非 NEX 拒绝提前到
    requestRefund（不再先创建/审批），但仍未统一迁移，旧链也不是新部分退款账本的
-   一部分；V121/V122/V123 迁移需部署时执行。
+   一部分；9.36 新增 `nexus.legacy-refund.enabled=false` 运维关闭开关（410 +
+   替代入口提示），默认仍为 true 兼容旧客户端；V121/V122/V123 迁移需部署时执行。
 6. **已有编排/清分只读对账报告，但全面对账仍未完成（B9 残留）**：
    `/api/v1/reconciliation/orchestrated/{summary,export}` 已覆盖编排支付、退款、
    clearing_order 与 clearing_settlement_records 的汇总和四类差异码；但旧
