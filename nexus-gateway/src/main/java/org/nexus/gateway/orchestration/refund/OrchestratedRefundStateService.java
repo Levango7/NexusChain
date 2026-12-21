@@ -2,7 +2,9 @@ package org.nexus.gateway.orchestration.refund;
 
 import org.nexus.gateway.orchestration.model.OrchPaymentStatus;
 import org.nexus.gateway.orchestration.model.OrchestratedPayment;
+import org.nexus.gateway.orchestration.outbox.PaymentCompletionOutboxService;
 import org.nexus.gateway.orchestration.repository.OrchestratedPaymentRepository;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -23,11 +25,17 @@ public class OrchestratedRefundStateService {
 
     private final OrchestratedRefundRepository refundRepository;
     private final OrchestratedPaymentRepository paymentRepository;
+    private PaymentCompletionOutboxService outboxService;
 
     public OrchestratedRefundStateService(OrchestratedRefundRepository refundRepository,
                                           OrchestratedPaymentRepository paymentRepository) {
         this.refundRepository = refundRepository;
         this.paymentRepository = paymentRepository;
+    }
+
+    @Autowired(required = false)
+    public void setOutboxService(PaymentCompletionOutboxService outboxService) {
+        this.outboxService = outboxService;
     }
 
     @Transactional
@@ -119,6 +127,11 @@ public class OrchestratedRefundStateService {
                 payment.setStatus(OrchPaymentStatus.REFUNDED);
             }
             paymentRepository.save(payment);
+            if (outboxService != null && payment.getStatus() == OrchPaymentStatus.REFUNDED) {
+                // Same transaction as SUCCEEDED refund -> payment REFUNDED, so a
+                // crash after commit cannot lose the final refund webhook snapshot.
+                outboxService.enqueueStatusWebhook(payment);
+            }
         } else if (payment.getStatus() != OrchPaymentStatus.REFUNDED) {
             throw new IllegalStateException("payment moved out of SUCCEEDED while refunding: "
                     + payment.getStatus());

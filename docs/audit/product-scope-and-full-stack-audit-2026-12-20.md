@@ -1022,6 +1022,37 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
   不是 exactly-once；退款成功把 payment 翻 REFUNDED 的路径尚未接入状态 webhook
   outbox；无 outbox helper 的非 Spring/旧构造路径仍是进程内 fallback。
 
+### 9.33 第三十一批：退款终态 webhook、陈旧 PROCESSING 收口与 Outbox 缺口修复（2026-12-21）
+
+- 退款终态 webhook Outbox：`OrchestratedRefundStateService` 可选注入
+  `PaymentCompletionOutboxService`；全额退款成功把 payment 翻为 `REFUNDED` 后，
+  在同一事务调用 `enqueueStatusWebhook(payment)` 写入 `PAYMENT_WEBHOOK_REFUNDED`
+  快照。部分退款未达到全额时 payment 仍为 SUCCEEDED，不写 REFUNDED webhook；
+  人工恢复 SUCCEEDED 复用同一 stateService 路径也自动获得该 outbox。
+- 陈旧 `PROCESSING` 退款收口：
+  - `OrchestratedRefundConfirmationReconciler` 新增一轮扫描
+    `updatedAt < now - nexus.refund.stale-processing-seconds(默认 300s)` 的
+    top100 PROCESSING 退款，调用同样的 connector query（WeChat/Chain 全额的
+    确定性查询、部分退款的 keyed query）；只有查询明确成功/关闭才 stateService
+    succeed/fail，仍 pending/不支持/网络未知一律不落终态。
+  - ADMIN `ManualRefundRecoveryService` 现在允许对「已陈旧超过
+    nexus.refund.manual-processing-min-age-seconds(默认 900s)」的 PROCESSING
+    退款人工 resolve（仍需 confirmed=true+reason，可传 connectorRefundId 证据）；
+    新鲜的 PROCESSING 仍返回 409，避免抢占在途调用。
+- Outbox 缺口补偿：新增 `PaymentOutboxGapRepairService`，默认每 60 秒、回看 7 天、
+  每状态批量 100：查询 retention 窗口内缺少 `PAYMENT_COMPLETED` 的 SUCCEEDED
+  payment 或缺少对应 `PAYMENT_WEBHOOK_<STATUS>` 且有 notifyUrl 的非成功 payment，
+  调用幂等 `INSERT IGNORE` 入队；单个修复失败记录 WARN 后继续。它兜底
+  `saveSucceededWithCompletion` 抛错后旧 fallback 以及 commit 后进程崩溃留下的缺口
+  （7 天之外的旧数据不在批处理内）。`V123` 增加 `(status, created_at)` 索引。
+- `V123__outbox_gap_repair_and_clearing_alert.sql` 同时新增默认规则
+  `recovery_clearing_processing`（`nexus.recovery.clearing_processing > 0`，WARN，
+  15 分钟窗口/60 分钟冷却；可用告警规则 API 调参或禁用）。
+- **验证**：`OrchestratedRefundStateServiceTest` 13/13、
+  `OrchestratedRefundConfirmationReconcilerTest` 8/8、
+  `ManualRefundRecoveryServiceTest` 4/4、`PaymentOutboxGapRepairServiceTest` 2/2；
+  `V2ApiIntegrationTest` BUILD SUCCESSFUL（新 JPQL 查询与 Spring context 启动通过）。
+
 ## 10. 本轮收尾时仍存在的发布阻断（不能说“已经全部解决”）
 
 以下不是遗漏的小修，而是仍需要架构/数据模型决策或跨服务改造；本批不能把它们标成完成：
@@ -1034,8 +1065,10 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
    与 `POST .../{id}/replay`（confirmed+reason）重置为 PENDING 重新派发。边界仍在：
    outbox 调用异步 dispatcher 后即标记 SENT，真正 HTTP 投递依赖 `WebhookDeliveryService`
    的 DB 投递表（未配置/无 helper 时退化为进程内重试）；`saveSucceededWithCompletion`
-   抛异常仍会退回旧的 persist+enqueue 路径；退款成功翻 REFUNDED 的路径未接入状态
-   webhook outbox；全系统 at-least-once，不宣称 exactly-once。
+   抛异常仍会退回旧的 persist+enqueue 路径（9.33 的 `PaymentOutboxGapRepairService`
+   会在默认 7 天回看窗口内补齐缺失行，但不处理更旧的数据）；9.33 已将退款成功翻
+   REFUNDED 接入 `PAYMENT_WEBHOOK_REFUNDED` outbox；全系统 at-least-once，不宣称
+   exactly-once。
 2. **持久占位已落地但仍有 TTL 边界（B6 残留）**：渠道调用前已有 DB 唯一
    `payment_request_claims` 占位（Redis 丢失并发时仍只会一个调用渠道）；但 claim 默认
    20 分钟 TTL 过期后可被回收，若外部调用真的超过 TTL 仍可能重复；9.31 已新增
@@ -1046,8 +1079,9 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
    `POST /api/v1/recovery-admin/clearing/{orderId}/resolve` 显式 SETTLED 或
    FAILED_REVERSED（需 confirmed+reason，拒绝自动重跑）；`GET .../clearing/processing`
    只读列出候选与 ledgerBooked/reversalExists，Micrometer Gauge
-   `nexus.recovery.clearing_processing` 暴露计数；尚无 AlertEngine 阈值规则/告警路由，
-   列表是 100 条样本，人工处置依赖运维确认链上事实。
+   `nexus.recovery.clearing_processing` 暴露计数；9.33 已新增默认 AlertEngine 规则
+   `recovery_clearing_processing`，但外部通知路由/值班接收仍需运维配置；列表是
+   100 条样本，人工处置依赖运维确认链上事实。
 4. **ChainConnector 之外的渠道状态与广播-落库窗口（B5 残留）**：DB hydration 依赖
    支付行已写入 connectorPaymentId/txHash；进程在广播与 persist 之间崩溃仍无法恢复；
    ConsortiumConnector/其他 PSP 的进程内状态未同型治理。
@@ -1059,14 +1093,16 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
    拒绝部分退款；对账按 payment 聚合核对已成功退款总额。PENDING_CONFIRMATION（WeChat）与
    PENDING_APPROVAL（ChainConnector 审批链接 refresh）已有 ShedLock 推进器，且 9.26
    修正状态门使两种 PENDING 状态能真实 SUCCEEDED/FAILED 收口；9.27 增加 ADMIN 人工
-   resolve 入口（confirmed+reason，仅 pending 状态，不调 connector）；`GET .../refunds/pending`
+   resolve 入口（confirmed+reason，支持 pending 与 9.33 起可确认的陈旧
+   PROCESSING，不调 connector）；`GET .../refunds/pending`
    只读列出 pending 退款，5 个 Micrometer Gauge 暴露 pending/refund/outbox/clearing
    计数；9.31 已为 pending approval/confirmation 与 failed completion outbox 插入 3 条
-   AlertEngine 默认阈值规则，但外部通知路由/值班接收仍需运维配置，clearing_processing
-   仍无默认阈值；部分退款未写清分/退款对账流水；PROCESSING 中途崩溃无自动恢复；
+   AlertEngine 默认阈值规则（9.33 增加 clearing_processing 规则），但外部通知路由
+   仍需运维配置；部分退款未写清分/退款对账流水；9.33 起陈旧 PROCESSING 可由推进器
+   查询收口，查询不支持的保留 pending/仍未知的由 ADMIN 在陈旧阈值后人工 resolve；
    旧 `RefundController`/旧 PaymentOrder 路径仍独立，9.31 已把非 NEX 拒绝提前到
    requestRefund（不再先创建/审批），但仍未统一迁移，旧链也不是新部分退款账本的
-   一部分；V121/V122 迁移需部署时执行。
+   一部分；V121/V122/V123 迁移需部署时执行。
 6. **已有编排/清分只读对账报告，但全面对账仍未完成（B9 残留）**：
    `/api/v1/reconciliation/orchestrated/{summary,export}` 已覆盖编排支付、退款、
    clearing_order 与 clearing_settlement_records 的汇总和四类差异码；但旧

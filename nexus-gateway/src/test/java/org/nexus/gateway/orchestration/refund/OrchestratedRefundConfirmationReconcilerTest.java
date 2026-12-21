@@ -132,4 +132,33 @@ class OrchestratedRefundConfirmationReconcilerTest {
         verify(state).succeed("rf_1", "wx_partial_final");
         verify(connector, never()).queryRefund(anyString(), anyLong());
     }
+
+    @Test
+    void staleProcessingRefundIsQueriedAndAdvanced() {
+        OrchestratedRefund stale = pendingRefund();
+        stale.setStatus(OrchestratedRefund.STATUS_PROCESSING);
+        when(refunds.findTop100ByStatusAndUpdatedAtBeforeOrderByUpdatedAtAsc(
+                eq(OrchestratedRefund.STATUS_PROCESSING), any()))
+                .thenReturn(List.of(stale));
+        connectorWithResult(ConnectorRefundResult.ok("wx_stale_final"));
+
+        reconciler.reconcilePendingConfirmations();
+
+        verify(state).succeed("rf_1", "wx_stale_final");
+    }
+
+    @Test
+    void staleProcessingWhoseConnectorStillPendingIsNotFinalized() {
+        OrchestratedRefund stale = pendingRefund();
+        stale.setStatus(OrchestratedRefund.STATUS_PROCESSING);
+        when(refunds.findTop100ByStatusAndUpdatedAtBeforeOrderByUpdatedAtAsc(
+                eq(OrchestratedRefund.STATUS_PROCESSING), any()))
+                .thenReturn(List.of(stale));
+        connectorWithResult(ConnectorRefundResult.pending("wx_still_pending", null));
+
+        reconciler.reconcilePendingConfirmations();
+
+        verify(state, never()).succeed(any(), any());
+        verify(state, never()).fail(any(), any());
+    }
 }

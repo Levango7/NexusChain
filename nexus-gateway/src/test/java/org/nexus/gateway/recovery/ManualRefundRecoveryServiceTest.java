@@ -6,6 +6,7 @@ import org.nexus.gateway.orchestration.refund.OrchestratedRefundRepository;
 import org.nexus.gateway.orchestration.refund.OrchestratedRefundStateService;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.time.Instant;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -74,6 +75,27 @@ class ManualRefundRecoveryServiceTest {
                 () -> service.resolve("rf_1", "CANCELLED", null, "done", true, "admin"))
                 .getStatusCode().value());
         verify(state, never()).succeed(any(), any());
+        verify(state, never()).fail(any(), any());
+    }
+
+    @Test
+    void freshProcessingIsRejectedButStaleProcessingCanBeResolvedWithEvidence() {
+        OrchestratedRefund fresh = refund(OrchestratedRefund.STATUS_PROCESSING);
+        fresh.setUpdatedAt(Instant.now());
+        when(repository.findByIdForUpdate("rf_1")).thenReturn(Optional.of(fresh));
+        assertEquals(409, assertThrows(ResponseStatusException.class,
+                () -> service.resolve("rf_1", "FAILED", null, "still in flight", true, "admin"))
+                .getStatusCode().value());
+
+        OrchestratedRefund stale = refund(OrchestratedRefund.STATUS_PROCESSING);
+        stale.setUpdatedAt(Instant.now().minusSeconds(901));
+        when(repository.findByIdForUpdate("rf_1")).thenReturn(Optional.of(stale));
+        when(state.succeed("rf_1", "connector_existing")).thenReturn(stale);
+
+        service.resolve("rf_1", "SUCCEEDED", null, "PSP confirmed after manual check",
+                true, "admin");
+
+        verify(state).succeed("rf_1", "connector_existing");
         verify(state, never()).fail(any(), any());
     }
 }

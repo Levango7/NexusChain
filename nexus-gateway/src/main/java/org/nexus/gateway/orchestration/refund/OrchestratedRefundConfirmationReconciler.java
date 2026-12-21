@@ -10,14 +10,17 @@ import org.nexus.gateway.orchestration.model.OrchestratedPayment;
 import org.nexus.gateway.orchestration.repository.OrchestratedPaymentRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
+import java.time.Instant;
 import java.util.List;
 
 /**
- * Advances asynchronous connector refunds (PENDING_CONFIRMATION) by polling a
- * connector's optional RefundStatusQuery. Financial state only changes in the
+ * Advances asynchronous connector refunds (PENDING_CONFIRMATION/PENDING_APPROVAL)
+ * and stale PROCESSING refunds by polling a connector's optional refund query.
+ * Financial state only changes in the
  * short transactions of OrchestratedRefundStateService; a still-pending or
  * unsupported/network-error result never finalizes the refund.
  */
@@ -31,6 +34,9 @@ public class OrchestratedRefundConfirmationReconciler {
     private final OrchestratedPaymentRepository paymentRepository;
     private final ConnectorRegistry connectorRegistry;
     private final OrchestratedRefundStateService stateService;
+
+    @Value("${nexus.refund.stale-processing-seconds:300}")
+    private long staleProcessingSeconds = 300;
 
     public OrchestratedRefundConfirmationReconciler(
             OrchestratedRefundRepository refundRepository,
@@ -59,6 +65,17 @@ public class OrchestratedRefundConfirmationReconciler {
                     log.warn("Refund confirmation reconcile failed: refundId={}, paymentId={}, status={}, error={}",
                             refund.getId(), refund.getPaymentId(), status, e.getMessage());
                 }
+            }
+        }
+        Instant cutoff = Instant.now().minusSeconds(staleProcessingSeconds);
+        for (OrchestratedRefund stale : refundRepository
+                .findTop100ByStatusAndUpdatedAtBeforeOrderByUpdatedAtAsc(
+                        OrchestratedRefund.STATUS_PROCESSING, cutoff)) {
+            try {
+                reconcileOne(stale);
+            } catch (RuntimeException e) {
+                log.warn("Stale PROCESSING refund reconcile failed: refundId={}, paymentId={}, error={}",
+                        stale.getId(), stale.getPaymentId(), e.getMessage());
             }
         }
     }

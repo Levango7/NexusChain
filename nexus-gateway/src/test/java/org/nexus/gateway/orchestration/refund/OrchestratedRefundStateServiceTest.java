@@ -3,6 +3,7 @@ package org.nexus.gateway.orchestration.refund;
 import org.junit.jupiter.api.Test;
 import org.nexus.gateway.orchestration.model.OrchPaymentStatus;
 import org.nexus.gateway.orchestration.model.OrchestratedPayment;
+import org.nexus.gateway.orchestration.outbox.PaymentCompletionOutboxService;
 import org.nexus.gateway.orchestration.repository.OrchestratedPaymentRepository;
 
 import java.time.Instant;
@@ -217,5 +218,38 @@ class OrchestratedRefundStateServiceTest {
         assertEquals(OrchestratedRefund.STATUS_PENDING_CONFIRMATION, pendingConfirmation.getStatus());
         assertEquals("wx_refund_proc", pendingConfirmation.getConnectorRefundId());
         verify(payments, never()).save(any());
+    }
+
+    @Test
+    void fullRefundSucceedEnqueuesRefundedWebhookOutboxInSameTransaction() {
+        PaymentCompletionOutboxService outbox = mock(PaymentCompletionOutboxService.class);
+        service.setOutboxService(outbox);
+        OrchestratedRefund pending = refund(OrchestratedRefund.STATUS_PROCESSING);
+        OrchestratedPayment payment = payment(OrchPaymentStatus.SUCCEEDED);
+        when(refunds.findByIdForUpdate("rf_1")).thenReturn(Optional.of(pending));
+        when(payments.findByIdForUpdate("pay_1")).thenReturn(Optional.of(payment));
+        when(refunds.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        service.succeed("rf_1", "wx_refund_1");
+
+        assertEquals(OrchPaymentStatus.REFUNDED, payment.getStatus());
+        verify(outbox).enqueueStatusWebhook(payment);
+    }
+
+    @Test
+    void partialSucceedDoesNotEnqueueRefundedWebhookBeforeFullAmountReached() {
+        PaymentCompletionOutboxService outbox = mock(PaymentCompletionOutboxService.class);
+        service.setOutboxService(outbox);
+        OrchestratedRefund partial = refund(OrchestratedRefund.STATUS_PROCESSING);
+        partial.setAmount(1000L);
+        OrchestratedPayment payment = payment(OrchPaymentStatus.SUCCEEDED);
+        when(refunds.findByIdForUpdate("rf_1")).thenReturn(Optional.of(partial));
+        when(payments.findByIdForUpdate("pay_1")).thenReturn(Optional.of(payment));
+        when(refunds.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        service.succeed("rf_1", "wx_partial");
+
+        assertEquals(OrchPaymentStatus.SUCCEEDED, payment.getStatus());
+        verify(outbox, never()).enqueueStatusWebhook(any());
     }
 }

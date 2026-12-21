@@ -33,4 +33,29 @@ public interface OrchestratedPaymentRepository extends JpaRepository<Orchestrate
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select p from OrchestratedPayment p where p.id = :id")
     Optional<OrchestratedPayment> findByIdForUpdate(@Param("id") String id);
+
+    /**
+     * Gap-repair scans for locally committed payments whose outbox row is
+     * missing (for example a helper failure followed by the legacy fallback).
+     */
+    @Query("select p from OrchestratedPayment p where p.status = :status"
+            + " and p.createdAt >= :since"
+            + " and not exists (select 1 from PaymentCompletionOutbox o"
+            + " where o.paymentId = p.id and o.eventType = :eventType)"
+            + " order by p.createdAt asc")
+    List<OrchestratedPayment> findMissingOutboxRows(@Param("status") String status,
+                                                    @Param("since") java.time.Instant since,
+                                                    @Param("eventType") String eventType,
+                                                    Pageable pageable);
+
+    @Query("select p from OrchestratedPayment p where p.status = :status"
+            + " and p.createdAt >= :since"
+            + " and p.notifyUrl is not null and p.notifyUrl <> ''"
+            + " and not exists (select 1 from PaymentCompletionOutbox o"
+            + " where o.paymentId = p.id and o.eventType = :eventType)"
+            + " order by p.createdAt asc")
+    List<OrchestratedPayment> findMissingStatusWebhookOutboxRows(@Param("status") String status,
+                                                                  @Param("since") java.time.Instant since,
+                                                                  @Param("eventType") String eventType,
+                                                                  Pageable pageable);
 }

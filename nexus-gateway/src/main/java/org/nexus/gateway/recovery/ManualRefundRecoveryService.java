@@ -5,16 +5,19 @@ import org.nexus.gateway.orchestration.refund.OrchestratedRefundRepository;
 import org.nexus.gateway.orchestration.refund.OrchestratedRefundStateService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.util.Locale;
+import java.time.Instant;
 
 /**
- * Explicit ADMIN resolution for a full refund stuck in PENDING_APPROVAL or
- * PENDING_CONFIRMATION (e.g. missing signing link / connector without status query).
+ * Explicit ADMIN resolution for a refund stuck in PENDING_APPROVAL,
+ * PENDING_CONFIRMATION, or a stale PROCESSING row (e.g. missing signing link /
+ * connector without status query / unknown mid-call crash).
  * It never calls a connector; the operator confirms the external fact and reason.
  * SUCCEEDED uses the normal state service so payment becomes REFUNDED atomically;
  * FAILED leaves the payment SUCCEEDED, allowing a new refund request.
@@ -28,6 +31,9 @@ public class ManualRefundRecoveryService {
 
     private final OrchestratedRefundRepository refundRepository;
     private final OrchestratedRefundStateService stateService;
+
+    @Value("${nexus.refund.manual-processing-min-age-seconds:900}")
+    private long manualProcessingMinAgeSeconds = 900;
 
     public ManualRefundRecoveryService(OrchestratedRefundRepository refundRepository,
                                        OrchestratedRefundStateService stateService) {
@@ -55,10 +61,20 @@ public class ManualRefundRecoveryService {
 
         OrchestratedRefund refund = refundRepository.findByIdForUpdate(refundId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "refund not found"));
-        if (!OrchestratedRefund.STATUS_PENDING_APPROVAL.equals(refund.getStatus())
-                && !OrchestratedRefund.STATUS_PENDING_CONFIRMATION.equals(refund.getStatus())) {
+        boolean pending = OrchestratedRefund.STATUS_PENDING_APPROVAL.equals(refund.getStatus())
+                || OrchestratedRefund.STATUS_PENDING_CONFIRMATION.equals(refund.getStatus());
+        boolean staleProcessing = OrchestratedRefund.STATUS_PROCESSING.equals(refund.getStatus())
+                && refund.getUpdatedAt() != null
+                && refund.getUpdatedAt().isBefore(Instant.now().minusSeconds(manualProcessingMinAgeSeconds));
+        if (!pending && !staleProcessing) {
+            if (OrchestratedRefund.STATUS_PROCESSING.equals(refund.getStatus())) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT,
+                        "PROCESSING refund is not stale yet; wait " + manualProcessingMinAgeSeconds
+                                + " seconds after last update before manual resolution");
+            }
             throw new ResponseStatusException(HttpStatus.CONFLICT,
-                    "only PENDING_APPROVAL/PENDING_CONFIRMATION refunds can be manually resolved; status="
+                    "only PENDING_APPROVAL/PENDING_CONFIRMATION or stale PROCESSING refunds"
+                            + " can be manually resolved; status="
                             + refund.getStatus());
         }
 
