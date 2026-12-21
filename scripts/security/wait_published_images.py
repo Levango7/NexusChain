@@ -24,11 +24,16 @@ MODULES = (
 )
 REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 SHA = re.compile(r"[0-9a-f]{40}")
+MAX_CONSECUTIVE_ADDRESS_FAILURES = 5
 
 
 class RejectRedirects(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         raise ValueError("redirects are not allowed for CI readiness checks")
+
+
+class ForbiddenApiAddressError(ValueError):
+    """GitHub API DNS resolved to a non-public address (usually a transient runner resolver glitch)."""
 
 
 def validate_public_github_url(url):
@@ -41,7 +46,8 @@ def validate_public_github_url(url):
         address = ipaddress.ip_address(entry[4][0])
         if (address.is_private or address.is_loopback or address.is_link_local
                 or address.is_reserved or address.is_multicast or address.is_unspecified):
-            raise ValueError("private, loopback, link-local, or reserved API addresses are forbidden")
+            raise ForbiddenApiAddressError(
+                "private, loopback, link-local, or reserved API addresses are forbidden")
 
 
 def request_headers():
@@ -82,26 +88,38 @@ def wait_for_images(repository, sha, fetch=fetch_json, sleeper=time.sleep,
         raise ValueError("attempts must be 1..600 and wait seconds must be 0..60")
 
     run_url = f"https://api.github.com/repos/{repository}/actions/runs?head_sha={sha}&event=push&per_page=100"
+    consecutive_address_failures = 0
     for attempt in range(1, max_attempts + 1):
-        runs = fetch(run_url).get("workflow_runs") or []
-        ci_run = next((run for run in runs if run.get("name") == CI_WORKFLOW_NAME), None)
-        if ci_run is not None:
-            run_id = ci_run["id"]
-            jobs_url = f"https://api.github.com/repos/{repository}/actions/runs/{run_id}/jobs?per_page=100"
-            jobs = fetch(jobs_url).get("jobs") or []
-            by_name = {job.get("name"): job for job in jobs}
-            expected = {f"Docker Build & Push ({module})" for module in MODULES}
-            for name in sorted(expected):
-                job = by_name.get(name)
-                conclusion = str((job or {}).get("conclusion") or "").lower()
-                if conclusion in {"failure", "cancelled", "timed_out", "action_required"}:
-                    raise RuntimeError(f"publication job failed: {name} ({conclusion})")
-            if all(str((by_name.get(name) or {}).get("conclusion") or "").lower() == "success"
-                   for name in expected):
-                print(f"All {len(expected)} images are published for {sha}", flush=True)
-                return 0
-            if str(ci_run.get("conclusion") or "").lower() in {"failure", "cancelled", "timed_out"}:
-                raise RuntimeError(f"CI workflow ended before publication: {ci_run.get('conclusion')}")
+        try:
+            runs = fetch(run_url).get("workflow_runs") or []
+            ci_run = next((run for run in runs if run.get("name") == CI_WORKFLOW_NAME), None)
+            if ci_run is not None:
+                run_id = ci_run["id"]
+                jobs_url = f"https://api.github.com/repos/{repository}/actions/runs/{run_id}/jobs?per_page=100"
+                jobs = fetch(jobs_url).get("jobs") or []
+                by_name = {job.get("name"): job for job in jobs}
+                expected = {f"Docker Build & Push ({module})" for module in MODULES}
+                for name in sorted(expected):
+                    job = by_name.get(name)
+                    conclusion = str((job or {}).get("conclusion") or "").lower()
+                    if conclusion in {"failure", "cancelled", "timed_out", "action_required"}:
+                        raise RuntimeError(f"publication job failed: {name} ({conclusion})")
+                if all(str((by_name.get(name) or {}).get("conclusion") or "").lower() == "success"
+                       for name in expected):
+                    print(f"All {len(expected)} images are published for {sha}", flush=True)
+                    return 0
+                if str(ci_run.get("conclusion") or "").lower() in {"failure", "cancelled", "timed_out"}:
+                    raise RuntimeError(f"CI workflow ended before publication: {ci_run.get('conclusion')}")
+            consecutive_address_failures = 0
+        except ForbiddenApiAddressError as error:
+            consecutive_address_failures += 1
+            if (consecutive_address_failures >= MAX_CONSECUTIVE_ADDRESS_FAILURES
+                    or attempt == max_attempts):
+                raise
+            print(f"GitHub API address check failed ({consecutive_address_failures}/"
+                  f"{MAX_CONSECUTIVE_ADDRESS_FAILURES}): {error}; retrying", flush=True)
+            sleeper(wait_seconds)
+            continue
         print(f"publication not complete ({attempt}/{max_attempts}); waiting {wait_seconds}s", flush=True)
         if attempt < max_attempts:
             sleeper(wait_seconds)
