@@ -1303,6 +1303,29 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
 - **验证**：`LegacyRefundEndpointSwitchTest` **2/2**（410 header、启用时 execute 200
   header），BUILD SUCCESSFUL。
 
+### 9.52 第五十批：补 DynamicHttpPsp 幂等头真实请求测试与渠道矩阵（2026-12-22）
+
+- 新增 `DynamicHttpPspConnectorTest`：本地回环 `HttpServer` 启动 `/payments`，用
+  真实 `HttpClient` 发送 createPayment，断言收到
+  `Idempotency-Key: pay_dyn`、body `"reference":"pay_dyn"` 与 Bearer Authorization。
+  这补齐了 9.37 只写代码未测到的动态 HTTP PSP 幂等头路径（测试用环境已有的
+  `PATH` 作为 apiKeyEnv 以走真实 env 解析，无生产配置变化）。
+- **当前渠道幂等/退款键矩阵（测试证据口径）**：
+  | connector | 支付幂等依据 | 退款幂等/部分退款依据 | 已验证 |
+  |---|---|---|---|
+  | WeChat | `out_trade_no=paymentId` | `out_refund_no` 按 refundId + 原单查询 | 38/38 |
+  | Alipay | `out_trade_no=paymentId` | `out_request_no=refundId` | 33/33 |
+  | Stripe | `Idempotency-Key=paymentId` | 仅全额路径（部分退款拒绝） | 26/26 |
+  | Adyen | `Idempotency-Key=paymentId` | 仅全额路径（部分退款拒绝） | 25/25 |
+  | HttpPsp | `Idempotency-Key=paymentId`（best-effort） | 仅全额路径（部分退款拒绝） | 22/22 |
+  | DynamicHttpPsp | `Idempotency-Key=paymentId`（best-effort） | 仅全额路径（部分退款拒绝） | **1/1（本轮新增）** |
+  | Chain | SigningTransfers requestKey 由 paymentId 派生 | keyed partial + refundRequestId | 11/11 |
+  | Consortium | SigningTransfers requestKey 由 paymentId 派生 | keyed partial + RefundStatusQuery（9.39） | 8/8 + 19/19 |
+  | MockConnector | 本地无外部请求 | 不涉及 | 单测 |
+- **仍不能宣称** provider 服务端实际按上述键去重：需要逐通道合同/沙箱或生产
+  配置确认（尤其 Adyen/generic PSP 的 header 支持）；本矩阵只记录我方发出的键和
+  本地测试覆盖。
+
 ## 10. 本轮收尾时仍存在的发布阻断（不能说“已经全部解决”）
 
 以下不是遗漏的小修，而是仍需要架构/数据模型决策或跨服务改造；本批不能把它们标成完成：
