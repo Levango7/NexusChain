@@ -511,3 +511,13 @@ Alertmanager 路由发出告警：
 要求鉴权，可选配置 `nexus.alert.webhook.bearer-token`，notifier 会发送
 `Authorization: Bearer <token>`；留空保持旧的未认证 webhook 契约。外部路由
 凭据与值班接收人必须在部署环境中配置，仓库默认不包含真实 webhook/Slack/PagerDuty 凭据。
+
+## 本地 Alertmanager 冒烟（不依赖外部凭据）
+
+本地验证过 Alertmanager v0.28.1 + 临时 webhook receiver（127.0.0.1:19096）：
+`route.receiver=webhook-test`，`webhook_configs.url=http://127.0.0.1:19096/hook`，
+`send_resolved: true`。`POST /api/v2/alerts` 发送 `NexusLocalAlertmanagerSmoke`
+后，receiver 收到 `status=firing`；再发送带 `endsAt` 的同一告警后收到
+`status=resolved`。这只验证了 Alertmanager 本身的路由/通知格式，不代表仓库的
+`PrometheusRule` 已在真实 Prometheus/Alertmanager 集群加载，也不包含真实
+Slack/PagerDuty/SMTP 凭据；真实 receiver/值班接收仍需部署配置。

@@ -1383,6 +1383,20 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
   新退款 API，自动迁移与双跑对账尚未执行。9.54 中“显式 mapping 表不在代码内”
   的旧描述由本条更新为“mapping 表/端点已在本地代码中，实际迁移未执行”。
 
+### 9.56 第五十四批：本地 Alertmanager 实进程 webhook 路由冒烟（2026-12-22）
+
+- 本地启动 Alertmanager **v0.28.1**（127.0.0.1:19093）+ 临时 Python webhook
+  receiver（127.0.0.1:19096），配置 `route.receiver=webhook-test`、
+  `webhook_configs.url=http://127.0.0.1:19096/hook`、`send_resolved: true`。
+  `POST /api/v2/alerts` 发送 `NexusLocalAlertmanagerSmoke`：HTTP 200；
+  receiver 收到 `status=firing` 的完整 webhook JSON（含 labels/annotations/
+  fingerprint）；再发送带 `endsAt` 的同一告警后收到 `status=resolved`，
+  日志计数 firing=2 / resolved=2（两条请求各产生一次更新）。
+- 这只验证 Alertmanager 本地进程的路由/通知格式；**不代表**仓库
+  `PrometheusRule` 已在真实 Prometheus/Alertmanager 集群加载，真实
+  Slack/PagerDuty/SMTP 凭据与值班接收仍需部署配置。冒烟方法已写入
+  `docs/runbooks/alerts.md`。
+
 ## 10. 本轮收尾时仍存在的发布阻断（不能说“已经全部解决”）
 
 以下不是遗漏的小修，而是仍需要架构/数据模型决策或跨服务改造；本批不能把它们标成完成：
