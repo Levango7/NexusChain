@@ -1339,6 +1339,24 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
   V124 与 V119-V123 仍需部署时由 Flyway 跑过（CI 的 MySQL Flyway 预检与真实部署
   仍是最终验收）。
 
+### 9.54 第五十二批：第 28 轮最终回归与未完成项状态（2026-12-22）
+
+- 本轮最终回归：
+  - `:nexus-settlement:test`：**40 suites / 351 tests / 0 failures / 0 errors / 0 skipped**
+  - `:nexus-gateway:test`：**355 suites / 3164 tests / 0 failures / 0 errors / 0 skipped**
+  - `:nexus-gateway:integrationTest` 指定 `V2ApiIntegrationTest`（**22/22**）与
+    `OrchestratedRefundLedgerSchemaIT`（**1/1**）BUILD SUCCESSFUL
+  - 此前固定版本 `promtool check rules` + `promtool test rules` 已通过 34 条规则
+    （9.42）；工作树在本报告提交前干净，分支
+    `fix/product-audit-20261220` 与远端同步。
+- 本轮新增的可选退款 Ledger posting（9.48）默认关闭；必须由财务签署启用后，
+  才能真正把 `nexus.refund-ledger.enabled` 切到 true 并观察 posting 指标。
+  旧退款链的自动迁移仍未实施，目前只有：non-NEX 早拒绝、关闭开关（410）、
+  排空只读视图、Deprecation/Link 响应头；完整迁移依赖 9.47 决策文档中的
+  显式 mapping 表与旧链排空，不在本轮代码内。
+- **goal 不标记 complete**：旧链真实迁移、退款 Ledger 启用/财务签署、
+  Alertmanager receiver 实配、provider 服务端幂等合同与真实环境部署验收仍未完成。
+
 ## 10. 本轮收尾时仍存在的发布阻断（不能说“已经全部解决”）
 
 以下不是遗漏的小修，而是仍需要架构/数据模型决策或跨服务改造；本批不能把它们标成完成：
