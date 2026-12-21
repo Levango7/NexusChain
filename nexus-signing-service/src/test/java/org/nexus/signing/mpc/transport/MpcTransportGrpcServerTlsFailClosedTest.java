@@ -56,7 +56,7 @@ class MpcTransportGrpcServerTlsFailClosedTest {
 
         IllegalStateException ex = assertThrows(IllegalStateException.class, server::start);
 
-        assertTrue(ex.getMessage().contains("NEX_MPC_TRANSPORT_AUTH_TOKEN"),
+        assertTrue(ex.getMessage().contains("NEXUS_MPC_TRANSPORT_AUTH_TOKEN"),
                 "异常须点名 token 配置项，实际: " + ex.getMessage());
     }
 

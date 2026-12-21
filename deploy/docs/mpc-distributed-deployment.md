@@ -270,7 +270,9 @@ mpc:
 Helm 侧对应 env 键（`deploy/helm/values-prod.yaml`）：
 `NEX_MPC_ENGINE_DISTRIBUTED` / `NEX_MPC_ENGINE_CGGMP_ENABLED` /
 `NEX_MPC_ENGINE_CGGMP_SIGNERS` / `NEX_MPC_ENGINE_TLS_OVERRIDE_AUTHORITY`；
-`NEX_MPC_ENGINE_AUTH_TOKEN` 经 `<chart>-secret`（envFrom）注入，禁止明文入仓。
+`NEX_MPC_ENGINE_AUTH_TOKEN` 经共享 Secret `nexus-secrets`（envFrom）注入
+（`deploy/k8s/00-namespace-config.yml` 已列出该键；与 mpc-engine 的
+`MPC_AUTH_TOKEN` 同值），禁止明文入仓。
 
 ### 6.2 路由逻辑
 

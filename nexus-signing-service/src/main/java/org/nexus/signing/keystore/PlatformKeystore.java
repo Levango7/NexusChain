@@ -68,8 +68,11 @@ public class PlatformKeystore {
                 json = new String(Files.readAllBytes(Paths.get(keystoreJson)));
             } catch (Exception e) {
                 if (requireLoaded) {
-                    throw new IllegalStateException("平台热钱包 keystore 文件读取失败（wallet.keystore.require-loaded=true）："
-                            + keystoreJson + " —— " + e.getClass().getSimpleName() + ": " + e.getMessage(), e);
+                    // 复审 F5：异常消息不得内嵌 keystoreJson 原值（内联 JSON 场景会把
+                    // 加密 keystore blob 带进启动异常/日志），只记长度与形态提示。
+                    throw new IllegalStateException("平台热钱包 keystore 文件读取失败（wallet.keystore.require-loaded=true）：path.len="
+                            + (keystoreJson == null ? -1 : keystoreJson.length())
+                            + " —— " + e.getClass().getSimpleName() + ": " + e.getMessage(), e);
                 }
                 log.error("Failed to read platform keystore file: {}", e.getMessage(), e);
                 return;

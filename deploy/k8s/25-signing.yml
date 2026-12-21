@@ -79,6 +79,16 @@ spec:
               value: "/etc/mpc/certs/node-A/cert.pem"
             - name: NEX_MPC_ENGINE_TLS_CLIENT_KEY
               value: "/etc/mpc/certs/node-A/key.pem"
+            # PR #923 复审#1：transport（P2P）侧 TLS 与 engine 侧同源证书
+            # （client-cert 同时用作 server 证书，见 application.yml mpc.transport.tls 注释）。
+            # 缺失时 use-plaintext=false → MpcTransportGrpcServer fail-closed 拒启动。
+            # auth-token 经 envFrom nexus-secrets 的 NEXUS_MPC_TRANSPORT_AUTH_TOKEN 注入。
+            - name: NEX_MPC_TRANSPORT_TLS_TRUST_CERT
+              value: "/etc/mpc/certs/ca/CA.pem"
+            - name: NEX_MPC_TRANSPORT_TLS_CLIENT_CERT
+              value: "/etc/mpc/certs/node-A/cert.pem"
+            - name: NEX_MPC_TRANSPORT_TLS_CLIENT_KEY
+              value: "/etc/mpc/certs/node-A/key.pem"
           envFrom:
             - configMapRef:
                 name: nexus-config

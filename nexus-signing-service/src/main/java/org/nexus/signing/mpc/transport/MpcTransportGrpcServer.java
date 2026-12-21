@@ -18,6 +18,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 
@@ -239,14 +241,14 @@ public class MpcTransportGrpcServer {
                     tlsTrustCertPath, tlsServerCertPath, tlsServerKeyPath)) {
                 // 2026-12-18（MPC-P1-03 收口）：token 从"仅 WARN"升级为强制。
                 // mTLS 证明"对端是哪张证书"，token 才是"哪个调用方"；prod 此前
-                // NEX_MPC_TRANSPORT_AUTH_TOKEN 从未注入，这个应长期在线的 P2P 口
+                // NEXUS_MPC_TRANSPORT_AUTH_TOKEN 从未注入，这个应长期在线的 P2P 口
                 // 等于只有证书一层。放在 SslContext 构建之前校验，缺 token 时报错
                 // 直指配置项（而不是先报证书文件问题）。
                 if (authToken == null || authToken.isBlank()) {
                     throw new IllegalStateException(
                             "MPC transport gRPC server requires an application auth token when "
                                     + "mpc.transport.use-plaintext=false: set "
-                                    + "mpc.transport.auth-token (env NEX_MPC_TRANSPORT_AUTH_TOKEN). "
+                                    + "mpc.transport.auth-token (env NEXUS_MPC_TRANSPORT_AUTH_TOKEN). "
                                     + "(MPC-P1-03 fail-closed)");
                 }
                 SslContext sslContext = GrpcTlsContextFactory.buildServerSslContext(
@@ -454,9 +456,12 @@ public class MpcTransportGrpcServer {
                 return new ServerCall.Listener<ReqT>() {};
             }
 
-            // 提取并校验 token
+            // 提取并校验 token（复审#3：恒时比较，与 ActuatorPrometheusAuthFilter/
+            // HmacSigner 的 MessageDigest.isEqual 口径一致）
             String providedToken = authHeader.substring(BEARER_PREFIX.length());
-            if (!providedToken.equals(expectedToken)) {
+            if (!MessageDigest.isEqual(
+                    providedToken.getBytes(StandardCharsets.UTF_8),
+                    expectedToken.getBytes(StandardCharsets.UTF_8))) {
                 // token 不匹配（不记录实际 token 值，仅记录失败）
                 log.warn("MPC-P1-03: gRPC request rejected — auth token mismatch "
                         + "(method={})", call.getMethodDescriptor().getFullMethodName());

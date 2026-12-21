@@ -376,4 +376,4 @@ mpc:
     #  调用方身份；prod 此前从未注入该键，等于这个长期在线的 P2P 口只有一层防护）。
     # 生产经 nexus-secrets 注入（deploy/k8s/00-namespace-config.yml 的
     # NEXUS_MPC_TRANSPORT_AUTH_TOKEN），与 mpc-engine 的 MPC_AUTH_TOKEN 用不同取值。
-    auth-token: ${NEX_MPC_TRANSPORT_AUTH_TOKEN:}
+    auth-token: ${NEXUS_MPC_TRANSPORT_AUTH_TOKEN:}

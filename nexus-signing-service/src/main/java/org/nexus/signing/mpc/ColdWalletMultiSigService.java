@@ -326,6 +326,36 @@ public class ColdWalletMultiSigService {
                     "session " + sessionId + " expired before aggregation");
         }
 
+        // 复审#2（PR #923）：终态闸门 + 广播幂等。
+        // · 已成功广播（chainTxHash 已记录）→ 幂等返回原 txHash，不重放聚合/广播；
+        // · COMPLETED/FAILED 终态拒绝重入（资金路径不静默重试，防 SIGNER 凭证在
+        //   5 分钟会话窗口内重放 broadcast 接口反复刷链上提交）。
+        if (ctx.chainTxHash != null) {
+            log.info("Cold-wallet transfer already broadcast, idempotent return: sessionId={}, txHash={}",
+                    sessionId, ctx.chainTxHash);
+            return ctx.chainTxHash;
+        }
+        MpcSigningSession.SessionStatus st = session.getStatus();
+        if (st == MpcSigningSession.SessionStatus.COMPLETED
+                || st == MpcSigningSession.SessionStatus.FAILED) {
+            throw new MpcProtocolException(
+                    MpcProtocolException.Reason.ILLEGAL_STATE,
+                    "session " + sessionId + " in terminal state " + st
+                            + "; broadcast replay rejected (open a new session)");
+        }
+
+        synchronized (session) {
+            // double-check：并发双击时后到者在此看到 chainTxHash 已置位 → 幂等返回
+            if (ctx.chainTxHash != null) {
+                return ctx.chainTxHash;
+            }
+            return doAggregateAndBroadcast(session, ctx);
+        }
+    }
+
+    /** 聚合 + 链上广播的临界区（由 aggregateAndBroadcast 在 synchronized(session) 内调用）。 */
+    private String doAggregateAndBroadcast(MpcSigningSession session, TransferContext ctx) {
+        String sessionId = session.getSessionId();
         MpcWallet wallet = wallets.get(session.getWalletId());
         CggmpMpcCryptoEngine engine = selectActiveEngine();
         boolean realPath = engine != null && wallet != null && wallet.getPublicKey() != null;
@@ -359,10 +389,14 @@ public class ColdWalletMultiSigService {
             String error = broadcastResult == null ? "node rpc returned null"
                     : broadcastResult.has("message") ? broadcastResult.get("message").getAsString()
                     : "unknown node rpc error";
-            session.markFailed(
-                    MpcProtocolException.Reason.ILLEGAL_STATE,
-                    "on-chain broadcast failed: " + error,
-                    null);
+            // 复审#2：真实路径在广播前已 markCompleted，广播失败不得把 COMPLETED
+            // 降级为 FAILED（状态机污染/审计失真）；失败原因记入 ctx.failureReason。
+            if (session.getStatus() != MpcSigningSession.SessionStatus.COMPLETED) {
+                session.markFailed(
+                        MpcProtocolException.Reason.ILLEGAL_STATE,
+                        "on-chain broadcast failed: " + error,
+                        null);
+            }
             ctx.failureReason = error;
             throw new MpcProtocolException(
                     MpcProtocolException.Reason.ILLEGAL_STATE,

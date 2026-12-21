@@ -86,6 +86,11 @@ stringData:
   #  该口按 values-prod 的 NEX_MPC_TRANSPORT_GRPC=true 会长期在线）。
   # 取值勿与 mpc-engine 的 MPC_AUTH_TOKEN 相同——两个入口不应共用一把凭证。
   NEXUS_MPC_TRANSPORT_AUTH_TOKEN: "CHANGE_ME_TRANSPORT_AUTH_TOKEN"
+  # signing-service → mpc-engine 的应用层 Bearer token（PR #923 复审 F2 收口）：
+  # 与 mpc-engine 集群的 MPC_AUTH_TOKEN **同值**；helm 部署经 envFrom 在此注入。
+  # 缺失时 MpcEngineRouter 仅 WARN——signing→engine 的 keygen/sign/refresh 调用
+  # 全部不带 Authorization，只剩 mTLS 一层防护。
+  NEX_MPC_ENGINE_AUTH_TOKEN: "CHANGE_ME_SAME_AS_MPC_AUTH_TOKEN"
   # core 链节点 JWT（L3 复验缺陷 #37：JWTUtil 启动即校验，fail-closed）
   NEXUS_JWT_APP_SECRET: "CHANGE_ME_BASE64_32BYTE_JWT_APP_SECRET"
   # signing-service 平台热钱包 keystore（2026-12-18 prod 部署阻断项：链上出款唯一签名密钥）。

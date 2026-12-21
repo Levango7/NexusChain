@@ -19,6 +19,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -226,6 +228,50 @@ public class ColdWalletMultiSigServiceTest {
         // session 仍处于 CREATED → PENDING
         assertEquals(ColdWalletMultiSigService.TransferStatus.PENDING,
                 service.getSessionStatus(sessionId));
+    }
+
+    @Test
+    public void testAggregateAndBroadcastIdempotentReplayReturnsSameTxHash() {
+        service.registerWallet(newWallet("w1", 3));
+        String sessionId = service.initMultiSigTransfer(
+                "w1", "from", "whitelisted-addr",
+                new BigDecimal("50000"), "NEX", "req",
+                threeOnlineParticipants());
+
+        when(aggregator.aggregate(any(), anyString())).thenReturn("final-sig-hex");
+        JsonObject broadcastResp = new JsonObject();
+        broadcastResp.addProperty("code", 2000);
+        broadcastResp.addProperty("data", "0xtxhash");
+        when(nodeController.sendTransaction(anyString())).thenReturn(broadcastResp);
+
+        assertEquals(service.aggregateAndBroadcast(sessionId), "0xtxhash");
+        // 复审#2：重放 broadcast 不再触发第二次聚合/广播，直接幂等返回原 txHash
+        assertEquals(service.aggregateAndBroadcast(sessionId), "0xtxhash");
+        verify(nodeController, times(1)).sendTransaction(anyString());
+        verify(aggregator, times(1)).aggregate(any(), anyString());
+    }
+
+    @Test
+    public void testAggregateAndBroadcastTerminalStateRejected() {
+        service.registerWallet(newWallet("w1", 3));
+        String sessionId = service.initMultiSigTransfer(
+                "w1", "from", "whitelisted-addr",
+                new BigDecimal("50000"), "NEX", "req",
+                threeOnlineParticipants());
+
+        when(aggregator.aggregate(any(), anyString())).thenReturn("final-sig");
+        JsonObject errResp = new JsonObject();
+        errResp.addProperty("code", 5000);
+        errResp.addProperty("message", "node error");
+        when(nodeController.sendTransaction(anyString())).thenReturn(errResp);
+
+        try {
+            service.aggregateAndBroadcast(sessionId); // 第一次：广播失败 → FAILED 终态
+        } catch (MpcProtocolException expected) {
+            // 预期失败
+        }
+        // 复审#2：FAILED 终态拒绝重入（不复活、不重放，需开新会话）
+        assertThrows(MpcProtocolException.class, () -> service.aggregateAndBroadcast(sessionId));
     }
 
     @Test
