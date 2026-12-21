@@ -14,6 +14,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
@@ -51,6 +52,7 @@ class SourceChainVerifierTest {
         eth.setRpcEndpoint(RPC);
         eth.setContractAddress(BRIDGE_CONTRACT);
         eth.setTargetContractAddress(TARGET_CONTRACT);
+        eth.setNexusTokenAddress(TOKEN);
         eth.setEvmChainId(ETH_CHAIN_ID);
         chainProperties.setEthereum(eth);
 
@@ -202,6 +204,45 @@ class SourceChainVerifierTest {
         verify(reader, never()).fetchReceipt(anyString(), anyString(), anyLong());
     }
 
+    @Test
+    @DisplayName("Locked 事件代币地址与配置不符（假币）-> 拒绝")
+    void lockTokenMismatchRejected() {
+        String fakeToken = "0x9999999999999999999999999999999999999999";
+        when(reader.fetchReceipt(RPC, TX_HASH, 12)).thenReturn(
+                receipt(true, BRIDGE_CONTRACT, 50,
+                        event(BRIDGE_CONTRACT, lockedTopics(USER, fakeToken),
+                                data(words(addressWord(RECIPIENT), amountWord(AMOUNT),
+                                        amountWord(ETH_CHAIN_ID), hashWord())))));
+
+        BridgeException ex = assertThrows(BridgeException.class,
+                () -> verifier.verifyLock(lockRequest(AMOUNT, USER, RECIPIENT)));
+        assertTrue(ex.getMessage().contains("token"),
+                "拒绝信息应指向 token 字段: " + ex.getMessage());
+    }
+
+    @Test
+    @DisplayName("Burned 事件代币地址与配置不符（假币）-> 拒绝")
+    void burnTokenMismatchRejected() {
+        String fakeToken = "0x9999999999999999999999999999999999999999";
+        when(reader.fetchReceipt(RPC, TX_HASH, 12)).thenReturn(
+                receipt(true, TARGET_CONTRACT, 80,
+                        event(TARGET_CONTRACT, burnedTopics(USER, fakeToken),
+                                data(words(addressWord(RECIPIENT), amountWord(AMOUNT))))));
+
+        assertThrows(BridgeException.class,
+                () -> verifier.verifyBurn(burnRequest(AMOUNT, USER, RECIPIENT)));
+    }
+
+    @Test
+    @DisplayName("链未配置 nexus-token-address -> fail-closed 拒绝（不查回执）")
+    void missingTokenConfigRejected() {
+        chainProperties.getEthereum().setNexusTokenAddress("");
+
+        assertThrows(BridgeException.class,
+                () -> verifier.verifyLock(lockRequest(AMOUNT, USER, RECIPIENT)));
+        verify(reader, never()).fetchReceipt(anyString(), anyString(), anyLong());
+    }
+
     // ==================== 构造辅助 ====================
 
     private static LockRequest lockRequest(long amount, String user, String recipient) {
@@ -227,13 +268,21 @@ class SourceChainVerifierTest {
     }
 
     private static List<String> lockedTopics(String locker) {
+        return lockedTopics(locker, TOKEN);
+    }
+
+    private static List<String> lockedTopics(String locker, String token) {
         return List.of(Hash.sha3String(BridgeSourceVerificationProperties.LOCKED_EVENT_SIGNATURE),
-                addressTopic(TOKEN), addressTopic(locker));
+                addressTopic(token), addressTopic(locker));
     }
 
     private static List<String> burnedTopics(String burner) {
+        return burnedTopics(burner, TOKEN);
+    }
+
+    private static List<String> burnedTopics(String burner, String token) {
         return List.of(Hash.sha3String(BridgeSourceVerificationProperties.BURNED_EVENT_SIGNATURE),
-                addressTopic(TOKEN), addressTopic(burner), hashWord());
+                addressTopic(token), addressTopic(burner), hashWord());
     }
 
     private static String data(String... words) {

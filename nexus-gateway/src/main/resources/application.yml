@@ -16,6 +16,10 @@ spring:
   # Running 但 Discovery Client not initialized + Nacos 注册表空）。迁到
   # application.yml 后 main context 可见即装配。bootstrap.yml 已退役。
   profiles:
+    # 未显式设置时默认 dev（本地档）；生产部署必须显式 SPRING_PROFILES_ACTIVE=prod
+    # （helm/compose/k8s 清单均已内置）。安全开关（skip-confirmation、
+    # allow-simulated-execution、settlement.enabled）在 base 默认 fail-closed，
+    # dev/sandbox/test 档才显式放开。
     active: ${SPRING_PROFILES_ACTIVE:dev}
   cloud:
     nacos:

@@ -137,6 +137,8 @@ nexus:
   # === P0：生产禁止 FROZEN 伪签名回退 ===
   # true 仅用于无 MPC 集群的本地/沙箱演示：真实引擎不可用时回退 skeleton 记账。
   # 生产必须 false（默认）：引擎不可用即拒绝签名，而不是产出无法上链的伪签名。
+  # 注意：未显式设置 SPRING_PROFILES_ACTIVE 时默认 dev（dev 档将本开关置 true）；
+  # 生产部署必须显式 SPRING_PROFILES_ACTIVE=prod（helm/compose/k8s 清单均已内置）。
   mpc:
     allow-skeleton: ${NEX_MPC_ALLOW_SKELETON:false}
   # === P2-F1：私钥操作审计日志配置 ===

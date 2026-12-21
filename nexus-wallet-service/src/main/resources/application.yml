@@ -21,6 +21,8 @@ spring:
   application:
     name: nexus-wallet-service
   profiles:
+    # 未显式设置时默认 dev（本地档）；生产部署必须显式 SPRING_PROFILES_ACTIVE=prod
+    # （helm/compose/k8s 清单均已内置）；安全开关在 base 默认 fail-closed。
     active: ${SPRING_PROFILES_ACTIVE:dev}
   # 调度线程池：提现重试/账本巡检/自动归集共用。默认 1 线程时，auto-sweep 的
   # 链上 HTTP（最长 30s）会阻塞对账与提现恢复；固定至少 2。

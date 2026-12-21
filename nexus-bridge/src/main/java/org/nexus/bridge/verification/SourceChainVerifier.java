@@ -54,6 +54,8 @@ public class SourceChainVerifier {
         BridgeChainProperties.Chain chain = requireChain(request.getSourceChainId(), "LOCK");
         String contract = requireContract(chain.getContractAddress(),
                 request.getSourceChainId(), "LOCK");
+        // 代币地址未配置时 fail-fast（不发起 RPC）——事件 token 校验的前置条件。
+        requireTokenAddress(chain, request.getSourceChainId(), "LOCK", request.getSourceTxHash());
         SourceTxReceipt receipt = loadAndCheck(receiptReader, chain, request.getSourceTxHash());
         SourceTxReceipt.SourceEvent event = requireEvent(receipt, contract,
                 properties.getLockEventTopic(), "Locked", request.getSourceTxHash());
@@ -61,6 +63,11 @@ public class SourceChainVerifier {
         List<String> topics = event.topics() == null ? List.of() : event.topics();
         // Locked(address indexed token, address indexed locker, address recipient,
         //        uint256 amount, uint256 targetChainId, bytes32 nonce)
+        // topics[1] = token：必须等于配置的 NEX 代币合约地址。合约层 lock() 接受任意
+        // ERC20 的 transferFrom，不校验 token 则假币 Locked 事件可骗过入账（fail-closed）。
+        requireAddressTopic(topics, 1,
+                requireTokenAddress(chain, request.getSourceChainId(), "LOCK", request.getSourceTxHash()),
+                "token", request.getSourceTxHash());
         requireAddressTopic(topics, 2, request.getUserAddress(), "locker", request.getSourceTxHash());
         String data = normalizeHex(event.data());
         requireWordAddress(data, 0, request.getTargetAddress(), "recipient", request.getSourceTxHash());
@@ -94,6 +101,8 @@ public class SourceChainVerifier {
                 && !chain.getTargetContractAddress().isBlank()
                 ? chain.getTargetContractAddress()
                 : requireContract(chain.getContractAddress(), request.getTargetChainId(), "BURN");
+        // 代币地址未配置时 fail-fast（不发起 RPC）——事件 token 校验的前置条件。
+        requireTokenAddress(chain, request.getTargetChainId(), "BURN", request.getSourceTxHash());
         SourceTxReceipt receipt = loadAndCheck(receiptReader, chain, request.getSourceTxHash());
         SourceTxReceipt.SourceEvent event = requireEvent(receipt, contract,
                 properties.getBurnEventTopic(), "Burned", request.getSourceTxHash());
@@ -101,6 +110,10 @@ public class SourceChainVerifier {
         List<String> topics = event.topics() == null ? List.of() : event.topics();
         // Burned(address indexed token, address indexed burner, address targetRecipient,
         //        uint256 amount, bytes32 indexed nonce)
+        // topics[1] = token：与 LOCK 同理，假币 Burned 不可通过校验（fail-closed）。
+        requireAddressTopic(topics, 1,
+                requireTokenAddress(chain, request.getTargetChainId(), "BURN", request.getSourceTxHash()),
+                "token", request.getSourceTxHash());
         requireAddressTopic(topics, 2, request.getUserAddress(), "burner", request.getSourceTxHash());
         String data = normalizeHex(event.data());
         requireWordAddress(data, 0, request.getTargetAddress(), "targetRecipient",
@@ -202,6 +215,22 @@ public class SourceChainVerifier {
                     op + " 未配置源链桥合约地址，拒绝入账: chainId=" + chainId);
         }
         return contract;
+    }
+
+    /**
+     * Locked/Burned 事件的 topics[1] 是 indexed token 地址（见各事件签名注释）。
+     * 必须与链配置的 NEX 代币合约地址一致；链未配置 nexus-token-address 时
+     * 直接拒绝（fail-closed）——否则任意 ERC20 的 lock/burn 事件都能通过校验。
+     */
+    private static String requireTokenAddress(BridgeChainProperties.Chain chain,
+                                              String chainId, String op, String txHash) {
+        String token = chain.getNexusTokenAddress();
+        if (token == null || token.isBlank()) {
+            throw new BridgeException("SOURCE_TX_TOKEN_UNCONFIGURED",
+                    "链配置缺少 nexus-token-address，无法校验事件代币地址（fail-closed）: "
+                            + "op=" + op + ", chainId=" + chainId + ", txHash=" + txHash);
+        }
+        return token;
     }
 
     private static void requireAddressTopic(List<String> topics, int index,
