@@ -1234,6 +1234,20 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
 - **验证**：`OrchestratedReconciliationServiceTest` **8/8**（新增跨窗口 REFUNDED
   正常不误报、窗口内无退款行但 refundedAmount 漂移必报两例），BUILD SUCCESSFUL。
 
+### 9.47 第四十五批：旧退款链统一与部分退款账本的决策方案（2026-12-22）
+
+- 新增 `docs/decision-refund-unification-and-ledger-2026-12-22.md`，把两项尚需
+  业务/账务签署的架构项写成可拍板方案：
+  - **旧退款链**：列明旧 `PaymentOrder` 无 connectorPaymentId/orchestrated payment
+    映射，不能自动转换；推荐先按 9.43 排空旧链并冻结请求，再通过显式 mapping 表
+    做只读回填/迁移；给出 A/B/C 方案与验收标准。
+  - **部分退款账本**：给出“仅对 SETTLED 且 settlement BOOKED 的 payment 按退款金额
+    写入 `orderId:REFUND:<refundId>:REV` 部分逆分录”的推荐设计、为何不能复用
+    `orderId:REV`、必须同步改造 `DefaultReconciliationService` 的总额/净额口径、
+    先退款后结算/清分失败/负余额/多币种等待确认问题，以及 posting 幂等字段与
+    测试清单。
+- 本轮**未写 Ledger、未自动迁移旧退款**；该文档是决策输入，不是完成声明。
+
 ## 10. 本轮收尾时仍存在的发布阻断（不能说“已经全部解决”）
 
 以下不是遗漏的小修，而是仍需要架构/数据模型决策或跨服务改造；本批不能把它们标成完成：
