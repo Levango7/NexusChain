@@ -1134,6 +1134,27 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
 - **验证**：`ConsortiumConnectorApprovalTest` **7/7**（含新增全额审批推进与
   keyed 部分退款 refresh 用例）、`ConsortiumConnectorTest` **19/19**，BUILD SUCCESSFUL。
 
+### 9.40 第三十八批：16 轮整改收尾全量回归与目标状态（2026-12-22）
+
+- 最终状态：分支 `fix/product-audit-20261220` 最新提交 `c43629ee` 已推送，工作树干净；
+  V121/V122/V123 迁移、`nexus.legacy-refund.enabled` 运维关闭开关、Recovery
+  PrometheusRule + promtool 测试用例与 runbook 均已入库。
+- **Gateway 全量回归**：`:nexus-gateway:test` **351 suites / 3149 tests / 0 failures /
+  0 errors / 0 skipped**，BUILD SUCCESSFUL；`:nexus-gateway:integrationTest --tests
+  org.nexus.gateway.apiversion.V2ApiIntegrationTest` 最终轮再次运行 BUILD SUCCESSFUL。
+  此前针对性验证：退款状态 13/13、退款推进器 8/8、
+  人工退款恢复 4/4、Outbox 8/8、Outbox 持久化 2/2、Callback 7/7、Orchestration
+  Service 43/43、Reconciliation 4/4、Outbox gap repair 2/2、WeChat 38/38、
+  Alipay 33/33、Chain 11/11、ConsortiumConnectorApproval 7/7、
+  ConsortiumConnector 19/19、Adyen 25/25、HttpPsp 22/22、Stripe 26/26、
+  LegacyRefundEndpointSwitch 1/1、ClaimService 6/6。
+- **Prometheus**：提取 13 groups / 34 rules，YAML 解析通过；本机未安装 promtool，
+  `promtool check rules` / `promtool test rules` 需在 CI 或装有 promtool 的环境
+  实跑；Alertmanager receiver/凭据仍需运维配置。
+- **目标未标记 complete**：下列 §10 剩余项（旧退款链迁移、部分退款清分/退款流水、
+  部分渠道幂等合同、Alertmanager 运维路由、部署迁移执行等）仍未解决，不能宣称
+  生产级安全或承载真实资金。
+
 ## 10. 本轮收尾时仍存在的发布阻断（不能说“已经全部解决”）
 
 以下不是遗漏的小修，而是仍需要架构/数据模型决策或跨服务改造；本批不能把它们标成完成：
