@@ -27,6 +27,16 @@ public interface OrchestratedRefundRepository extends JpaRepository<Orchestrated
 
     long countByStatus(String status);
 
+    /**
+     * Cumulative succeeded-refund total for one payment, independent of the
+     * report date window. Used by reconciliation so a payment with partial
+     * refunds on multiple days is compared against its full refundedAmount.
+     */
+    @Query("select coalesce(sum(r.amount), 0) from OrchestratedRefund r "
+            + "where r.paymentId = :paymentId and r.status = :status")
+    Long sumAmountByPaymentIdAndStatus(@Param("paymentId") String paymentId,
+                                       @Param("status") String status);
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select r from OrchestratedRefund r where r.id = :id")
     Optional<OrchestratedRefund> findByIdForUpdate(@Param("id") String id);

@@ -1193,6 +1193,21 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
 - **验证**：`LegacyRefundDrainServiceTest` **2/2**，BUILD SUCCESSFUL；
   `V2ApiIntegrationTest` 随新增 Controller 依赖再次运行 BUILD SUCCESSFUL（Spring 上下文装配正常）。
 
+### 9.44 第四十二批：退款对账跨日累计修复与逐笔退款 CSV 明细（2026-12-22）
+
+- **修复对账误报**：`OrchestratedReconciliationService` 原先把
+  `payment.refundedAmount` 与本报告窗口内成功退款总额比较；当同一 payment 在
+  多天各有部分退款时，次日报告会误报
+  `REFUND_SUCCEEDED_PAYMENT_NOT_REFUNDED`。新增 `OrchestratedRefundRepository
+  .sumAmountByPaymentIdAndStatus`，按 payment 汇总全历史成功退款后再与
+  `refundedAmount` 交叉核对；窗口内失败/处理中退款仍不计入。
+- **逐笔退款明细**：`/api/v1/reconciliation/orchestrated/export` CSV 在 payment
+  行后新增 `# Refund detail` 区块，逐笔输出 refund_id、payment_id、merchant_id、
+  amount、currency、status、connector、connector_refund_id、request_id、
+  created_at、updated_at；仍是只读对账导出，不写记账分录/不修改余额。
+- **验证**：`OrchestratedReconciliationServiceTest` **6/6**（含跨日累计部分退款
+  不误报、退款 CSV 明细断言），BUILD SUCCESSFUL。
+
 ## 10. 本轮收尾时仍存在的发布阻断（不能说“已经全部解决”）
 
 以下不是遗漏的小修，而是仍需要架构/数据模型决策或跨服务改造；本批不能把它们标成完成：
@@ -1246,7 +1261,8 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
    计数；9.31 已为 pending approval/confirmation 与 failed completion outbox 插入 3 条
    AlertEngine 默认阈值规则（9.33 增加 clearing_processing 规则），9.38 又把 4 个
    Recovery Gauge 写入 PrometheusRule 走现有 Alertmanager 路由，但 Alertmanager
-   receiver/凭据与值班接收仍需运维配置；部分退款未写清分/退款对账流水；9.33 起陈旧 PROCESSING 可由推进器
+   receiver/凭据与值班接收仍需运维配置；9.44 已补退款逐笔 CSV 明细并修复跨日
+   累计退款误报，但部分退款仍未写清分/退款 Ledger 冲正流水；9.33 起陈旧 PROCESSING 可由推进器
    查询收口，查询不支持的保留 pending/仍未知的由 ADMIN 在陈旧阈值后人工 resolve；
    旧 `RefundController`/旧 PaymentOrder 路径仍独立，9.31 已把非 NEX 拒绝提前到
    requestRefund（不再先创建/审批），但仍未统一迁移，旧链也不是新部分退款账本的

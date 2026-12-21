@@ -97,6 +97,8 @@ class OrchestratedReconciliationServiceTest {
         booked.setBookingStatus(BookingStatus.BOOKED);
         stub(ps, rs, cs, List.of(booked));
         when(payments.findById("pay_refunded")).thenReturn(java.util.Optional.of(ps.get(2)));
+        when(refunds.sumAmountByPaymentIdAndStatus("pay_refunded", OrchestratedRefund.STATUS_SUCCEEDED))
+                .thenReturn(2000L);
 
         Map<String, Object> summary = service.summarize(100L, date);
 
@@ -125,6 +127,8 @@ class OrchestratedReconciliationServiceTest {
         stub(List.of(p), List.of(refund("pay_one", "rf_bad", 1000, OrchestratedRefund.STATUS_SUCCEEDED)),
                 List.of(clearing("pay_one", 1000, ClearingOrder.OrderStatus.SETTLED)), List.of());
         when(payments.findById("pay_one")).thenReturn(java.util.Optional.of(p));
+        when(refunds.sumAmountByPaymentIdAndStatus("pay_one", OrchestratedRefund.STATUS_SUCCEEDED))
+                .thenReturn(1000L);
 
         Map<String, Object> summary = service.summarize(100L, date);
 
@@ -159,5 +163,42 @@ class OrchestratedReconciliationServiceTest {
         assertTrue(csv.contains("payment_id,status,amount,currency,connector,clearing_status,refund_status,discrepancies"));
         assertTrue(csv.contains("pay_csv,SUCCEEDED,5000,USD,wechat,,,MISSING_CLEARING_ORDER"));
         assertTrue(csv.contains("discrepancyCount=1"));
+    }
+
+    @Test
+    void partialRefundsAcrossReportWindowsCompareAgainstCumulativeTotal() {
+        OrchestratedPayment p = payment("pay_multi", OrchPaymentStatus.SUCCEEDED, 2000);
+        p.setRefundedAmount(1500);
+        stub(List.of(p), List.of(refund("pay_multi", "rf_today", 500,
+                        OrchestratedRefund.STATUS_SUCCEEDED)),
+                List.of(clearing("pay_multi", 2000, ClearingOrder.OrderStatus.SETTLED)), List.of());
+        when(payments.findById("pay_multi")).thenReturn(java.util.Optional.of(p));
+        // An earlier 1000 refund is outside this window; the cumulative
+        // succeeded total must still match payment.refundedAmount.
+        when(refunds.sumAmountByPaymentIdAndStatus("pay_multi", OrchestratedRefund.STATUS_SUCCEEDED))
+                .thenReturn(1500L);
+
+        Map<String, Object> summary = service.summarize(100L, date);
+
+        assertEquals(0, summary.get("discrepancyCount"));
+        assertEquals(1, summary.get("refundSucceededCount"));
+    }
+
+    @Test
+    void exportIncludesPerRefundDetailRows() {
+        OrchestratedPayment p = payment("pay_csv", OrchPaymentStatus.REFUNDED, 2000);
+        OrchestratedRefund r = refund("pay_csv", "rf_csv", 2000, OrchestratedRefund.STATUS_SUCCEEDED);
+        stub(List.of(p), List.of(r),
+                List.of(clearing("pay_csv", 2000, ClearingOrder.OrderStatus.SETTLED)), List.of());
+        when(payments.findById("pay_csv")).thenReturn(java.util.Optional.of(p));
+        when(refunds.sumAmountByPaymentIdAndStatus("pay_csv", OrchestratedRefund.STATUS_SUCCEEDED))
+                .thenReturn(2000L);
+
+        String csv = service.exportCsv(100L, date);
+
+        assertTrue(csv.contains("# Refund detail"));
+        assertTrue(csv.contains("refund_id,payment_id,merchant_id,amount,currency,status,"
+                + "connector,connector_refund_id,request_id,created_at,updated_at"));
+        assertTrue(csv.contains("rf_csv,pay_csv,100,2000,USD,SUCCEEDED,,,"));
     }
 }

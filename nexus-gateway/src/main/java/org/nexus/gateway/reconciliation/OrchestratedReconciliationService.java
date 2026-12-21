@@ -57,7 +57,8 @@ public class OrchestratedReconciliationService {
     private record Row(OrchestratedPayment payment, ClearingOrder clearing,
                        String refundStatuses, List<String> discrepancyCodes) {}
 
-    private record Report(ZoneId zone, LocalDate date, List<Row> rows, Map<String, Object> summary) {}
+    private record Report(ZoneId zone, LocalDate date, List<Row> rows,
+                          List<OrchestratedRefund> refunds, Map<String, Object> summary) {}
 
     @Transactional(readOnly = true)
     public Map<String, Object> summarize(Long merchantId, LocalDate date) {
@@ -85,6 +86,23 @@ public class OrchestratedReconciliationService {
                             ? row.clearing().getStatus().name() : "")).append(',')
                     .append(csv(row.refundStatuses())).append(',')
                     .append(csv(String.join("|", row.discrepancyCodes()))).append('\n');
+        }
+        csv.append("\n# Refund detail\n");
+        csv.append("refund_id,payment_id,merchant_id,amount,currency,status,connector,connector_refund_id,request_id,created_at,updated_at\n");
+        for (OrchestratedRefund refund : report.refunds()) {
+            csv.append(csv(refund.getId())).append(',')
+                    .append(csv(refund.getPaymentId())).append(',')
+                    .append(refund.getMerchantId() == null ? "" : refund.getMerchantId()).append(',')
+                    .append(refund.getAmount()).append(',')
+                    .append(csv(refund.getCurrency())).append(',')
+                    .append(csv(refund.getStatus())).append(',')
+                    .append(csv(refund.getConnectorId())).append(',')
+                    .append(csv(refund.getConnectorRefundId())).append(',')
+                    .append(csv(refund.getRequestId())).append(',')
+                    .append(csv(refund.getCreatedAt() != null
+                            ? DateTimeFormatter.ISO_INSTANT.format(refund.getCreatedAt()) : "")).append(',')
+                    .append(csv(refund.getUpdatedAt() != null
+                            ? DateTimeFormatter.ISO_INSTANT.format(refund.getUpdatedAt()) : "")).append('\n');
         }
         Map<String, Object> s = report.summary();
         csv.append("# Summary: payments=").append(s.get("paymentCount"))
@@ -178,9 +196,12 @@ public class OrchestratedReconciliationService {
         for (Map.Entry<String, Long> entry : succeededRefundByPayment.entrySet()) {
             OrchestratedPayment payment = paymentRepository.findById(entry.getKey()).orElse(null);
             boolean consistent = false;
+            Long cumulativeTotal = refundRepository.sumAmountByPaymentIdAndStatus(
+                    entry.getKey(), OrchestratedRefund.STATUS_SUCCEEDED);
+            long cumulative = cumulativeTotal != null ? cumulativeTotal : entry.getValue();
             if (payment != null) {
                 long recorded = payment.getRefundedAmount();
-                consistent = recorded == entry.getValue()
+                consistent = recorded == cumulative
                         && ((payment.getStatus() == OrchPaymentStatus.REFUNDED
                                 && recorded == payment.getAmount())
                             || (payment.getStatus() == OrchPaymentStatus.SUCCEEDED
@@ -189,7 +210,7 @@ public class OrchestratedReconciliationService {
             if (!consistent) {
                 addDiscrepancy(discrepancies, "REFUND_SUCCEEDED_PAYMENT_NOT_REFUNDED",
                         entry.getKey(),
-                        "SUCCEEDED refunds total " + entry.getValue() + " but payment "
+                        "SUCCEEDED refunds cumulative total " + cumulative + " but payment "
                                 + (payment == null ? "is missing"
                                     : "status=" + payment.getStatus()
                                       + ", refundedAmount=" + payment.getRefundedAmount()));
@@ -252,7 +273,7 @@ public class OrchestratedReconciliationService {
         summary.put("settlementBookedAmount", bookedAmount);
         summary.put("discrepancyCount", discrepancies.size());
         summary.put("discrepancies", discrepancies);
-        return new Report(zone, date, rows, summary);
+        return new Report(zone, date, rows, refunds, summary);
     }
 
     private void addDiscrepancy(List<Map<String, Object>> discrepancies,
