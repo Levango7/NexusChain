@@ -15,6 +15,7 @@ import { api } from "../api/client";
 import type { BlockInfo, TransactionInfo, ChainStatus } from "../types";
 import { ErrorState, Loading } from "../components/ui";
 import { displayErrorMessage } from "../utils/displayError";
+import { formatNumber } from "../utils/format";
 import { formatRelativeTime } from "../utils/time";
 import { useHeadStream } from "../hooks/useHeadStream";
 import { PageHeader } from "../components/layout/PageHeader";
@@ -159,7 +160,11 @@ const HomePage: React.FC = () => {
             <div className="flex items-center gap-4 text-xs text-fg-2">
               <span className="hidden sm:inline">
                 {t("home.height")}:{" "}
-                <span className="text-fg font-mono">{status.latestHeight.toLocaleString()}</span>
+                <span className="text-fg font-mono">
+                  {/* 显式传 i18n.language：裸 toLocaleString() 走运行环境默认 locale，
+                      中文界面可能按 en-US 分组（数字格式与界面语言不一致） */}
+                  {formatNumber(status.latestHeight, i18n.language)}
+                </span>
               </span>
               <span className="flex items-center gap-1" role="status">
                 <span
@@ -238,7 +243,7 @@ const HomePage: React.FC = () => {
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder={t("home.searchPlaceholder")}
             aria-label={t("home.searchAriaLabel")}
-            className="w-full bg-surface border border-border rounded-md px-4 py-3 text-sm text-fg placeholder-muted focus:outline-none focus:border-accent focus:ring-1 focus:ring-accent/30 transition-colors duration-base ease-standard"
+            className="w-full bg-surface border border-border-strong rounded-md px-4 py-3 text-sm text-fg placeholder-muted focus:outline-none focus:border-accent focus:ring-1 focus:ring-accent/30 transition-colors duration-base ease-standard"
           />
           <button
             type="submit"
@@ -275,6 +280,9 @@ const HomePage: React.FC = () => {
               <div className="py-8 flex justify-center">
                 <Loading label={t("common.loading")} />
               </div>
+            )}
+            {!loading && blocks.length === 0 && !error && (
+              <p className="py-6 text-center text-sm text-muted">{t("home.emptyBlocks")}</p>
             )}
             {blocks.map((block) => (
               <div
@@ -318,6 +326,9 @@ const HomePage: React.FC = () => {
               <div className="py-8 flex justify-center">
                 <Loading label={t("common.loading")} />
               </div>
+            )}
+            {!loading && transactions.length === 0 && !error && (
+              <p className="py-6 text-center text-sm text-muted">{t("home.emptyTxs")}</p>
             )}
             {transactions.map((tx) => (
               <div

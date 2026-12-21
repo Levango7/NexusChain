@@ -108,11 +108,15 @@ nodeNet: ${NEX_NODE_NET:localhost:19585}
 # === 平台热钱包 keystore（从 exchange-wallet application.properties 迁移） ===
 # 设置 wallet.keystore.json 为 keystore JSON 内联，或为启动时读取的文件路径。
 # wallet.keystore.password 为 keystore 解密密码。
-# 未设置时，/api/v1/transfers/sign 回退为要求调用方提供 keystore。
+# 未设置时，/api/v1/transfers/sign 与 TCC 签名路径一律 'No signing key available'
+# （调用方自传 keystore 的旧通道已按 P1 安全修复移除，不存在回退）。
 wallet:
   keystore:
     json: ${WALLET_KEYSTORE_JSON:}
     password: ${WALLET_KEYSTORE_PASSWORD:}
+    # 2026-12-18（prod 部署阻断项）：prod 档在 application-prod.yml 置 true，
+    # 未配置 / 读不出 / 解不开 keystore 时启动失败；dev/test 默认 false 仅告警。
+    require-loaded: ${WALLET_KEYSTORE_REQUIRED:false}
 
 # === P1-F1 安全加固：JWT 鉴权配置 ===
 # signing-service 启用 Spring Security + JWT 后，所有 /api/** 端点强制
@@ -130,6 +134,13 @@ nexus:
       # HS256 共享密钥（≥32 字节）。生产环境必须通过 JWT_SECRET 环境变量注入。
       # 未配置时 SecurityConfig 会以 fail-closed 模式启动（所有 /api/** 端点拒绝请求）。
       secret: ${JWT_SECRET:}
+  # === P0：生产禁止 FROZEN 伪签名回退 ===
+  # true 仅用于无 MPC 集群的本地/沙箱演示：真实引擎不可用时回退 skeleton 记账。
+  # 生产必须 false（默认）：引擎不可用即拒绝签名，而不是产出无法上链的伪签名。
+  # 注意：未显式设置 SPRING_PROFILES_ACTIVE 时默认 dev（dev 档将本开关置 true）；
+  # 生产部署必须显式 SPRING_PROFILES_ACTIVE=prod（helm/compose/k8s 清单均已内置）。
+  mpc:
+    allow-skeleton: ${NEX_MPC_ALLOW_SKELETON:false}
   # === P2-F1：私钥操作审计日志配置 ===
   # AuditLogService 将所有涉及私钥访问、签名、MPC 操作的安全事件
   # 写入专用 logger nexus.audit（logback-spring.xml 配置独立 appender
@@ -182,6 +193,12 @@ nexus:
     # NEX_APPROVAL_WHITELIST = 0 命中）：prod 两套拓扑都没设置本变量 ⇒ 审批决策默认全拒。
     # 端点已于 #50 落地，于是"没配"不再只是理论默认值，而是当下会真实发生的 403；
     # 要启用人工审批，运维必须先补这个配置。
+    # === 2026-12-18 #129 修复：新增运行期来源，本变量不再是唯一入口 ===
+    # DB 登记表 signing_approval_approver（Flyway V7）+ ADMIN 端点
+    # POST /api/v1/signing/approvers 现在也能登记审批人；生效清单 = 本配置 ∪ DB 登记表。
+    # 这条路径是为了消掉"改一次名单要改部署资产 + 滚动发布"，且 prod 此前根本没设本变量。
+    # 仍建议在 prod 保留一个写不进 API 的兜底审批人（本配置），避免有人把 DB 名单撤空后
+    # 大额签名被 fail-closed 静默锁死；两个来源都空时启动日志会打独立 WARN（#129）。
     # 示例：approver-whitelist=alice@nexus,bob@nexus,carol@nexus
     approver-whitelist: ${NEX_APPROVAL_WHITELIST:}
     # === 项3：多实例部署 DB 持久化开关 ===
@@ -269,7 +286,8 @@ seata:
 #
 # === MPC-P0-02 修复：mTLS 配置（设计文档 §7.1 R10） ===
 # use-plaintext 默认改为 false（安全）。生产环境必须保持 false 并配置 mTLS。
-# 开发环境可设为 true 跳过 TLS（或保持 false 但不配置 tls.* 路径，会回退到明文并记录警告）。
+# 开发环境必须显式设 use-plaintext=true（application-dev.yml 已设 true）；
+# 缺配置不再"回退明文"，而是拒绝启动（2026-12-18 全面 fail-closed）。
 mpc:
   engine:
     # === P0-1 Task 239: 多端点配置（分散式部署） ===
@@ -298,7 +316,7 @@ mpc:
     # 开发环境可设为 true 跳过 TLS 配置。
     use-plaintext: ${NEX_MPC_ENGINE_PLAINTEXT:false}
     # mTLS 配置（use-plaintext=false 时生效）。PEM 格式证书。
-    # 三个路径都配置时启用 mTLS；任一缺失则回退到明文并记录警告。
+    # 三个路径必须全配；任一缺失则拒绝启动（2026-12-18 起不再回退明文）。
     tls:
       # 信任证书路径（CA 证书或引擎服务端证书），用于验证引擎身份
       trust-cert-path: ${NEX_MPC_ENGINE_TLS_TRUST_CERT:}
@@ -352,3 +370,10 @@ mpc:
       client-cert-path: ${NEX_MPC_TRANSPORT_TLS_CLIENT_CERT:}
       # 本节点私钥路径（PEM，未加密），与 client-cert 配对
       client-key-path: ${NEX_MPC_TRANSPORT_TLS_CLIENT_KEY:}
+    # MPC-P1-03：应用层认证 token（gRPC metadata: Authorization: Bearer <token>）。
+    # use-plaintext=false 时**必填**：缺失则 MpcTransportGrpcServer 拒绝启动
+    # （2026-12-18 由"只记 WARN"升级为 fail-closed——mTLS 证明对端证书，token 才是
+    #  调用方身份；prod 此前从未注入该键，等于这个长期在线的 P2P 口只有一层防护）。
+    # 生产经 nexus-secrets 注入（deploy/k8s/00-namespace-config.yml 的
+    # NEXUS_MPC_TRANSPORT_AUTH_TOKEN），与 mpc-engine 的 MPC_AUTH_TOKEN 用不同取值。
+    auth-token: ${NEXUS_MPC_TRANSPORT_AUTH_TOKEN:}

@@ -16,6 +16,9 @@ spring:
   application:
     name: nexus-bridge
   profiles:
+    # 未显式设置时默认 dev（本地档：source-verification 关闭）。生产部署必须显式
+    # SPRING_PROFILES_ACTIVE=prod —— helm / docker-compose / k8s 清单均已内置，
+    # 裸 `java -jar` 直跑生产属误用，安全开关按 dev 档解释（fail-closed 由 prod 档保证）。
     active: ${SPRING_PROFILES_ACTIVE:dev}
   # === Nacos 服务发现 + 配置中心（2026-09-12 迁移：bootstrap.yml → application.yml） ===
   # Boot 4 + Spring Cloud 2025 下 bootstrap context 默认关闭，bootstrap.yml 的
@@ -155,6 +158,12 @@ nexus:
     large-amount-threshold: 10000000000
     source-chain-id: nexus
     target-chain-id: ethereum
+    # P0：源链入账验证。lock/burn 落库前按 sourceTxHash 拉取源链回执，校验
+    # 交易成功、目标为桥合约、确认数达标、事件（Locked/Burned）参数与请求一致。
+    # 生产必须保持 true（默认）；仅无真实链的本地/沙箱环境允许关闭。
+    source-verification:
+      enabled: ${BRIDGE_SOURCE_VERIFICATION_ENABLED:true}
+      min-confirmations: ${BRIDGE_SOURCE_MIN_CONFIRMATIONS:12}
     # 验证者公钥白名单（Ed25519 X.509 DER 十六进制，条目即签名者 ID）。
     # 2026-08-06 起 MINT/UNLOCK 强制逐签验签：签名者 ID 必须在白名单中，
     # 且签名必须为该公钥对确定性载荷（chainId|txId|amount|targetAddress|timestamp

@@ -56,15 +56,47 @@ kubectl apply -f /tmp/nexus-secrets.yml && rm /tmp/nexus-secrets.yml
 | `NEX_DB_PASSWORD` | MySQL 密码（同时作为内置 MySQL StatefulSet 的 root 口令） | 强随机密码，定期轮换 |
 | `NEX_MASTER_KEY` | 主密钥（AES-256） | **必须 32 字节 BASE64**，用于钱包密钥加密 |
 | `NEX_WEBHOOK_SECRET` | Webhook 回调签名密钥 | 网关与商户共享，强随机字符串 |
+| `NEXUS_MPC_KEK` | signing-service 本地 MPC 份额加密主钥（AES-256-GCM） | **必须 32 字节 BASE64**；`EncryptedFileKeyShareStore` **构造期**校验，缺失即拒绝启动（2026-12-18 实测 `BeanCreationException: MPC KEK not configured`）。与 mpc-engine 的 `MPC_STORAGE_KEY` **不是同一把**。compose 路径经 `.env.prod` 的 `NEXUS_MPC_KEK`，helm 路径经本 Secret（chart `envFrom: nexus-secrets`） |
+| `WALLET_KEYSTORE_JSON` / `WALLET_KEYSTORE_PASSWORD` | signing-service 平台热钱包 keystore（链上出款的唯一签名密钥；JSON 可内联或填容器内文件路径 + 解密口令） | **prod 必填**：缺失时 `/api/v1/transfers/sign`、结算/退款/TCC 出款全部 500 `No signing key available`。`PlatformKeystore` 按 prod 档 fail-closed（2026-12-18）：未配置、文件读不出、口令错均拒绝启动；确实不做链上出款的部署置 `WALLET_KEYSTORE_REQUIRED=false`。值由平台热钱包持有方提供，**不入仓**；compose 路径经 `.env.prod`，helm 路径经本 Secret（chart `envFrom: nexus-secrets`）或 Nacos `nexus-signing-service.yaml` |
+| `NEXUS_MPC_TRANSPORT_AUTH_TOKEN` | signing-service P2P gRPC 传输层 Bearer token | `mpc.transport.use-plaintext=false`（prod 常态）时**必填**：缺失则 `MpcTransportGrpcServer` 拒绝启动（2026-12-18 由 WARN 升级为 fail-closed）。helm 经本 Secret 注入；**勿与 `MPC_AUTH_TOKEN`（engine 侧）复用同一值** |
+| `NEX_MPC_ENGINE_AUTH_TOKEN` | signing-service → mpc-engine 的应用层 Bearer token（gRPC metadata `Authorization: Bearer`） | **与 mpc-engine 集群的 `MPC_AUTH_TOKEN` 同值**（PR #923 复审 F2 收口：此前文档称经 `<chart>-secret` 注入但无模板键，实际缺失时 `MpcEngineRouter` 仅 WARN，signing→engine 的 keygen/sign/refresh 全部不带 Authorization，只剩 mTLS 一层）。helm 经本 Secret（`envFrom: nexus-secrets`）注入；compose 路径在 `.env.prod` 的 `MPC_AUTH_TOKEN`（`:?` fail-closed） |
 | `NACOS_AUTH_TOKEN` | Nacos 3.x 服务端 token 签名密钥（Base64） | **Base64 字符串**；`nacos-ha-statefulset` 启动脚本强制校验非空 |
 | `NACOS_AUTH_IDENTITY_KEY` / `NACOS_AUTH_IDENTITY_VALUE` | Nacos 服务端 identity（服务器间鉴权） | 强随机，三键缺一启动脚本 exit 255 |
 | `NEX_NACOS_USERNAME` / `NEX_NACOS_PASSWORD` | **Nacos 客户端**凭据（应用注册/配置拉取） | L3 预演缺陷 #23：`nacos.core.auth.enabled=true` 后必填，否则应用 401 `User not found` 起不来。服务端用户初始化：空用户表时 `POST /nacos/v3/auth/user/admin`（控制台 API，返回自动生成口令）后填入 |
 | `SPRING_DATA_REDIS_PASSWORD` | Redis requirepass（业务 Pod 经 envFrom 自动获得） | 强随机；须与 `30-infrastructure.yml` 的 Redis 一致 |
 | `NEX_API_KEYS` | API Gateway 商户 API Key 白名单 | 逗号分隔；缺失则 api-gateway 启动即 `PlaceholderResolutionException`（缺陷 #18） |
 
+### 平台热钱包 keystore 派生与交付（2026-12-18）
+
+平台热钱包只有一份 keystore（私钥只在 signing），而 gateway/wallet 需要的是**由它派生**
+的公钥与地址。持有方只需交付「keystore 文件 + 口令」，其余值不要手抄——用离线工具一次性
+派生并自校验（不生成/不轮换密钥、不联网、不落盘、不回显口令）：
+
+```bash
+./gradlew :nexus-sdk:java:platformWalletEnv \
+  --args="--keystore /secure/platform-keystore.json --password-file /secure/password.txt"
+```
+
+输出即为可直接粘贴进 `.env.prod` / `nexus-secrets` 的键值块，覆盖：
+`WALLET_KEYSTORE_JSON`、`WALLET_KEYSTORE_REQUIRED`、`NEX_GATEWAY_PLATFORM_PUBKEY`、
+`NEX_WALLET_PLATFORM_PUBKEY`、`NEX_GATEWAY_REFUND_PLATFORM_ADDRESS`、
+`NEX_WALLET_PLATFORM_ADDRESS`、`NEX_SETTLEMENT_PLATFORM_ADDRESS`
+（`WALLET_KEYSTORE_PASSWORD` 故意留空，由持有方填回）。
+
+> 不要自动生成/轮换平台热钱包：地址由 keystore 派生，换钥 = 资金迁移仪式（板 20261114-2228 §四）。
+> 若希望连公钥都不用下发，可落该板「机制 A：运行时发现」（signing 暴露只读
+> `platform-pubkey`，wallet/gateway 启动期拉取）——属独立排期，不替代本交付口径。
+> dev/staging 没有持有方密钥时，可用同任务的 `--generate --out-keystore <文件>` 自举一套
+> **一次性新地址**（无余额、无历史，输出带 DEV/STAGING ONLY 横幅）；生产禁止用它替换平台钱包。
+
 ## 检查清单
 
 - [ ] 生产集群中 `nexus-secrets` 由上述方案之一注入，非仓库明文
 - [ ] `NEX_MASTER_KEY` 为合法 32 字节 BASE64
+- [ ] `NEXUS_MPC_KEK` 为合法 32 字节 BASE64（缺失则 signing-service 启动失败；compose 路径在 `.env.prod`）
+- [ ] `WALLET_KEYSTORE_JSON` + `WALLET_KEYSTORE_PASSWORD` 已注入且能解出平台热钱包私钥（缺失/口令错则 signing-service 启动失败；compose 路径在 `.env.prod`）
+- [ ] gateway/wallet 的平台公钥与地址由 keystore 派生（`platformWalletEnv` 任务），三处同源、非手抄
+- [ ] `NEXUS_MPC_TRANSPORT_AUTH_TOKEN` 非空且与 `MPC_AUTH_TOKEN` 不同（缺失则 signing-service 启动失败）
+- [ ] `NEX_MPC_ENGINE_AUTH_TOKEN` 已注入且与 mpc-engine 的 `MPC_AUTH_TOKEN` 同值（缺失仅 WARN：signing→engine 调用不带 Authorization）
 - [ ] 轮换 Secret 后已重启相关 Pod
 - [ ] git 历史中无真实凭据（若有，用 `git filter-repo` 清理）

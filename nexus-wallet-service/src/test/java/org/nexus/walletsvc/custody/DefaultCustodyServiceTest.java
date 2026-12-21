@@ -13,6 +13,7 @@ import org.nexus.sdk.wallet.WalletTransactionRequest;
 import org.nexus.sdk.wallet.WalletTransactionResult;
 import org.nexus.sdk.wallet.WithdrawalRequest;
 import org.nexus.walletsvc.approval.WithdrawalApprovalService;
+import org.nexus.walletsvc.approval.WithdrawalNotFoundException;
 import org.nexus.walletsvc.entity.CustodyBalanceEntity;
 import org.nexus.walletsvc.entity.CustodyTransferPendingEntity;
 import org.nexus.walletsvc.entity.CustodyTransferPendingEntity.PendingStatus;
@@ -607,12 +608,12 @@ class DefaultCustodyServiceTest {
 
     @Test
     void withdrawFromCold_approvalNotFoundPropagates() {
-        // 审批服务抛 IllegalArgumentException（approvalId 不存在）→ 透传，余额不变
+        // 审批服务抛 WithdrawalNotFoundException（approvalId 不存在）→ 透传，余额不变
         service.seedBalances(BigDecimal.ZERO, new BigDecimal("1000"));
         when(approvalService.executeApprovedWithdrawal("WD-nonexistent"))
-                .thenThrow(new IllegalArgumentException("withdrawal request not found: WD-nonexistent"));
+                .thenThrow(new WithdrawalNotFoundException("withdrawal request not found: WD-nonexistent"));
 
-        assertThrows(IllegalArgumentException.class,
+        assertThrows(WithdrawalNotFoundException.class,
                 () -> service.withdrawFromCold(COLD_ADDR, new BigDecimal("100"), "WD-nonexistent"));
         assertEquals(0, new BigDecimal("1000").compareTo(service.getColdBalance()));
         assertEquals(0, BigDecimal.ZERO.compareTo(service.getHotBalance()));

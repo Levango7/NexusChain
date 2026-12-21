@@ -40,6 +40,9 @@ class DefaultOnChainExecutionChannelTest {
     void setUp() {
         cfg = new GatewayConfig();
         cfg.getChain().setConfirmations(12);
+        // 2026-12-18：模拟执行改为显式开关（base 默认 false）。本类多数用例的语义是
+        // "sandbox 可见"与"生产分支"，故统一打开；关闭时的拒绝行为见下方两个新用例。
+        cfg.getChain().setAllowSimulatedExecution(true);
     }
 
     private DefaultOnChainExecutionChannel newChannel() {
@@ -119,6 +122,26 @@ class DefaultOnChainExecutionChannelTest {
         TransactionResult result = newChannel().execute(validRequest("r-6"));
         assertTrue(result.isSuccess());
         assertTrue(result.isSimulated());
+    }
+
+    @Test
+    @DisplayName("execute: allow-simulated-execution=false + 公钥缺失 -> 抛错（绝不返回假成功）")
+    void execute_simulatedDisallowed_pubkeyMissing() {
+        cfg.getChain().setAllowSimulatedExecution(false);
+        cfg.getExchangeWallet().setPlatformPubkey("");
+        IllegalStateException ex = assertThrows(IllegalStateException.class,
+                () -> newChannel().execute(validRequest("r-5b")));
+        assertTrue(ex.getMessage().contains("NEX_GATEWAY_PLATFORM_PUBKEY"), ex.getMessage());
+    }
+
+    @Test
+    @DisplayName("execute: allow-simulated-execution=false + skipConfirmation -> 抛错")
+    void execute_simulatedDisallowed_skipConfirm() {
+        cfg.getChain().setAllowSimulatedExecution(false);
+        cfg.getExchangeWallet().setPlatformPubkey("platform-pk");
+        cfg.getChain().setSkipConfirmation(true);
+        assertThrows(IllegalStateException.class,
+                () -> newChannel().execute(validRequest("r-6b")));
     }
 
     @Test

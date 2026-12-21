@@ -717,8 +717,10 @@ jobs:
       # prod compose 结算开关四组合渲染断言（2026-11-06；v2.77.1 P0 热修）。
       # compose 不支持条件插值 ⇒ 「要不要地址」的判定从渲染期移到启动期（守卫）。
       # 本步断言 **渲染后实际值**（不是 grep 源文件字符串）：
-      #   false+无地址 / false+有地址 / true+有效地址 / true+空地址 / 未设置（默认开启）
-      # 前三者必须渲染成功；false 组合不得因缺地址而渲染失败。
+      #   false+无地址 / false+有地址 / true+有效地址 / true+空地址
+      # 前四者必须渲染成功；false 组合不得因缺地址而渲染失败。
+      # NEX_SETTLEMENT_ENABLED 是必填键（${...:?}），未设置时 compose 拒绝渲染
+      # （fail-closed），由下方单独断言验证，不再有「默认开启」。
       - name: compose 结算开关四组合渲染断言
         run: |
           set -euo pipefail
@@ -769,7 +771,6 @@ jobs:
               ('true + 有效地址', {ENABLED: 'true', ADDRESS: 'CISyntheticPlatformAddress'},
                'true', 'CISyntheticPlatformAddress'),
               ('true + 空地址', {ENABLED: 'true', ADDRESS: ''}, 'true', ''),
-              ('未设置（默认开启）', {}, 'true', ''),
           ]
           for label, overrides, want_enabled, want_address in cases:
               m = render(label, overrides)
@@ -777,7 +778,7 @@ jobs:
               got_address = m.get(ADDRESS)
               assert got_enabled is not None, (
                   f"FAIL: compose 组合「{label}」没有渲染出 {ENABLED}——"
-                  "可能有人删了 environment 透传；不写该键等于开启（Spring 默认 true）")
+                  "可能有人删了 environment 透传")
               assert got_enabled.lower() == want_enabled, (
                   f"FAIL: compose 组合「{label}」渲染 {ENABLED}={got_enabled!r}，"
                   f"期望 {want_enabled!r}")
@@ -785,7 +786,21 @@ jobs:
                   f"FAIL: compose 组合「{label}」渲染 {ADDRESS}={got_address!r}，"
                   f"期望 {want_address!r}")
               print(f"  ✓ compose {label}: {ENABLED}={got_enabled!r} {ADDRESS}={got_address!r}")
-          print("  ✓ compose 五组合均渲染成功（false+无地址不因缺地址失败；"
+          # fail-closed：必填键未设置 ⇒ compose 拒绝渲染（不得回落默认开启）
+          env = dict(os.environ)
+          for name in required:
+              if name not in (ENABLED, ADDRESS):
+                  env[name] = 'ci-dummy'
+          env.pop(ENABLED, None)
+          env.pop(ADDRESS, None)
+          proc = subprocess.run(
+              ['docker', 'compose', '-f', COMPOSE, 'config', '--format', 'json'],
+              capture_output=True, text=True, env=env)
+          assert proc.returncode != 0, (
+              "FAIL: 未设置 NEX_SETTLEMENT_ENABLED 时 compose config 仍然成功——"
+              "必填键（${...:?}）被移除，prod fail-closed 语义丢失")
+          print(f"  ✓ compose 未设置: 拒绝渲染（exit {proc.returncode}），fail-closed 保留")
+          print("  ✓ compose 四组合均渲染成功（false+无地址不因缺地址失败；"
                 "true+空地址由启动守卫拒绝，见 nexus-settlement 守卫单测）")
           PYEOF
 

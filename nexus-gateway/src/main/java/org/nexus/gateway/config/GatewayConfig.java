@@ -37,6 +37,15 @@ public class GatewayConfig {
         private int confirmations = 12;
         /** Dev-only: skip real chain confirmation when node is unreachable. */
         private boolean skipConfirmation = false;
+        /**
+         * 是否允许"模拟执行"（返回 SIMULATED- 假哈希并标记 simulated=true）。
+         *
+         * <p>2026-12-18（prod 部署阻断项）：base 默认 false；dev/sandbox/test 档显式
+         * true。为 false 时，platform-pubkey 缺失或 skip-confirmation=true 不再降级为
+         * 模拟成功（那会让结算以假哈希落 SETTLED、退款假成功），而是直接抛
+         * IllegalStateException。</p>
+         */
+        private boolean allowSimulatedExecution = false;
 
         /**
          * 显式 sandbox 模拟开关（默认 false）。
@@ -56,6 +65,10 @@ public class GatewayConfig {
         public void setSkipConfirmation(boolean skipConfirmation) { this.skipConfirmation = skipConfirmation; }
         public boolean isSandboxEnabled() { return sandboxEnabled; }
         public void setSandboxEnabled(boolean sandboxEnabled) { this.sandboxEnabled = sandboxEnabled; }
+        public boolean isAllowSimulatedExecution() { return allowSimulatedExecution; }
+        public void setAllowSimulatedExecution(boolean allowSimulatedExecution) {
+            this.allowSimulatedExecution = allowSimulatedExecution;
+        }
     }
 
     /**

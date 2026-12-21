@@ -87,11 +87,14 @@ export interface TransactionInfo {
  * 地址信息（`GET /api/address/:addr`）。
  *
  * 后端仅返回这三个字段 —— 不包含 `publicKeyHash` / `nonce`。
+ *
+ * `txCount` 为 `null` 表示**节点未能返回该值**（BFF 部分成功降级），
+ * 与「0 笔交易」必须区分渲染，不得当作 0 或空白。
  */
 export interface AccountInfo {
   address: string;
   balance: string;
-  txCount: number;
+  txCount: number | null;
 }
 
 /**

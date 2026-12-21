@@ -7,6 +7,7 @@ import org.nexus.sdk.client.feign.SigningServiceFeignClient;
 import org.nexus.sdk.wallet.WalletUtils;
 import org.nexus.sdk.wallet.WithdrawalRequest;
 import org.nexus.walletsvc.approval.WithdrawalApprovalService;
+import org.nexus.walletsvc.approval.WithdrawalNotFoundException;
 import org.nexus.walletsvc.entity.CustodyBalanceEntity;
 import org.nexus.walletsvc.entity.WhitelistEntryEntity;
 import org.nexus.walletsvc.entity.WithdrawalRequestEntity;
@@ -192,9 +193,9 @@ class WithdrawalServiceIntegrationTest {
     }
 
     @Test
-    @DisplayName("approve: 不存在的 requestId 抛 IllegalArgumentException")
+    @DisplayName("approve: 不存在的 requestId 抛 WithdrawalNotFoundException（404 语义）")
     void approve_nonExistentRequestThrows() {
-        assertThrows(IllegalArgumentException.class,
+        assertThrows(WithdrawalNotFoundException.class,
                 () -> withdrawalApprovalService.approve("WD-nonexistent-000", "approver-1"));
     }
 

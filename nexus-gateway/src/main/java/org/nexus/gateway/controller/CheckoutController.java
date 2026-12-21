@@ -49,7 +49,7 @@ public class CheckoutController {
     /**
      * Generate the payment QR code for the cashier page.
      *
-     * <p>生成放在服务端，收银台不再依赖第三方 JS 二维码库，也不需要把 qrCodeToken
+     * <p>生成放在服务端：收银台不再依赖第三方 JS 二维码库，也不需要把 qrCodeToken
      * 暴露给浏览器——二维码内容由后端直接用订单的 qrCodeToken 组装。</p>
      */
     @GetMapping("/qr")

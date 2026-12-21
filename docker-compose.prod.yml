@@ -69,6 +69,14 @@ services:
       # 40105 "Signature verification unavailable"。与验收脚本 NEX_SIGNING_SECRET
       # 必须同值；sandbox profile 用 application-sandbox.yml 内置值，仅 prod 需显式注入。
       - NEXUS_REQUEST_SIGNING_SECRET=${NEXUS_REQUEST_SIGNING_SECRET:?prod 必需：gateway 请求签名验签密钥（≥32 字节）}
+      # 2026-12-18（prod 部署阻断项，与 #129 同型：配置漏注入=服务起不来）：
+      # VaultKeyManager（@Profile("prod")）构造期校验 NEX_MASTER_KEY（base64 32 字节，
+      # AES-256-GCM），用于商户密钥库（merchant_keypairs）落库前的私钥加密。
+      # 缺失即 IllegalStateException: NEX_MASTER_KEY environment variable must be set
+      # in production → 整个 gateway 启动失败。helm 路径经共享 Secret nexus-secrets
+      # （deploy/k8s/00-namespace-config.yml）已可用，而本 compose 面板此前没有任何
+      # 一处注入它 ⇒ prod 必崩。生成：openssl rand -base64 32（与 NEXUS_MPC_KEK /
+      # MPC_STORAGE_KEY 不同钥匙）。
       - NEX_MASTER_KEY=${NEX_MASTER_KEY:?prod 必需：gateway VaultKeyManager 主密钥（32 字节 BASE64）}
       - NEX_REDIS_PASSWORD=${REDIS_PASSWORD:?prod 必需：gateway Redis 鉴权口令}
       - NEX_CHAIN_RPC_URL=http://nexus-core:19585
@@ -90,6 +98,19 @@ services:
       # 由 prod-prepare 写成 false；生产要开结算时显式改 true 并同时配地址。
       - NEX_SETTLEMENT_ENABLED=${NEX_SETTLEMENT_ENABLED:?prod 必需：true 必须同时配 NEX_SETTLEMENT_PLATFORM_ADDRESS；纯交付/验收环境置 false}
       - NEX_SETTLEMENT_PLATFORM_ADDRESS=${NEX_SETTLEMENT_PLATFORM_ADDRESS:-}
+      # 平台热钱包公钥（signTransfer 的 from，公开信息，与 signing 的
+      # WALLET_KEYSTORE_JSON 同源）。2026-12-18（prod 部署阻断项）：此前本面板
+      # 没有该键的任何注入位，application.yml 里又是字面量 "" ⇒ gateway 恒拿空值，
+      # DefaultOnChainExecutionChannel 无条件进 sandbox 分支：结算返回 SIMULATED-
+      # 假哈希、DefaultClearingEngine 以 isSuccess() 落 SETTLED 并回写假 txHash，
+      # 退款也把假哈希当成功（链上一分未动）。现由 OnChainExecutionModeGuard 启动期
+      # 拦截：公钥缺失 / skip-confirmation=true 直接拒绝启动。
+      - NEX_GATEWAY_PLATFORM_PUBKEY=${NEX_GATEWAY_PLATFORM_PUBKEY:-}
+      # 退款平台热钱包地址（缺省 = 未配置，退款执行前 fail-closed 拒绝）。
+      - NEX_GATEWAY_REFUND_PLATFORM_ADDRESS=${NEX_GATEWAY_REFUND_PLATFORM_ADDRESS:-}
+      # 模拟执行总开关：只允许 dev/sandbox 置 true。prod 置 true 会让结算/退款
+      # 返回 SIMULATED- 假成功（本面板默认 false，且上面守卫依赖它为 false）。
+      - NEX_GATEWAY_ALLOW_SIMULATED_EXECUTION=${NEX_GATEWAY_ALLOW_SIMULATED_EXECUTION:-false}
     healthcheck:
       # 2026-12-10 J4 起栈实测：总 /actuator/health 包含外部 PSP 连接器与
       # Sentinel Dashboard 指示器，隔离环境不可达即 503，阻断依赖方启动。
@@ -213,6 +234,18 @@ services:
       # fail-closed 校验 MPC KEK/MAK（base64 32 字节），compose 此前漏注入。
       - NEXUS_MPC_KEK=${NEXUS_MPC_KEK:?prod 必需：MPC 份额加密 KEK（32 字节 BASE64）}
       - NEXUS_MPC_MAK=${NEXUS_MPC_MAK:?prod 必需：MPC HMAC MAK（32 字节 BASE64）}
+      # 2026-12-18 补（prod 部署阻断项）：平台热钱包 keystore——链上出款的唯一签名密钥。
+      # 缺失后果：TxController#doSignAndBroadcast / SigningTccActionImpl 在 prikey 为空时
+      # 分别返回 500 与抛 TccPrepareException ⇒ /api/v1/transfers/sign、结算、退款、
+      # TCC 出款全部不可用；而旧实现启动只留一行 WARN，面板看起来是"健康"的。
+      # 代码侧（PlatformKeystore@PostConstruct）prod 档已改为 fail-closed：解不出私钥即
+      # 拒绝启动；本 compose 面板此前**没有任何一处**把这些键传进容器（.env.prod 里写了
+      # 也没用），故在此显式透传。
+      # 值来源：由平台热钱包持有方提供，**不入仓**；JSON 可内联或填容器内文件路径。
+      # 确实不做链上出款的部署：置 WALLET_KEYSTORE_REQUIRED=false（仅关闭启动守卫）。
+      - WALLET_KEYSTORE_JSON=${WALLET_KEYSTORE_JSON:-}
+      - WALLET_KEYSTORE_PASSWORD=${WALLET_KEYSTORE_PASSWORD:-}
+      - WALLET_KEYSTORE_REQUIRED=${WALLET_KEYSTORE_REQUIRED:-true}
     volumes:
       - ./mpc-certs/ca/CA.pem:/etc/mpc/certs/ca/CA.pem:ro
       - ./mpc-certs/client-signing/cert.pem:/etc/mpc/certs/client-signing/cert.pem:ro
@@ -274,6 +307,15 @@ services:
       - NEX_DB_URL=jdbc:mysql://mysql:3306/nexus_wallet?useUnicode=true&characterEncoding=utf-8&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
       - NEX_DB_USERNAME=nexus_wallet
       - NEX_DB_PASSWORD=${MYSQL_PASSWORD:?prod 必需：禁止占位默认值}
+      # 平台热钱包（提现发起方，公开信息）：地址 + 完整公钥 hex（与 signing 的
+      # WALLET_KEYSTORE_JSON 同源）。2026-12-18：此前本面板无任何注入位，而代码里
+      # 两项默认空 ⇒ 提现执行前 fail-closed（"not configured"）。地址与公钥必须成对
+      # 注入；A2 开启时公钥缺失同样在执行前拒绝（不回退用地址冒充公钥）。
+      - NEX_WALLET_PLATFORM_ADDRESS=${NEX_WALLET_PLATFORM_ADDRESS:-}
+      - NEX_WALLET_PLATFORM_PUBKEY=${NEX_WALLET_PLATFORM_PUBKEY:-}
+      # A2 业务审批豁免凭据开关（ADR-036）：默认 false = 旧行为；开启前必须先下发
+      # 上面的公钥（k8s-sync-check 有对应硬断言）。
+      - NEXUS_SIGNING_BUSINESS_APPROVAL_ENABLED=${NEXUS_SIGNING_BUSINESS_APPROVAL_ENABLED:-false}
     depends_on:
       nexus-core:
         condition: service_healthy

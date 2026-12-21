@@ -10,7 +10,6 @@ import org.springframework.stereotype.Component;
 import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.util.MultiValueMap;
 import io.github.resilience4j.circuitbreaker.annotation.CircuitBreaker;
-import io.github.resilience4j.retry.annotation.Retry;
 import org.springframework.web.client.RestTemplate;
 
 import java.math.BigDecimal;
@@ -58,8 +57,14 @@ public class HttpSigningServiceClient implements SigningServiceClient {
     }
 
     @Override
+    /**
+     * 签名 + 广播。
+     *
+     * <p><b>禁止自动重试</b>：签名端点自 P0 起在服务端真实广播交易，超时/连接重置
+     * 可能发生在广播之后。自动重试会让同一笔提现用新 nonce 再签一次 = 双花。
+     * 结果不明由上层按 {@code EXECUTION_UNKNOWN} 交人工核对（{@link SigningTransfers}）。</p>
+     */
     @CircuitBreaker(name = "walletService", fallbackMethod = "signTransferFallback")
-    @Retry(name = "walletService")
     public String signTransfer(String fromPubkey, String toPubkeyHash, BigDecimal amount) {
         try {
             String baseUrl = gatewayConfig.getExchangeWallet().getBaseUrl();

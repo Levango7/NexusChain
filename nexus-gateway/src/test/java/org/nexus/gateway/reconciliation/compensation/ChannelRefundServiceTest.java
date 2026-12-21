@@ -101,4 +101,42 @@ class ChannelRefundServiceTest {
                 svc.refundByChannelTransaction("STRIPE", "S1",
                         new BigDecimal("100.00"), new BigDecimal("100.00"), "R1"));
     }
+
+    // === 微信退款状态解析（V3 契约，2026-12-17 修复 fail-open）===
+
+    @Test
+    @DisplayName("微信 V3：status=SUCCESS/PROCESSING 是成功状态")
+    void wechatStatus_successAndProcessing() {
+        assertEquals("SUCCESS", ChannelRefundService.resolveWechatRefundStatus(
+                java.util.Map.of("status", "SUCCESS")));
+        assertEquals("PROCESSING", ChannelRefundService.resolveWechatRefundStatus(
+                java.util.Map.of("status", "PROCESSING")));
+    }
+
+    @Test
+    @DisplayName("微信 V3：CLOSED/ABNORMAL 原样返回（由调用方判非成功）")
+    void wechatStatus_closedReturnedAsIs() {
+        assertEquals("CLOSED", ChannelRefundService.resolveWechatRefundStatus(
+                java.util.Map.of("status", "CLOSED")));
+        assertEquals("ABNORMAL", ChannelRefundService.resolveWechatRefundStatus(
+                java.util.Map.of("status", "ABNORMAL")));
+    }
+
+    @Test
+    @DisplayName("微信：兼容历史 refund_status 字段；两字段并存时以 V3 status 为准")
+    void wechatStatus_legacyFieldCompat() {
+        assertEquals("SUCCESS", ChannelRefundService.resolveWechatRefundStatus(
+                java.util.Map.of("refund_status", "SUCCESS")));
+        assertEquals("CLOSED", ChannelRefundService.resolveWechatRefundStatus(
+                java.util.Map.of("status", "CLOSED", "refund_status", "SUCCESS")));
+    }
+
+    @Test
+    @DisplayName("微信：缺状态字段 → fail-closed（不再默认 SUCCESS）")
+    void wechatStatus_missing_failsClosed() {
+        IllegalStateException ex = assertThrows(IllegalStateException.class,
+                () -> ChannelRefundService.resolveWechatRefundStatus(
+                        java.util.Map.of("refund_id", "R-1")));
+        assertTrue(ex.getMessage().contains("status"), ex.getMessage());
+    }
 }

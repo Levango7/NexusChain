@@ -108,14 +108,20 @@ nexus-signing-service:
     NEX_MPC_ENGINE_TLS_TRUST_CERT: "/etc/mpc/certs/ca/CA.pem"
     NEX_MPC_ENGINE_TLS_CLIENT_CERT: "/etc/mpc/certs/node-A/cert.pem"
     NEX_MPC_ENGINE_TLS_CLIENT_KEY: "/etc/mpc/certs/node-A/key.pem"
+    # PR #923 复审#1：transport（P2P）侧 TLS 与 prod 同口径（staging 才有等价性）；
+    # auth-token 经 <chart>-secret / nexus-secrets 的 NEXUS_MPC_TRANSPORT_AUTH_TOKEN 注入。
+    NEX_MPC_TRANSPORT_TLS_TRUST_CERT: "/etc/mpc/certs/ca/CA.pem"
+    NEX_MPC_TRANSPORT_TLS_CLIENT_CERT: "/etc/mpc/certs/node-A/cert.pem"
+    NEX_MPC_TRANSPORT_TLS_CLIENT_KEY: "/etc/mpc/certs/node-A/key.pem"
     # 与 prod 同值同语义（阈值/签名方集合/超时口径一致，staging 才有等价性）
     NEX_MPC_ENGINE_DISTRIBUTED: "true"
     NEX_MPC_ENGINE_CGGMP_ENABLED: "true"
     NEX_MPC_ENGINE_CGGMP_SIGNERS: "0,1"
     NEX_MPC_ENGINE_CGGMP_DEADLINE_MS: "300000"
     NEX_MPC_ENGINE_TLS_OVERRIDE_AUTHORITY: "localhost"
-    # 另需 NEX_MPC_ENGINE_AUTH_TOKEN（与 mpc-engine 的 MPC_AUTH_TOKEN 同值），
-    # 经 <chart>-secret（envFrom secretRef）注入，禁止明文入仓。"
+    # 另需 NEX_MPC_ENGINE_AUTH_TOKEN（与 mpc-engine 的 MPC_AUTH_TOKEN 同值）：
+    # 走共享 Secret nexus-secrets（deploy/k8s/00-namespace-config.yml 已列出该键，
+    # PR #923 复审 F2 收口；缺失仅 WARN，调用不带 Authorization）。禁止明文入仓。"
   extraVolumes:
     - name: mpc-certs
       secret:

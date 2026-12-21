@@ -7,10 +7,12 @@ import org.nexus.signing.mpc.crypto.AggregateRequest;
 import org.nexus.signing.mpc.crypto.AggregateResponse;
 import org.nexus.signing.mpc.crypto.SignRequest;
 import org.nexus.signing.mpc.crypto.SignResponse;
+import org.nexus.signing.util.NodeRpcStatus;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
@@ -57,6 +59,16 @@ public class ColdWalletMultiSigService {
     /** CGGMP21 路径引擎（唯一真实 MPC 引擎；GG20 退役后无第二实现）。 */
     @Autowired(required = false)
     private CggmpMpcCryptoEngine cggmpEngine;
+
+    /**
+     * 是否允许真实 MPC 引擎不可用时回退 FROZEN skeleton（P0）。
+     *
+     * <p>默认 {@code false}（fail-closed）：生产环境引擎不可用即拒绝签名，
+     * 而不是产出一个无法上链、也无法用组公钥验签的伪签名。
+     * 仅无 MPC 集群的本地/沙箱演示通过 {@code nexus.mpc.allow-skeleton=true} 显式开启。</p>
+     */
+    @Value("${nexus.mpc.allow-skeleton:false}")
+    private boolean allowSkeleton;
 
     @Autowired
     public ColdWalletMultiSigService(MpcSigner signer,
@@ -213,7 +225,19 @@ public class ColdWalletMultiSigService {
             }
         }
 
-        // 回退：FROZEN skeleton
+        // P0：真实引擎不可用时不回退 FROZEN 伪签名（生产 fail-closed）
+        if (!allowSkeleton) {
+            String reason = "真实 MPC 引擎不可用（cggmp-enabled=false 或健康检查失败），"
+                    + "生产禁止 FROZEN 伪签名: sessionId=" + sessionId;
+            session.markFailed(MpcProtocolException.Reason.ILLEGAL_STATE, reason, null);
+            TransferContext ctx = transferContexts.get(sessionId);
+            if (ctx != null) {
+                ctx.failureReason = reason;
+            }
+            throw new MpcProtocolException(MpcProtocolException.Reason.ILLEGAL_STATE, reason);
+        }
+
+        // 回退：FROZEN skeleton（仅沙箱/单测，需显式开启 allow-skeleton）
         try {
             signer.runSigningRounds(session, shares);
             log.info("Participant signing complete for session {} (skeleton mode)", sessionId);
@@ -302,13 +326,54 @@ public class ColdWalletMultiSigService {
                     "session " + sessionId + " expired before aggregation");
         }
 
+        // 复审#2（PR #923）：终态闸门 + 广播幂等。
+        // · 已成功广播（chainTxHash 已记录）→ 幂等返回原 txHash，不重放聚合/广播；
+        // · COMPLETED/FAILED 终态拒绝重入（资金路径不静默重试，防 SIGNER 凭证在
+        //   5 分钟会话窗口内重放 broadcast 接口反复刷链上提交）。
+        if (ctx.chainTxHash != null) {
+            log.info("Cold-wallet transfer already broadcast, idempotent return: sessionId={}, txHash={}",
+                    sessionId, ctx.chainTxHash);
+            return ctx.chainTxHash;
+        }
+        MpcSigningSession.SessionStatus st = session.getStatus();
+        if (st == MpcSigningSession.SessionStatus.COMPLETED
+                || st == MpcSigningSession.SessionStatus.FAILED) {
+            throw new MpcProtocolException(
+                    MpcProtocolException.Reason.ILLEGAL_STATE,
+                    "session " + sessionId + " in terminal state " + st
+                            + "; broadcast replay rejected (open a new session)");
+        }
+
+        synchronized (session) {
+            // double-check：并发双击时后到者在此看到 chainTxHash 已置位 → 幂等返回
+            if (ctx.chainTxHash != null) {
+                return ctx.chainTxHash;
+            }
+            return doAggregateAndBroadcast(session, ctx);
+        }
+    }
+
+    /** 聚合 + 链上广播的临界区（由 aggregateAndBroadcast 在 synchronized(session) 内调用）。 */
+    private String doAggregateAndBroadcast(MpcSigningSession session, TransferContext ctx) {
+        String sessionId = session.getSessionId();
         MpcWallet wallet = wallets.get(session.getWalletId());
-        String jointPublicKeyHex = wallet != null ? wallet.getPublicKey() : "FROZEN-joint-pk";
+        CggmpMpcCryptoEngine engine = selectActiveEngine();
+        boolean realPath = engine != null && wallet != null && wallet.getPublicKey() != null;
+
+        // P0：真实引擎不可用时不回退 FROZEN 伪签名（生产 fail-closed）
+        if (!realPath && !allowSkeleton) {
+            String reason = "真实 MPC 引擎不可用（cggmp-enabled=false 或健康检查失败），"
+                    + "生产禁止 FROZEN 伪签名聚合: sessionId=" + sessionId;
+            session.markFailed(MpcProtocolException.Reason.ILLEGAL_STATE, reason, null);
+            ctx.failureReason = reason;
+            throw new MpcProtocolException(MpcProtocolException.Reason.ILLEGAL_STATE, reason);
+        }
+
+        String jointPublicKeyHex = realPath ? wallet.getPublicKey() : "FROZEN-joint-pk";
 
         String signatureHex;
-        CggmpMpcCryptoEngine engine = selectActiveEngine();
         try {
-            if (engine != null && wallet != null && wallet.getPublicKey() != null) {
+            if (realPath) {
                 signatureHex = runRealMpcAggregate(session, wallet, engine);
                 log.info("Real MPC aggregate complete for session {} (path=CGGMP21)", sessionId);
             } else {
@@ -320,15 +385,18 @@ public class ColdWalletMultiSigService {
         }
 
         JsonObject broadcastResult = nodeController.sendTransaction(signatureHex);
-        if (broadcastResult == null || !broadcastResult.has("code")
-                || broadcastResult.get("code").getAsInt() != 2000) {
+        if (!NodeRpcStatus.isSuccess(broadcastResult)) {
             String error = broadcastResult == null ? "node rpc returned null"
                     : broadcastResult.has("message") ? broadcastResult.get("message").getAsString()
                     : "unknown node rpc error";
-            session.markFailed(
-                    MpcProtocolException.Reason.ILLEGAL_STATE,
-                    "on-chain broadcast failed: " + error,
-                    null);
+            // 复审#2：真实路径在广播前已 markCompleted，广播失败不得把 COMPLETED
+            // 降级为 FAILED（状态机污染/审计失真）；失败原因记入 ctx.failureReason。
+            if (session.getStatus() != MpcSigningSession.SessionStatus.COMPLETED) {
+                session.markFailed(
+                        MpcProtocolException.Reason.ILLEGAL_STATE,
+                        "on-chain broadcast failed: " + error,
+                        null);
+            }
             ctx.failureReason = error;
             throw new MpcProtocolException(
                     MpcProtocolException.Reason.ILLEGAL_STATE,

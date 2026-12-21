@@ -15,11 +15,12 @@ import java.util.concurrent.TimeUnit;
 /**
  * CGGMP21 分散式门限签名生命周期客户端（G 批）。
  *
- * <p>封装 mpc-engine CGGMP21 RPC 面的 11 个调用：</p>
+ * <p>封装 mpc-engine CGGMP21 RPC 面的 13 个调用：</p>
  * <ul>
- *   <li>启动：{@link #startKeygen} / {@link #startAux} / {@link #startSign} /
- *       {@link #assembleShare}</li>
- *   <li>泵动：{@link #pumpKeygen} / {@link #pumpAux} / {@link #pumpSign}</li>
+ *   <li>启动：{@link #startKeygen} / {@link #startAux} / {@link #startRefresh} /
+ *       {@link #startSign} / {@link #assembleShare}</li>
+ *   <li>泵动：{@link #pumpKeygen} / {@link #pumpAux} / {@link #pumpRefresh} /
+ *       {@link #pumpSign}</li>
  *   <li>辅助：{@link #verifySignature} / {@link #status}</li>
  *   <li>relay 池：{@link #publishRelay} / {@link #pullRelay}</li>
  * </ul>
@@ -72,7 +73,7 @@ public final class MpcCggmpClient {
     // ============================================================
 
     /**
-     * 启动 keygen 协议。
+     * 启动 keygen 协议（门限 t-of-n）。
      *
      * @param sessionId      会话 ID
      * @param counter        eid 防重放序号（首次 0，重试单调递增）
@@ -83,6 +84,23 @@ public final class MpcCggmpClient {
      */
     public CgPumpResult startKeygen(
             String sessionId, int counter, int myIndex, int totalParties, int threshold) {
+        return startKeygen(sessionId, counter, myIndex, totalParties, threshold, false);
+    }
+
+    /**
+     * 启动 keygen 协议。
+     *
+     * @param nonThreshold {@code true} = 非门限（n-of-n）keygen——产出的份额
+     *                     （vss_setup=None）**只有这种能被刷新**；此时
+     *                     {@code threshold} 必须等于 {@code totalParties}
+     */
+    public CgPumpResult startKeygen(
+            String sessionId,
+            int counter,
+            int myIndex,
+            int totalParties,
+            int threshold,
+            boolean nonThreshold) {
         validateSessionId(sessionId);
         validatePartyIndex(myIndex, "CgStartKeygen");
 
@@ -92,6 +110,7 @@ public final class MpcCggmpClient {
                 .setMyIndex(myIndex)
                 .setTotalParties(totalParties)
                 .setThreshold(threshold)
+                .setNonThreshold(nonThreshold)
                 .build();
         try {
             MpcCryptoProto.CgPumpResponse resp = stub
@@ -126,6 +145,36 @@ public final class MpcCggmpClient {
         } catch (StatusRuntimeException e) {
             log.error("CgStartAux gRPC failed: session={}, status={}", sessionId, e.getStatus(), e);
             return CgPumpResult.failure("gRPC CgStartAux failed: " + e.getStatus());
+        }
+    }
+
+    /**
+     * 启动 key refresh（份额刷新：公钥不变，份额/aux 重生成）。
+     *
+     * <p>仅支持非门限（n-of-n）份额——门限份额由引擎 fail-closed 拒绝
+     * （cggmp21 0.6.3 上游限制）。</p>
+     */
+    public CgPumpResult startRefresh(
+            String sessionId, int counter, int myIndex, int totalParties) {
+        validateSessionId(sessionId);
+        validatePartyIndex(myIndex, "CgStartRefresh");
+
+        MpcCryptoProto.CgStartRefreshRequest req =
+                MpcCryptoProto.CgStartRefreshRequest.newBuilder()
+                        .setSessionId(sessionId)
+                        .setCounter(counter)
+                        .setMyIndex(myIndex)
+                        .setTotalParties(totalParties)
+                        .build();
+        try {
+            MpcCryptoProto.CgPumpResponse resp = stub
+                    .withDeadlineAfter(deadlineTimeoutMillis, TimeUnit.MILLISECONDS)
+                    .cgStartRefresh(req);
+            return fromProto(resp);
+        } catch (StatusRuntimeException e) {
+            log.error("CgStartRefresh gRPC failed: session={}, status={}",
+                    sessionId, e.getStatus(), e);
+            return CgPumpResult.failure("gRPC CgStartRefresh failed: " + e.getStatus());
         }
     }
 
@@ -193,11 +242,15 @@ public final class MpcCggmpClient {
     // ============================================================
 
     public CgPumpResult pumpKeygen(String sessionId, List<CgRelayMessageDto> incoming) {
-        return pumpGeneric(sessionId, incoming, "CgPumpKeygen", true);
+        return pumpGeneric(sessionId, incoming, PumpPhase.KEYGEN);
     }
 
     public CgPumpResult pumpAux(String sessionId, List<CgRelayMessageDto> incoming) {
-        return pumpGeneric(sessionId, incoming, "CgPumpAux", false);
+        return pumpGeneric(sessionId, incoming, PumpPhase.AUX);
+    }
+
+    public CgPumpResult pumpRefresh(String sessionId, List<CgRelayMessageDto> incoming) {
+        return pumpGeneric(sessionId, incoming, PumpPhase.REFRESH);
     }
 
     public CgSignPumpResult pumpSign(String sessionId, List<CgRelayMessageDto> incoming) {
@@ -220,8 +273,7 @@ public final class MpcCggmpClient {
     private CgPumpResult pumpGeneric(
             String sessionId,
             List<CgRelayMessageDto> incoming,
-            String opName,
-            boolean isKeygen) {
+            PumpPhase phase) {
         validateSessionId(sessionId);
         MpcCryptoProto.CgPumpRequest req = MpcCryptoProto.CgPumpRequest.newBuilder()
                 .setSessionId(sessionId)
@@ -229,19 +281,42 @@ public final class MpcCggmpClient {
                 .build();
         try {
             MpcCryptoProto.CgPumpResponse resp;
-            if (isKeygen) {
-                resp = stub
-                        .withDeadlineAfter(deadlineTimeoutMillis, TimeUnit.MILLISECONDS)
-                        .cgPumpKeygen(req);
-            } else {
-                resp = stub
-                        .withDeadlineAfter(deadlineTimeoutMillis, TimeUnit.MILLISECONDS)
-                        .cgPumpAux(req);
+            switch (phase) {
+                case KEYGEN:
+                    resp = stub
+                            .withDeadlineAfter(deadlineTimeoutMillis, TimeUnit.MILLISECONDS)
+                            .cgPumpKeygen(req);
+                    break;
+                case AUX:
+                    resp = stub
+                            .withDeadlineAfter(deadlineTimeoutMillis, TimeUnit.MILLISECONDS)
+                            .cgPumpAux(req);
+                    break;
+                case REFRESH:
+                default:
+                    resp = stub
+                            .withDeadlineAfter(deadlineTimeoutMillis, TimeUnit.MILLISECONDS)
+                            .cgPumpRefresh(req);
+                    break;
             }
             return fromProto(resp);
         } catch (StatusRuntimeException e) {
-            log.error("{} gRPC failed: session={}, status={}", opName, sessionId, e.getStatus(), e);
-            return CgPumpResult.failure("gRPC " + opName + " failed: " + e.getStatus());
+            log.error("{} gRPC failed: session={}, status={}",
+                    phase.opName, sessionId, e.getStatus(), e);
+            return CgPumpResult.failure("gRPC " + phase.opName + " failed: " + e.getStatus());
+        }
+    }
+
+    /** 泵动阶段（决定调用哪个 CgPump* RPC 与日志名）。 */
+    private enum PumpPhase {
+        KEYGEN("CgPumpKeygen"),
+        AUX("CgPumpAux"),
+        REFRESH("CgPumpRefresh");
+
+        final String opName;
+
+        PumpPhase(String opName) {
+            this.opName = opName;
         }
     }
 

@@ -53,6 +53,10 @@ service MpcCryptoService {
   rpc CgStartAux(CgStartAuxRequest) returns (CgPumpResponse);
   rpc CgPumpAux(CgPumpRequest) returns (CgPumpResponse);
   rpc CgAssembleShare(CgSessionOnly) returns (CgAck);
+  // 份额刷新（key refresh）：公钥不变、私钥份额与 aux 全部重生成。
+  // cggmp21 0.6.3 只支持**非门限**（n-of-n）份额刷新——t<n 份额明确拒绝。
+  rpc CgStartRefresh(CgStartRefreshRequest) returns (CgPumpResponse);
+  rpc CgPumpRefresh(CgPumpRequest) returns (CgPumpResponse);
   rpc CgStartSign(CgStartSignRequest) returns (CgSignPumpResponse);
   rpc CgPumpSign(CgPumpRequest) returns (CgSignPumpResponse);
   rpc CgVerifySignature(CgVerifyRequest) returns (CgVerifyResponse);
@@ -91,6 +95,17 @@ message CgStartKeygenRequest {
   uint32 my_index = 3;       // 0-based 本方索引
   uint32 total_parties = 4;  // n
   uint32 threshold = 5;      // t（签名所需方数）
+  // 非门限（n-of-n）keygen：不调用 set_threshold，产出 vss_setup=None 的份额
+  // ——只有这种份额能被 CgStartRefresh 刷新。t==n 的钱包置 true。
+  bool non_threshold = 6;
+}
+
+message CgStartRefreshRequest {
+  string session_id = 1;
+  // eid 防重放序号（每次刷新执行必须唯一；首次 0，重试单调递增）
+  uint32 counter = 2;
+  uint32 my_index = 3;        // 0-based 本方索引（须与 keygen 时一致）
+  uint32 total_parties = 4;   // n（须与份额 public_shares 长度一致）
 }
 
 message CgStartAuxRequest {

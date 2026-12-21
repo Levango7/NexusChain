@@ -214,6 +214,77 @@ public class MpcColdWalletController {
                         BIZ_OK, "unknown wallet: " + walletId, "")));
     }
 
+    /**
+     * key refresh（份额刷新）：**公钥不变**，n 方私钥份额与 aux 全部重生成。
+     *
+     * <p>适用面（R1 方案）：仅 **n-of-n** 钱包（threshold == n，DKG 走非门限
+     * keygen）。门限钱包（t&lt;n）→ 409 —— cggmp21 0.6.3 的 key refresh 只支持
+     * 非门限份额，门限份额刷新会破坏 f(0)（公钥变化/份额报废），引擎侧亦
+     * fail-closed 拒绝。</p>
+     *
+     * <p>失败语义：未知钱包 → 404；非 n-of-n / 刷新失败 → 409（{@code ILLEGAL_STATE}）；
+     * 集群不可用 → 503。公钥必须与钱包记录逐字节一致——不一致视为失败（不落库）。</p>
+     */
+    @PreAuthorize("hasRole('" + SecurityRoles.ADMIN + "')")
+    @PostMapping("/wallets/{walletId}/refresh")
+    public ResponseEntity<Map<String, Object>> refreshWallet(@PathVariable String walletId) {
+        MpcWallet wallet = walletRepository.findById(walletId).orElse(null);
+        if (wallet == null) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                    .body(envelope(BIZ_OK, "unknown wallet: " + walletId, ""));
+        }
+        coldWalletService.registerWallet(wallet);
+
+        int n = engineParticipants.totalParties();
+        Integer t = wallet.getThreshold();
+        int walletParties = wallet.getParticipants() == null ? 0 : wallet.getParticipants().size();
+        if (t == null || t != n || walletParties != n) {
+            throw new org.nexus.signing.mpc.MpcProtocolException(
+                    org.nexus.signing.mpc.MpcProtocolException.Reason.ILLEGAL_STATE,
+                    "key refresh requires an n-of-n wallet (threshold == engine parties): "
+                            + "wallet threshold=" + t + ", wallet parties=" + walletParties
+                            + ", engine parties=" + n
+                            + " — cggmp21 0.6.3 key refresh does not support t<n shares");
+        }
+        if (!isClusterAvailable()) {
+            log.warn("MPC wallet refresh rejected: engine cluster unavailable (walletId={})", walletId);
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(envelope(
+                    BIZ_UNAVAILABLE,
+                    "MPC engine cluster unavailable — refusing key refresh "
+                            + "(fail-closed; check mpc.engine.cggmp-enabled and engine health)",
+                    ""));
+        }
+        CggmpMpcCryptoEngine engine = cggmpEngineProvider.getIfAvailable();
+        if (engine == null) {
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(envelope(
+                    BIZ_UNAVAILABLE, "CGGMP21 engine bean unavailable", ""));
+        }
+
+        String engineSessionId = CggmpMpcCryptoEngine.walletSessionId(walletId);
+        log.info("MPC wallet refresh start: walletId={}, engineSession={}, n={}, aggPk={}...",
+                walletId, engineSessionId, n, abbreviate(wallet.getPublicKey()));
+        CggmpMpcCryptoEngine.RefreshResult result = engine.refresh(
+                engineSessionId, n, wallet.getPublicKey());
+        if (!result.success()) {
+            throw new org.nexus.signing.mpc.MpcProtocolException(
+                    org.nexus.signing.mpc.MpcProtocolException.Reason.ILLEGAL_STATE,
+                    "key refresh failed: " + result.error());
+        }
+
+        wallet.setStatus(MpcWallet.WalletStatus.ACTIVE);
+        wallet.setLastRotatedAt(LocalDateTime.now());
+        walletRepository.save(wallet);
+        coldWalletService.registerWallet(wallet);
+
+        Map<String, Object> data = walletData(wallet, engineSessionId, false);
+        data.put("refreshed", true);
+        data.put("publicKeyUnchanged", true);
+        data.put("lastRotatedAt", String.valueOf(wallet.getLastRotatedAt()));
+        log.info("MPC wallet refresh done: walletId={}, aggPk={}... (unchanged)",
+                walletId, abbreviate(wallet.getPublicKey()));
+        return ResponseEntity.ok(ok(data));
+    }
+
     // =========================================================================
     // 冷钱包多签转账（init → sign → broadcast）
     // =========================================================================

@@ -248,6 +248,30 @@ class RpcClientTest {
         assertNull(captureHeaders(rt).getFirst("X-Idempotency-Key"));
     }
 
+    @Test
+    @DisplayName("ChainRpcClient.broadcastTransaction: statusCode=2000（节点文档契约）返回 true")
+    void chainBroadcast_statusCodeSuccess() {
+        ChainRpcClient client = new ChainRpcClient(cfg);
+        RestTemplate rt = mock(RestTemplate.class);
+        when(rt.postForEntity(anyString(), any(), eq(Map.class)))
+                .thenReturn(new ResponseEntity<>(Map.of("statusCode", 2000, "data", "txhash"), HttpStatus.OK));
+        setField(client, "restTemplate", rt);
+
+        assertTrue(client.broadcastTransaction("signed-hex"));
+    }
+
+    @Test
+    @DisplayName("ChainRpcClient.broadcastTransaction: 缺状态键返回 false（fail-closed）")
+    void chainBroadcast_noStatusCode() {
+        ChainRpcClient client = new ChainRpcClient(cfg);
+        RestTemplate rt = mock(RestTemplate.class);
+        when(rt.postForEntity(anyString(), any(), eq(Map.class)))
+                .thenReturn(new ResponseEntity<>(Map.of("message", "SUCCESS"), HttpStatus.OK));
+        setField(client, "restTemplate", rt);
+
+        assertFalse(client.broadcastTransaction("signed-hex"));
+    }
+
     // === ConsortiumRpcClient（与 ChainRpcClient 同构，重点验证 consortium 配置路由）===
 
     @Test
@@ -316,6 +340,18 @@ class RpcClientTest {
         RestTemplate rt = mock(RestTemplate.class);
         when(rt.postForEntity(anyString(), any(), eq(Map.class)))
                 .thenReturn(new ResponseEntity<>(Map.of("code", 2000), HttpStatus.OK));
+        setField(client, "restTemplate", rt);
+
+        assertTrue(client.broadcastTransaction("signed-hex"));
+    }
+
+    @Test
+    @DisplayName("ConsortiumRpcClient.broadcastTransaction: statusCode=2000（节点文档契约）返回 true")
+    void consortiumBroadcast_statusCodeSuccess() {
+        ConsortiumRpcClient client = new ConsortiumRpcClient(cfg);
+        RestTemplate rt = mock(RestTemplate.class);
+        when(rt.postForEntity(anyString(), any(), eq(Map.class)))
+                .thenReturn(new ResponseEntity<>(Map.of("statusCode", 2000), HttpStatus.OK));
         setField(client, "restTemplate", rt);
 
         assertTrue(client.broadcastTransaction("signed-hex"));

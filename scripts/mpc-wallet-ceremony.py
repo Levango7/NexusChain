@@ -310,7 +310,13 @@ def main():
             progress("         party %d: has_key_share=%s%s" % (
                 party_idx, hot, "" if hot else "（冷启动；签名时从盘恢复）"))
         progress("--sign-only：跳过 keygen/aux/assemble，直接签名（signers=%s）" % signers)
-        return run_sign_probe(args, session_id, signers, engines, coordinator, progress)
+        # 2026-12-19 修：此前是 `return run_sign_probe(...)`——该函数返回 dict，
+        # sys.exit(dict) 被解释成退出码 1（并把 dict 打到 stderr）：验签通过的成功
+        # 路径也报非零，自动化/CI 会把成功当失败（实测 valid=true 而退出码 1）。
+        result = run_sign_probe(args, session_id, signers, engines, coordinator, progress)
+        if args.json:
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
 
     # ---------- 1. keygen ----------
     progress("[1/4] keygen 启动（t=%d, n=%d）..." % (args.t, args.n))

@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.nexus.signing.controller.NodeController;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.math.BigDecimal;
 import java.util.List;
@@ -18,6 +19,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -42,6 +45,8 @@ public class ColdWalletMultiSigServiceTest {
         approvalPolicy.addToWhitelist("whitelisted-addr");
         service = new ColdWalletMultiSigService(
                 signer, aggregator, approvalPolicy, nodeController);
+        // 单元测试显式开启 skeleton（生产默认 fail-closed，由专门用例覆盖）
+        ReflectionTestUtils.setField(service, "allowSkeleton", true);
     }
 
     private MpcWallet newWallet(String walletId, int threshold) {
@@ -161,6 +166,38 @@ public class ColdWalletMultiSigServiceTest {
         assertNotNull(service.getSessionStatus(sessionId));
     }
 
+    // ==================== 生产 fail-closed（禁止 FROZEN 伪签名） ====================
+
+    @Test
+    public void testParticipantSignRejectsSkeletonByDefault() {
+        ColdWalletMultiSigService production = new ColdWalletMultiSigService(
+                signer, aggregator, approvalPolicy, nodeController);
+        production.registerWallet(newWallet("w1", 3));
+        String sessionId = production.initMultiSigTransfer(
+                "w1", "from", "whitelisted-addr",
+                new BigDecimal("50000"), "NEX", "req",
+                threeOnlineParticipants());
+
+        MpcProtocolException ex = assertThrows(MpcProtocolException.class,
+                () -> production.participantSign(sessionId));
+        assertTrue(ex.getMessage().contains("禁止 FROZEN 伪签名"));
+    }
+
+    @Test
+    public void testAggregateRejectsSkeletonByDefault() {
+        ColdWalletMultiSigService production = new ColdWalletMultiSigService(
+                signer, aggregator, approvalPolicy, nodeController);
+        production.registerWallet(newWallet("w1", 3));
+        String sessionId = production.initMultiSigTransfer(
+                "w1", "from", "whitelisted-addr",
+                new BigDecimal("50000"), "NEX", "req",
+                threeOnlineParticipants());
+
+        MpcProtocolException ex = assertThrows(MpcProtocolException.class,
+                () -> production.aggregateAndBroadcast(sessionId));
+        assertTrue(ex.getMessage().contains("禁止 FROZEN 伪签名"));
+    }
+
     // ==================== aggregateAndBroadcast ====================
 
     @Test
@@ -191,6 +228,50 @@ public class ColdWalletMultiSigServiceTest {
         // session 仍处于 CREATED → PENDING
         assertEquals(ColdWalletMultiSigService.TransferStatus.PENDING,
                 service.getSessionStatus(sessionId));
+    }
+
+    @Test
+    public void testAggregateAndBroadcastIdempotentReplayReturnsSameTxHash() {
+        service.registerWallet(newWallet("w1", 3));
+        String sessionId = service.initMultiSigTransfer(
+                "w1", "from", "whitelisted-addr",
+                new BigDecimal("50000"), "NEX", "req",
+                threeOnlineParticipants());
+
+        when(aggregator.aggregate(any(), anyString())).thenReturn("final-sig-hex");
+        JsonObject broadcastResp = new JsonObject();
+        broadcastResp.addProperty("code", 2000);
+        broadcastResp.addProperty("data", "0xtxhash");
+        when(nodeController.sendTransaction(anyString())).thenReturn(broadcastResp);
+
+        assertEquals(service.aggregateAndBroadcast(sessionId), "0xtxhash");
+        // 复审#2：重放 broadcast 不再触发第二次聚合/广播，直接幂等返回原 txHash
+        assertEquals(service.aggregateAndBroadcast(sessionId), "0xtxhash");
+        verify(nodeController, times(1)).sendTransaction(anyString());
+        verify(aggregator, times(1)).aggregate(any(), anyString());
+    }
+
+    @Test
+    public void testAggregateAndBroadcastTerminalStateRejected() {
+        service.registerWallet(newWallet("w1", 3));
+        String sessionId = service.initMultiSigTransfer(
+                "w1", "from", "whitelisted-addr",
+                new BigDecimal("50000"), "NEX", "req",
+                threeOnlineParticipants());
+
+        when(aggregator.aggregate(any(), anyString())).thenReturn("final-sig");
+        JsonObject errResp = new JsonObject();
+        errResp.addProperty("code", 5000);
+        errResp.addProperty("message", "node error");
+        when(nodeController.sendTransaction(anyString())).thenReturn(errResp);
+
+        try {
+            service.aggregateAndBroadcast(sessionId); // 第一次：广播失败 → FAILED 终态
+        } catch (MpcProtocolException expected) {
+            // 预期失败
+        }
+        // 复审#2：FAILED 终态拒绝重入（不复活、不重放，需开新会话）
+        assertThrows(MpcProtocolException.class, () -> service.aggregateAndBroadcast(sessionId));
     }
 
     @Test

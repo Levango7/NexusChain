@@ -16,6 +16,10 @@ spring:
   # Running 但 Discovery Client not initialized + Nacos 注册表空）。迁到
   # application.yml 后 main context 可见即装配。bootstrap.yml 已退役。
   profiles:
+    # 未显式设置时默认 dev（本地档）；生产部署必须显式 SPRING_PROFILES_ACTIVE=prod
+    # （helm/compose/k8s 清单均已内置）。安全开关（skip-confirmation、
+    # allow-simulated-execution、settlement.enabled）在 base 默认 fail-closed，
+    # dev/sandbox/test 档才显式放开。
     active: ${SPRING_PROFILES_ACTIVE:dev}
   cloud:
     nacos:
@@ -261,6 +265,11 @@ nexus:
     # 绝不靠“公钥为空”隐式伪造 SIMULATED 成功。
     sandbox-enabled: ${NEXUS_CHAIN_SANDBOX_ENABLED:false}
     skip-confirmation: ${NEXUS_CHAIN_SKIP_CONFIRMATION:false}
+    # 2026-12-18（prod 部署阻断项）：模拟执行（SIMULATED- 假哈希）必须显式开启。
+    # base 默认 false；dev(application-dev.yml)/sandbox/test 档显式 true。
+    # 为 false 时，platform-pubkey 缺失或 skip-confirmation=true 会在启动期被
+    # OnChainExecutionModeGuard 拒绝，而不是让结算以假哈希落 SETTLED。
+    allow-simulated-execution: ${NEX_GATEWAY_ALLOW_SIMULATED_EXECUTION:false}
 
   # 链上监控：应用就绪后启动定时采集（默认开启；sandbox 显式关闭）。
   # 采集实现见 GatewayChainMetricsProvider，只上报 core RPC 可验证的指标。
@@ -290,7 +299,11 @@ nexus:
     # Platform (hot-wallet) public key used as the on-chain payer when delegating
     # signing to signing-service. The private key lives ONLY in signing-service's
     # keystore and is never transmitted to the gateway. SET THIS PER DEPLOYMENT.
-    platform-pubkey: ""
+    # 2026-12-18（prod 部署阻断项）：此前是字面量 ""，没有任何 env 注入位 ⇒
+    # prod 无论怎么配都拿不到值，结算/退款一律进 sandbox 分支返回 SIMULATED- 假成功。
+    # 现支持 NEX_GATEWAY_PLATFORM_PUBKEY；与 signing 的 WALLET_KEYSTORE_JSON 必须同源
+    # （同一把平台热钱包），并同时下发给 wallet 的 NEX_WALLET_PLATFORM_PUBKEY。
+    platform-pubkey: ${NEX_GATEWAY_PLATFORM_PUBKEY:}
     # 兼容委托层 ExchangeWalletClient 装配开关（Phase 1 #55 默认禁用，Feign 替代）。
     # 紧急回滚场景（Feign 调用失败率飙升）可置 true 切回 RestTemplate + 硬编码 baseUrl。
     enabled: false

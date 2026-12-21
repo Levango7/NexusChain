@@ -38,6 +38,10 @@ tasks.named('bootJar') {
 }
 
 repositories {
+    // 本地 Maven 仓库：当 composite build（settlement/compliance/analytics/oracle）
+    // 因插件源不可达无法参与构建时，可先把这些模块的 jar 以 2.1.0 坐标安装到
+    // ~/.m2 供本模块编译；完整构建下 composite 的依赖替换优先生效。
+    mavenLocal()
     // SCA / Nacos / Sentinel 制品优先走阿里云镜像（与 signing-service build.gradle 对齐）
     maven { url 'https://maven.aliyun.com/nexus/content/groups/public/' }
     mavenCentral()

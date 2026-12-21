@@ -1,9 +1,18 @@
 package org.nexus.sdk.wallet;
 
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.nexus.keystore.util.JsonUtils;
 import org.nexus.keystore.wallet.Keystore;
+import org.nexus.keystore.wallet.KeystoreAction;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -219,5 +228,68 @@ class WalletUtilsTest {
         WalletUtils w = new WalletUtils();
         int hash = w.hashCode();
         assertTrue(hash == w.hashCode()); // 一致性
+    }
+
+    // === 历史 keystore 读取回归（2026-12-17 全栈演练实证） ===
+    //
+    // 历史落盘格式：crypto 与 crypto.cipherparams 都是字符串化 JSON 文本。
+    // 修复前 WalletUtils/KeystoreAction 的 Jackson/Gson 反序列化会直接失败，
+    // 即 generateKeystore 写出的文件读不回来（signing 报 no_signing_key）。
+
+    /** 把标准嵌套 keystore 改写成历史落盘格式（crypto / cipherparams 字符串化）。 */
+    private static String toLegacyFormat(String nestedJson) {
+        ObjectNode ks = (ObjectNode) JsonUtils.readTree(nestedJson);
+        ObjectNode crypto = ((ObjectNode) ks.get("crypto")).deepCopy();
+        crypto.put("cipherparams", crypto.get("cipherparams").toString());
+        ks.put("crypto", crypto.toString());
+        return ks.toString();
+    }
+
+    @Test
+    void legacyStringifiedKeystore_shouldBeReadableByAllReaders() {
+        String password = "testpass123";
+        String nested = WalletUtils.fromPassword(password).toString();
+        String legacy = toLegacyFormat(nested);
+
+        assertNotEquals(nested, legacy, "测试输入必须是历史字符串化形状");
+        assertTrue(legacy.contains("\"crypto\":\""), "crypto 应为字符串化文本");
+
+        String nestedPrikey = WalletUtils.obtainPrikey(nested, password);
+        String legacyPrikey = WalletUtils.obtainPrikey(legacy, password);
+        assertEquals(64, legacyPrikey.length(), "历史格式必须能解出 64 hex 私钥");
+        assertEquals(nestedPrikey, legacyPrikey);
+        assertEquals(WalletUtils.keystoreToPubkey(nested, password),
+                WalletUtils.keystoreToPubkey(legacy, password));
+        assertEquals(WalletUtils.keystoreToPubkeyHash(nested, password),
+                WalletUtils.keystoreToPubkeyHash(legacy, password));
+        assertEquals(WalletUtils.keystoreToAddress(nested, password),
+                WalletUtils.keystoreToAddress(legacy, password));
+    }
+
+    @Test
+    void keystoreActionUnmarshal_legacyStringified_shouldParseCrypto() {
+        String password = "testpass123";
+        String legacy = toLegacyFormat(WalletUtils.fromPassword(password).toString());
+
+        Keystore ks = KeystoreAction.unmarshal(legacy);
+        assertNotNull(ks, "历史格式必须能被 Gson 路径解析");
+        assertNotNull(ks.crypto, "crypto 必须被还原为对象");
+        assertNotNull(ks.crypto.cipherparams, "cipherparams 必须被还原为对象");
+        assertNotNull(ks.crypto.cipherparams.iv);
+    }
+
+    @Test
+    void generateKeystore_writtenLegacyFile_shouldBeReadable(@TempDir Path dir) throws Exception {
+        String password = "testpass123";
+        String address = WalletUtils.generateKeystore(password, dir.toString());
+        assertFalse(address.isEmpty(), "生成应成功");
+
+        String json = Files.readString(dir.resolve(address));
+        assertTrue(json.contains("\"crypto\":\""), "写侧仍保持历史字符串化格式（字节兼容）");
+
+        assertEquals(64, WalletUtils.obtainPrikey(json, password).length(),
+                "generateKeystore 写出的文件必须能被 obtainPrikey 读回");
+        assertFalse(WalletUtils.keystoreToPubkey(json, password).isEmpty());
+        assertEquals(address, WalletUtils.keystoreToAddress(json, password));
     }
 }

@@ -15,6 +15,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
+import jakarta.annotation.PostConstruct;
+
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -112,10 +114,30 @@ public class CggmpMpcCryptoEngine implements MpcCryptoEngine {
     private final java.util.concurrent.atomic.AtomicInteger signCounter =
             new java.util.concurrent.atomic.AtomicInteger(ThreadLocalRandom.current().nextInt());
 
+    /**
+     * key refresh 执行的 eid 序号（与 {@link #signCounter} 同一理由：刷新也可
+     * 重试——同 session 的每次刷新执行必须唯一 eid）。
+     */
+    private final java.util.concurrent.atomic.AtomicInteger refreshCounter =
+            new java.util.concurrent.atomic.AtomicInteger(ThreadLocalRandom.current().nextInt());
+
     @Autowired
     public CggmpMpcCryptoEngine(ObjectProvider<CggmpClusterSessionDriver> driverProvider) {
         this.driverProvider = Objects.requireNonNull(driverProvider, "driverProvider");
-        log.info("CggmpMpcCryptoEngine initialised: cggmpEnabled={}", cggmpEnabled);
+    }
+
+    /**
+     * 启动日志必须在 {@code @Value} 注入之后。
+     *
+     * <p>2026-12-19 修：原先在构造器里打这条日志——字段注入发生在构造之后，
+     * 于是 prod（{@code NEX_MPC_ENGINE_CGGMP_ENABLED=true}）启动日志恒为
+     * {@code cggmpEnabled=false}，而集群驱动实际已就绪（同一启动日志里
+     * "CGGMP21 cluster driver ready: 3 parties"），排障时极易误判"MPC 未启用"。</p>
+     */
+    @PostConstruct
+    void logInitialised() {
+        log.info("CggmpMpcCryptoEngine initialised: cggmpEnabled={}, signers={}",
+                cggmpEnabled, signersConfig);
     }
 
     public boolean isCggmpEnabled() {
@@ -150,6 +172,10 @@ public class CggmpMpcCryptoEngine implements MpcCryptoEngine {
      * {@link #walletSessionId(String)}），签名阶段复用同值。
      * {@code getTotalParties()} 须与集群端点数一致（fail-closed）。
      * {@code getPartyIndex()} 不参与——驱动方持有全部参与方。</p>
+     *
+     * <p><b>keygen 形态</b>：{@code threshold == totalParties} 时自动走**非门限**
+     * （n-of-n）keygen——这是后续 {@link #refresh} 的唯一可刷新形态；t&lt;n 保持
+     * 门限 keygen（签名只需 t 方在线，但无法刷新）。</p>
      *
      * @return 成功时 {@code publicKey} = 聚合公钥（压缩 SEC1 hex）；
      *         {@code keyShare}/{@code proof} 恒 null（份额驻留引擎进程）
@@ -215,6 +241,55 @@ public class CggmpMpcCryptoEngine implements MpcCryptoEngine {
                 outcome.getRHex().substring(0, Math.min(8, outcome.getRHex().length())),
                 outcome.getSHex().substring(0, Math.min(8, outcome.getSHex().length())));
         return new SignResponse(concat, "", true, "");
+    }
+
+    /**
+     * key refresh（份额刷新）：**公钥不变**，n 方私钥份额与 aux 全部重生成。
+     *
+     * <p>适用面（R1 方案，勿放宽）：仅 **n-of-n** 钱包——DKG 时 {@code t==n}
+     * 走非门限 keygen（引擎侧 {@code non_threshold=true}），其份额
+     * （{@code vss_setup=None}）是 cggmp21 0.6.3 {@code key_refresh} 唯一支持的
+     * 形态。门限钱包（t&lt;n）由引擎 fail-closed 拒绝：Shamir 份额加零和随机量
+     * 会改变 f(0)，刷新等于把份额刷废。</p>
+     *
+     * <p>失败重试：刷新要求 n 方全体参与；中途失败后必须对**全体 n 方**换新
+     * counter 重跑（已刷新方再刷一次数学上仍收敛到同一公钥），不可只重试失败方。</p>
+     *
+     * @param walletSessionId      钱包维度引擎会话 ID（{@link #walletSessionId}）
+     * @param totalParties         n（= 集群端点数）
+     * @param expectedPublicKeyHex 钱包记录的聚合公钥（非空时校验"刷新未改公钥"）
+     */
+    public RefreshResult refresh(
+            String walletSessionId, int totalParties, String expectedPublicKeyHex) {
+        Objects.requireNonNull(walletSessionId, "walletSessionId");
+        CggmpClusterSessionDriver driver = driverOrNull();
+        if (driver == null) {
+            return RefreshResult.failure(DRIVER_UNAVAILABLE);
+        }
+        int counter = refreshCounter.getAndIncrement();
+        log.info("CGGMP21 refresh: session={}, n={}, eidCounter={}",
+                walletSessionId, totalParties, counter);
+        CggmpClusterSessionDriver.SetupOutcome outcome = driver.runRefresh(
+                walletSessionId, counter, totalParties, expectedPublicKeyHex);
+        if (!outcome.isSuccess()) {
+            log.error("CGGMP21 refresh failed: session={}, err={}",
+                    walletSessionId, outcome.getError());
+            return RefreshResult.failure(outcome.getError());
+        }
+        log.info("CGGMP21 refresh done: session={}, aggPk={}",
+                walletSessionId, outcome.getAggregatePublicKeyHex());
+        return RefreshResult.success(outcome.getAggregatePublicKeyHex());
+    }
+
+    /** 刷新结果（成功时公钥 = 刷新前公钥，逐字节一致）。 */
+    public record RefreshResult(boolean success, String error, String publicKeyHex) {
+        static RefreshResult success(String publicKeyHex) {
+            return new RefreshResult(true, "", publicKeyHex);
+        }
+
+        static RefreshResult failure(String error) {
+            return new RefreshResult(false, error == null ? "" : error, null);
+        }
     }
 
     /**

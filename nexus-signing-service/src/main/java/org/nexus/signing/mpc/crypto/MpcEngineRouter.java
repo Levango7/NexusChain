@@ -488,19 +488,29 @@ public class MpcEngineRouter {
         if (usePlaintext) {
             return null;
         }
-        if (GrpcTlsContextFactory.isTlsConfigComplete(
+        if (!GrpcTlsContextFactory.isTlsConfigComplete(
                 tlsTrustCertPath, tlsClientCertPath, tlsClientKeyPath)) {
-            try {
-                return GrpcTlsContextFactory.buildClientSslContext(
-                        tlsTrustCertPath, tlsClientCertPath, tlsClientKeyPath);
-            } catch (Exception e) {
-                log.error("MpcEngineRouter: failed to build mTLS SslContext: {}", e.getMessage(), e);
-                return null;
-            }
-        } else {
-            log.error("MpcEngineRouter: use-plaintext=false but TLS config incomplete "
-                    + "(trust-cert-path/client-cert-path/client-key-path all required)");
-            return null;
+            // 2026-12-18 fail-closed：原实现只打 ERROR 然后以明文建 channel
+            // （日志原文 "use-plaintext=false but TLS config incomplete"）——
+            // 一次漏配就让 signing → engine 的份额调用走明文。这里与
+            // MpcTransportGrpcServer / GrpcMpcTransportStub 同口径：拒绝启动。
+            // dev/测试没有引擎 TLS，需显式 mpc.engine.use-plaintext=true。
+            throw new IllegalStateException(
+                    "MpcEngineRouter: refuses to connect in PLAINTEXT: "
+                            + "mpc.engine.use-plaintext=false but TLS config is incomplete "
+                            + "(mpc.engine.tls.trust-cert-path / client-cert-path / "
+                            + "client-key-path all required). Set complete TLS config, or "
+                            + "explicitly set mpc.engine.use-plaintext=true for development "
+                            + "only. (MPC-P0 fail-closed)");
+        }
+        try {
+            return GrpcTlsContextFactory.buildClientSslContext(
+                    tlsTrustCertPath, tlsClientCertPath, tlsClientKeyPath);
+        } catch (Exception e) {
+            // 证书解析失败同样拒绝启动：回退明文等于把"证书坏了"降级成明文调用
+            throw new IllegalStateException(
+                    "MpcEngineRouter: failed to build mTLS SslContext, refusing to fall back "
+                            + "to PLAINTEXT: " + e.getMessage(), e);
         }
     }
 

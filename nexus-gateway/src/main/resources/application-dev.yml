@@ -101,6 +101,9 @@ seata:
 nexus:
   chain:
     skip-confirmation: true
+    # 2026-12-18：模拟执行改为显式开关（base 默认 false）。dev 无链节点，
+    # 保留 SIMULATED- 语义（结算 dev 已关闭，退款/联调用）。
+    allow-simulated-execution: true
   consortium:
     skip-confirmation: true
   # 3DS（2026-11-08 审计修复 B2）：base 已改为默认 false，dev 显式打开模拟挑战，

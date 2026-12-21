@@ -46,8 +46,10 @@ use sha2_010::Sha256 as CgSha;
 
 // 协议 tag（eid 构造规范的第一段）。
 pub const PROTO_KEYGEN: &[u8] = b"nexus-cg-keygen";
+pub const PROTO_KEYGEN_NT: &[u8] = b"nexus-cg-keygen-nt";
 pub const PROTO_AUX: &[u8] = b"nexus-cg-aux";
 pub const PROTO_SIGN: &[u8] = b"nexus-cg-sign";
+pub const PROTO_REFRESH: &[u8] = b"nexus-cg-refresh";
 
 /// 按 eid 构造规范生成执行 ID。
 ///
@@ -325,6 +327,53 @@ pub fn keygen_state_machine(
         .into_state_machine(Box::leak(Box::new(cggmp21_keygen_rng())))
 }
 
+/// 构造**非门限**（n-of-n）keygen 状态机（0-based 索引）。
+///
+/// 与 [`keygen_state_machine`] 的唯一区别：不调用 `set_threshold`。产出的
+/// `IncompleteKeyShare` 带 `vss_setup = None`（key-share 0.6 以此区分
+/// 非门限份额），min_signers 恒为 n——**这是 `key_refresh` 唯一接受的形态**
+/// （cggmp21 0.6.3 上游明确 "Doesn't work with general-threshold key shares"：
+/// 门限份额是 Shamir 分享，加零和随机量会改变 f(0)，刷新会直接毁掉密钥）。
+///
+/// eid 用独立 tag（`PROTO_KEYGEN_NT`）——与门限 keygen 不会互相重放。
+pub fn keygen_nt_state_machine(
+    session_id: &str,
+    counter: u32,
+    i: u16,
+    n: u16,
+) -> impl cggmp21::round_based::state_machine::StateMachine<
+    Output = Result<IncompleteKeyShare<Secp256k1>, cggmp21::KeygenError>,
+    Msg = cggmp21::keygen::NonThresholdMsg<Secp256k1, SecurityLevel128, CgSha>,
+> + 'static {
+    let eid = execution_id(PROTO_KEYGEN_NT, session_id, counter);
+    cggmp21::keygen::<Secp256k1>(eid, i, n)
+        .into_state_machine(Box::leak(Box::new(cggmp21_keygen_rng())))
+}
+
+/// 构造 key refresh 状态机（公钥不变，份额/aux 全部重生成）。
+///
+/// - 输入是**已合成的完整份额**（`AnyKeyShare` 对 `KeyShare` 有 blanket impl）；
+/// - 输入份额必须是**非门限**份额（`vss_setup = None`）——调用方（驱动层）
+///   负责前置校验并 fail-closed 拒绝门限份额（本函数不做语义判断）；
+/// - `PregeneratedPrimes` 是新的 Paillier 安全素数对（重操作，每方 ~秒级到分钟级），
+///   与 aux_info_gen 同源生成器；
+/// - 产物直接是 `KeyShare`（含新 aux），无需再 assemble。
+pub fn refresh_state_machine<'a>(
+    session_id: &str,
+    counter: u32,
+    key_share: &'a KeyShare<Secp256k1>,
+) -> impl cggmp21::round_based::state_machine::StateMachine<
+    Output = Result<KeyShare<Secp256k1>, cggmp21::KeyRefreshError>,
+    Msg = cggmp21::key_refresh::NonThresholdMsg<Secp256k1, CgSha, SecurityLevel128>,
+> + 'a {
+    let eid = execution_id(PROTO_REFRESH, session_id, counter);
+    let primes = cggmp21::key_refresh::PregeneratedPrimes::<SecurityLevel128>::generate(
+        &mut cggmp21_keygen_rng(),
+    );
+    cggmp21::key_refresh::<Secp256k1, SecurityLevel128>(eid, key_share, primes)
+        .into_state_machine(Box::leak(Box::new(cggmp21_keygen_rng())))
+}
+
 /// 构造 aux_info_gen 状态机（DKG 前置：Paillier 辅助数据）。
 ///
 /// `PregeneratedPrimes` 是安全素数对（重操作）——生产建议预生成并 serde
@@ -415,8 +464,12 @@ fn cggmp21_keygen_rng() -> rand_core::OsRng {
 
 /// CGGMP21 keygen 消息类型别名（协议固定三参数）。
 pub type CgKeygenMsg = cggmp21::keygen::ThresholdMsg<Secp256k1, SecurityLevel128, CgSha>;
+/// CGGMP21 **非门限** keygen 消息类型别名（n-of-n；与门限消息是不同类型）。
+pub type CgKeygenNtMsg = cggmp21::keygen::NonThresholdMsg<Secp256k1, SecurityLevel128, CgSha>;
 /// CGGMP21 aux_info 消息类型别名。
 pub type CgAuxMsg = cggmp21::key_refresh::AuxOnlyMsg<CgSha, SecurityLevel128>;
+/// CGGMP21 key refresh 消息类型别名（注意泛型顺序 E, D, L——与 keygen 的 E, L, D 不同）。
+pub type CgRefreshMsg = cggmp21::key_refresh::NonThresholdMsg<Secp256k1, CgSha, SecurityLevel128>;
 /// CGGMP21 sign 消息类型别名。
 pub type CgSignMsg = cggmp21::signing::msg::Msg<Secp256k1, CgSha>;
 
@@ -427,11 +480,25 @@ pub type DynKeygenSm = Box<
             Msg = CgKeygenMsg,
         > + 'static,
 >;
+/// 非门限 keygen 状态机对象。
+pub type DynKeygenNtSm = Box<
+    dyn CgStateMachine<
+            Output = Result<IncompleteKeyShare<Secp256k1>, cggmp21::KeygenError>,
+            Msg = CgKeygenNtMsg,
+        > + 'static,
+>;
 /// aux_info 状态机对象。
 pub type DynAuxSm = Box<
     dyn CgStateMachine<
             Output = Result<AuxInfo<SecurityLevel128>, cggmp21::KeyRefreshError>,
             Msg = CgAuxMsg,
+        > + 'static,
+>;
+/// key refresh 状态机对象（份额在构造时 leak 成 'static）。
+pub type DynRefreshSm = Box<
+    dyn CgStateMachine<
+            Output = Result<KeyShare<Secp256k1>, cggmp21::KeyRefreshError>,
+            Msg = CgRefreshMsg,
         > + 'static,
 >;
 /// sign 状态机对象（`'static`——share/signers 构造时 leak）。
@@ -453,10 +520,18 @@ pub struct CgRegistry {
 /// 重复 sign 会累积泄漏（每 session ~KB 级；registry 化回收留后续批次）。
 #[derive(Default)]
 pub struct CgSession {
-    /// keygen 状态机（一旦完成即取走产物，置 None 释放）
+    /// keygen 状态机（门限 t<n；一旦完成即取走产物，置 None 释放）
     pub keygen_state: Option<DynKeygenSm>,
+    /// 非门限（n-of-n）keygen 状态机——与 keygen_state 互斥（同一 session 只有
+    /// 一种 keygen 形态，驱动层按 CgStartKeygen.non_threshold 选择）
+    pub keygen_nt_state: Option<DynKeygenNtSm>,
     /// aux_info 状态机（同上）
     pub aux_state: Option<DynAuxSm>,
+    /// key refresh 状态机（份额刷新；完成即取走新 KeyShare）
+    pub refresh_state: Option<DynRefreshSm>,
+    /// 当前 refresh 状态机的 eid 序号——用于区分"同 counter 的传输重试"
+    /// （幂等返回）与"新一次刷新执行"（重建状态机）
+    pub refresh_counter: Option<u32>,
     /// sign 状态机（'static 借用已 leak 的 share/signers）
     pub sign_state: Option<DynSignSm>,
     /// keygen 产出（本方 IncompleteKeyShare）

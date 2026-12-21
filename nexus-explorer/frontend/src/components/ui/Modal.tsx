@@ -154,7 +154,7 @@ export const Modal: React.FC<ModalProps> = ({
       <div
         ref={dialogRef}
         tabIndex={-1}
-        className={`relative w-full ${maxWidth} bg-surface border border-border rounded-lg shadow-raised focus:outline-none`}
+        className={`relative w-full ${maxWidth} max-h-[calc(100dvh-2rem)] flex flex-col bg-surface border border-border rounded-lg shadow-raised focus:outline-none`}
       >
         <div className="flex items-center justify-between px-5 py-3.5 border-b border-border-soft">
           {title && (
@@ -171,7 +171,8 @@ export const Modal: React.FC<ModalProps> = ({
             <X size={16} />
           </button>
         </div>
-        <div className="px-5 py-4">{children}</div>
+        {/* 内容区限高滚动，footer 保持可见（小屏 320×568 可操作确认/取消） */}
+        <div className="px-5 py-4 overflow-y-auto min-h-0 flex-1">{children}</div>
         {footer && (
           <div className="px-5 py-3.5 border-t border-border-soft flex items-center justify-end gap-2">
             {footer}

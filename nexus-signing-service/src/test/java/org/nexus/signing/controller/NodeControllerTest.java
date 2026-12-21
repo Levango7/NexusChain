@@ -28,7 +28,8 @@ public class NodeControllerTest {
 
     @BeforeEach
     public void setUp() throws Exception {
-        controller = new NodeController();
+        // token 未配置 → tokenOrNull()=null，本测试只验证连接失败路径
+        controller = new NodeController(new org.nexus.signing.node.NodeAuthTokenProvider());
         // 设置 ip 为不可达地址，HttpRequestUtil 会捕获异常并返回错误 JSON
         setField("ip", "localhost:1");
     }

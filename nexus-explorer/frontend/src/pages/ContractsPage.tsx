@@ -89,7 +89,7 @@ const ContractsPage: React.FC = () => {
               className="block bg-surface border border-border rounded-lg px-4 py-3 hover:border-accent hover:bg-surface-2 transition-colors duration-base ease-standard focus:outline-none focus-visible:shadow-focus"
             >
               <div className="flex items-center justify-between gap-3">
-                <span className="text-accent font-mono text-sm truncate">
+                <span className="text-accent font-mono text-sm truncate min-w-0">
                   {orDash(contract.address)}
                 </span>
                 <span className="text-xs text-muted shrink-0">
@@ -97,11 +97,11 @@ const ContractsPage: React.FC = () => {
                 </span>
               </div>
               <div className="flex items-center justify-between gap-3 mt-1">
-                <span className="text-xs text-muted truncate">
+                <span className="text-xs text-muted truncate min-w-0">
                   {t("contracts.creator")}:{" "}
                   <span className="font-mono">{orDash(contract.creator)}</span>
                 </span>
-                <span className="text-xs text-muted font-mono truncate max-w-[45%]">
+                <span className="text-xs text-muted font-mono truncate max-w-[45%] min-w-0">
                   {orDash(contract.codeHash)}
                 </span>
               </div>
