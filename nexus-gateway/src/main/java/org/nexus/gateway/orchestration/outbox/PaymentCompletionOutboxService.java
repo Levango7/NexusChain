@@ -2,6 +2,7 @@ package org.nexus.gateway.orchestration.outbox;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import org.nexus.gateway.orchestration.model.OrchPaymentStatus;
 import org.nexus.gateway.orchestration.model.OrchestratedPayment;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -78,6 +79,48 @@ public class PaymentCompletionOutboxService {
     }
 
     /**
+     * Must be called inside the same transaction as a non-SUCCEEDED payment
+     * status change. Persists a snapshot keyed by paymentId + status, so the
+     * status webhook survives a crash after commit and late transitions cannot
+     * rewrite the event being retried. SUCCEEDED is owned by the completion
+     * outbox ({@link #enqueue(OrchestratedPayment)}).
+     */
+    @Transactional(propagation = Propagation.REQUIRED)
+    public void enqueueStatusWebhook(OrchestratedPayment payment) {
+        if (payment == null || payment.getId() == null || payment.getStatus() == null
+                || payment.getStatus() == OrchPaymentStatus.SUCCEEDED
+                || payment.getNotifyUrl() == null || payment.getNotifyUrl().isBlank()) {
+            return;
+        }
+        PaymentStatusWebhookPayload payload = new PaymentStatusWebhookPayload();
+        payload.orchestrationPaymentId = payment.getId();
+        payload.merchantId = payment.getMerchantId();
+        payload.notifyUrl = payment.getNotifyUrl();
+        payload.status = payment.getStatus().name();
+        payload.amount = payment.getAmount();
+        payload.currency = payment.getCurrency();
+        payload.connectorId = payment.getConnectorId();
+        payload.transactionHash = payment.getTransactionHash();
+        payload.createdAt = payment.getCreatedAt();
+        payload.confirmedAt = payment.getConfirmedAt();
+        String json;
+        try {
+            json = objectMapper.writeValueAsString(payload);
+        } catch (Exception e) {
+            throw new IllegalStateException("Failed to serialize payment status webhook outbox payload", e);
+        }
+        String eventType = PaymentCompletionOutbox.EVENT_TYPE_WEBHOOK_PREFIX
+                + payment.getStatus().name();
+        LocalDateTime now = LocalDateTime.now();
+        int inserted = repository.insertIgnore(payment.getId(), eventType,
+                json, PaymentCompletionOutbox.STATUS_PENDING, now, now);
+        if (inserted == 0) {
+            log.debug("Payment status webhook outbox already exists: paymentId={}, status={}",
+                    payment.getId(), payment.getStatus());
+        }
+    }
+
+    /**
      * Best-effort immediate dispatch after the status transaction commits. A
      * failure is intentionally swallowed here: the row stays PENDING and the
      * scheduler retries it.
@@ -128,7 +171,7 @@ public class PaymentCompletionOutboxService {
                         "completion outbox row not found"));
         if (!PaymentCompletionOutbox.STATUS_FAILED.equals(row.getStatus())) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
-                    "only FAILED completion outbox rows can be replayed; status=" + row.getStatus());
+                    "only FAILED payment outbox rows can be replayed; status=" + row.getStatus());
         }
         row.setStatus(PaymentCompletionOutbox.STATUS_PENDING);
         row.setAttempts(0);
@@ -136,8 +179,8 @@ public class PaymentCompletionOutboxService {
         row.setSentAt(null);
         row.setNextAttemptAt(LocalDateTime.now());
         PaymentCompletionOutbox saved = repository.save(row);
-        log.warn("MANUAL completion outbox replay queued: id={}, paymentId={}, actor={}, reason={}",
-                id, row.getPaymentId(), actor, reason);
+        log.warn("MANUAL payment outbox replay queued: id={}, paymentId={}, eventType={}, actor={}, reason={}",
+                id, row.getPaymentId(), row.getEventType(), actor, reason);
         return saved;
     }
 

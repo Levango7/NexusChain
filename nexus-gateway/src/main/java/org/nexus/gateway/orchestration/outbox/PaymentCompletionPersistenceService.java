@@ -6,9 +6,10 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * Saves a synchronously-SUCCEEDED orchestrated payment and enqueues its durable
- * completion outbox row in one transaction. Closes the crash window between the
- * payment save and a later, separate outbox insert.
+ * Saves orchestrated payment state together with the corresponding durable
+ * outbox row (completion for SUCCEEDED, status webhook snapshot for other
+ * statuses) in one transaction. Closes the crash window between the payment
+ * save and a later, separate outbox insert.
  */
 @Service
 public class PaymentCompletionPersistenceService {
@@ -26,6 +27,13 @@ public class PaymentCompletionPersistenceService {
     public OrchestratedPayment saveSucceededWithCompletion(OrchestratedPayment payment) {
         OrchestratedPayment saved = paymentRepository.save(payment);
         outboxService.enqueue(saved);
+        return saved;
+    }
+
+    @Transactional
+    public OrchestratedPayment saveWithWebhookOutbox(OrchestratedPayment payment) {
+        OrchestratedPayment saved = paymentRepository.save(payment);
+        outboxService.enqueueStatusWebhook(saved);
         return saved;
     }
 }

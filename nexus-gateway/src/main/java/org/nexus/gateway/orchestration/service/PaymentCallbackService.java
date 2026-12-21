@@ -128,6 +128,10 @@ public class PaymentCallbackService {
             // Same transaction as the status change: commit of SUCCEEDED and the
             // durable completion event are atomic. A crash afterwards cannot lose clearing.
             completionOutboxService.enqueue(saved);
+        } else if (!newlySucceeded && completionOutboxService != null) {
+            // Non-success status webhooks are snapshotted in the same transaction
+            // so a crash after commit cannot lose them.
+            completionOutboxService.enqueueStatusWebhook(saved);
         }
         afterCommit(() -> sideEffectsAfterCommit(saved, newlySucceeded));
         return saved;
@@ -178,9 +182,12 @@ public class PaymentCallbackService {
     }
 
     private void sideEffectsAfterCommit(OrchestratedPayment payment, boolean newlySucceeded) {
-        // Webhook delivery is de-duplicated by paymentId:status, so a repeated
-        // provider notification for the same status does not double-notify.
-        if (webhookDispatcher != null) {
+        // Non-success status webhooks are dispatched by the durable outbox when
+        // available; only fall back to the in-process path without it. SUCCEEDED
+        // still dispatches immediately here (the completion outbox has its own copy).
+        boolean durableStatusWebhook = completionOutboxService != null
+                && payment.getStatus() != OrchPaymentStatus.SUCCEEDED;
+        if (webhookDispatcher != null && !durableStatusWebhook) {
             try {
                 webhookDispatcher.dispatch(payment);
             } catch (RuntimeException e) {

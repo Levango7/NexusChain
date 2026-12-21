@@ -26,6 +26,8 @@ import java.time.LocalDateTime;
 public class PaymentCompletionOutbox {
 
     public static final String EVENT_TYPE = "PAYMENT_COMPLETED";
+    /** Event-type prefix for non-SUCCEEDED status webhook snapshots. */
+    public static final String EVENT_TYPE_WEBHOOK_PREFIX = "PAYMENT_WEBHOOK_";
     public static final String STATUS_PENDING = "PENDING";
     public static final String STATUS_SENT = "SENT";
     public static final String STATUS_FAILED = "FAILED";

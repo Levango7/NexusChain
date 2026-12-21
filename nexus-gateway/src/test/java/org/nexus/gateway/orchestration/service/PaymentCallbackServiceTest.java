@@ -113,6 +113,23 @@ class PaymentCallbackServiceTest {
     }
 
     @Test
+    void failedCallbackWithOutboxWritesStatusWebhookSnapshotAndSkipsDirectDispatch() {
+        service.setCompletionOutboxService(completionOutbox);
+        OrchestratedPayment current = payment("pay_1", OrchPaymentStatus.PROCESSING);
+        OrchestratedPayment incoming = payment("pay_1", OrchPaymentStatus.FAILED);
+        when(repository.findByIdForUpdate("pay_1")).thenReturn(Optional.of(current));
+        when(repository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        service.save(incoming);
+
+        verify(completionOutbox).enqueueStatusWebhook(current);
+        verify(completionOutbox, never()).enqueue(any());
+        verify(completionOutbox, never()).dispatchNow(any());
+        verify(webhookDispatcher, never()).dispatch(any());
+        verify(eventPublisher, never()).publishEvent(any());
+    }
+
+    @Test
     void successCallbackWritesCompletionOutboxAndDispatchesItInsteadOfDirectEvent() {
         service.setCompletionOutboxService(completionOutbox);
         OrchestratedPayment current = payment("pay_1", OrchPaymentStatus.PROCESSING);

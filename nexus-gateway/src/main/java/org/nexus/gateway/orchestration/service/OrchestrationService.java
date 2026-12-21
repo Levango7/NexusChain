@@ -638,9 +638,10 @@ public class OrchestrationService {
 
     /**
      * Persist the payment, record the idempotency mapping (if a request_id was
-     * supplied), and dispatch the merchant webhook for the resulting status.
-     * The webhook dispatch is asynchronous and de-duplicated inside
-     * {@link OrchestrationWebhookDispatcher}.
+     * supplied), and arrange the merchant webhook for the resulting status.
+     * With the persistence helper available, non-SUCCEEDED payment state and its
+     * status-webhook outbox row commit atomically; SUCCEEDED uses the completion
+     * outbox. Without the helper the legacy in-process dispatch remains.
      *
      * <p>P1（2026-09-17）：原注释为 "within the surrounding transaction"，
      * 但 createPayment / refreshStatus 已移除方法级 @Transactional
@@ -648,7 +649,14 @@ public class OrchestrationService {
      * {@code repo.save()} 由 Spring Data 自身事务独立提交。</p>
      */
     private void persist(String requestId, OrchestratedPayment payment) {
-        OrchestratedPayment saved = repo.save(payment);
+        OrchestratedPayment saved;
+        if (completionPersistenceService != null
+                && payment.getStatus() != null
+                && payment.getStatus() != OrchPaymentStatus.SUCCEEDED) {
+            saved = completionPersistenceService.saveWithWebhookOutbox(payment);
+        } else {
+            saved = repo.save(payment);
+        }
         afterPersist(requestId, saved);
     }
 
@@ -656,7 +664,12 @@ public class OrchestrationService {
         if (requestId != null && !requestId.isBlank()) {
             idempotencyStore.record(scopedRequestKey(saved.getMerchantId(), requestId), saved.getId());
         }
-        webhookDispatcher.dispatch(saved);
+        boolean durableStatusWebhook = completionPersistenceService != null
+                && saved.getStatus() != null
+                && saved.getStatus() != OrchPaymentStatus.SUCCEEDED;
+        if (!durableStatusWebhook) {
+            webhookDispatcher.dispatch(saved);
+        }
     }
 
     /**

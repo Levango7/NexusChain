@@ -181,4 +181,88 @@ class PaymentCompletionOutboxTest {
                 () -> service.replayFailed(7L, "reason", "admin")).getStatusCode().value());
         verify(repository, never()).save(any());
     }
+
+    @Test
+    void enqueueStatusWebhookSnapshotsNonSuccessStatusAndNotifyUrl() throws Exception {
+        PaymentCompletionOutboxRepository repository = mock(PaymentCompletionOutboxRepository.class);
+        PaymentCompletionOutboxService service =
+                new PaymentCompletionOutboxService(repository, mock(PaymentCompletionOutboxDispatcher.class));
+        OrchestratedPayment payment = payment();
+        payment.setStatus(OrchPaymentStatus.PROCESSING);
+        payment.setNotifyUrl("https://merchant.example/webhook");
+        when(repository.insertIgnore(anyString(), anyString(), anyString(), anyString(), any(), any()))
+                .thenReturn(1);
+
+        service.enqueueStatusWebhook(payment);
+
+        ArgumentCaptor<String> payload = ArgumentCaptor.forClass(String.class);
+        verify(repository).insertIgnore(eq("pay_outbox_1"), eq("PAYMENT_WEBHOOK_PROCESSING"),
+                payload.capture(), eq("PENDING"), any(), any());
+        PaymentStatusWebhookPayload decoded =
+                mapper.readValue(payload.getValue(), PaymentStatusWebhookPayload.class);
+        assertEquals("PROCESSING", decoded.status);
+        assertEquals("https://merchant.example/webhook", decoded.notifyUrl);
+        assertEquals(12345L, decoded.amount);
+        assertEquals("0xTx", decoded.transactionHash);
+        verify(repository, never()).insertIgnore(eq("pay_outbox_1"), eq("PAYMENT_COMPLETED"),
+                anyString(), anyString(), any(), any());
+    }
+
+    @Test
+    void enqueueStatusWebhookSkipsSucceededAndMissingNotifyUrl() {
+        PaymentCompletionOutboxRepository repository = mock(PaymentCompletionOutboxRepository.class);
+        PaymentCompletionOutboxService service =
+                new PaymentCompletionOutboxService(repository, mock(PaymentCompletionOutboxDispatcher.class));
+        OrchestratedPayment succeeded = payment();
+        succeeded.setNotifyUrl("https://merchant.example/webhook");
+        service.enqueueStatusWebhook(succeeded);
+        OrchestratedPayment noUrl = payment();
+        noUrl.setStatus(OrchPaymentStatus.FAILED);
+        service.enqueueStatusWebhook(noUrl);
+
+        verify(repository, never()).insertIgnore(anyString(), anyString(), anyString(),
+                anyString(), any(), any());
+    }
+
+    @Test
+    void dispatchStatusWebhookReplaysSnapshotWithoutCompletionEvent() throws Exception {
+        PaymentCompletionOutboxRepository repository = mock(PaymentCompletionOutboxRepository.class);
+        ApplicationEventPublisher publisher = mock(ApplicationEventPublisher.class);
+        @SuppressWarnings("unchecked")
+        ObjectProvider<ChainSettlementConfirmationService> confirmationProvider = mock(ObjectProvider.class);
+        PaymentCompletionOutboxDispatcher dispatcher =
+                new PaymentCompletionOutboxDispatcher(repository, publisher, confirmationProvider);
+        OrchestrationWebhookDispatcher webhook = mock(OrchestrationWebhookDispatcher.class);
+        dispatcher.setWebhookDispatcher(webhook);
+
+        PaymentStatusWebhookPayload payload = new PaymentStatusWebhookPayload();
+        payload.orchestrationPaymentId = "pay_outbox_1";
+        payload.merchantId = 7L;
+        payload.notifyUrl = "https://merchant.example/webhook";
+        payload.status = "FAILED";
+        payload.amount = 12345L;
+        payload.currency = "USD";
+        payload.connectorId = "wechat";
+        payload.transactionHash = "0xTx";
+        payload.createdAt = Instant.now();
+        PaymentCompletionOutbox row = new PaymentCompletionOutbox();
+        row.setId(9L);
+        row.setPaymentId("pay_outbox_1");
+        row.setEventType("PAYMENT_WEBHOOK_FAILED");
+        row.setPayload(mapper.writeValueAsString(payload));
+        row.setStatus("PENDING");
+        when(repository.findByIdForUpdate(9L)).thenReturn(Optional.of(row));
+        when(repository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        dispatcher.dispatchOne(9L);
+
+        ArgumentCaptor<OrchestratedPayment> snapshot = ArgumentCaptor.forClass(OrchestratedPayment.class);
+        verify(webhook).dispatch(snapshot.capture());
+        assertEquals(OrchPaymentStatus.FAILED, snapshot.getValue().getStatus());
+        assertEquals("https://merchant.example/webhook", snapshot.getValue().getNotifyUrl());
+        assertEquals(12345L, snapshot.getValue().getAmount());
+        verify(publisher, never()).publishEvent(any());
+        assertEquals("SENT", row.getStatus());
+        assertNotNull(row.getSentAt());
+    }
 }

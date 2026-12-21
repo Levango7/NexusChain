@@ -3,6 +3,7 @@ package org.nexus.gateway.orchestration.outbox;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import org.nexus.analytics.event.PaymentCompletedEvent;
+import org.nexus.gateway.orchestration.model.OrchPaymentStatus;
 import org.nexus.gateway.orchestration.model.OrchestratedPayment;
 import org.nexus.gateway.orchestration.repository.OrchestratedPaymentRepository;
 import org.nexus.gateway.orchestration.service.OrchestrationWebhookDispatcher;
@@ -65,6 +66,11 @@ public class PaymentCompletionOutboxDispatcher {
         if (row == null || !PaymentCompletionOutbox.STATUS_PENDING.equals(row.getStatus())) {
             return;
         }
+        if (row.getEventType() != null
+                && row.getEventType().startsWith(PaymentCompletionOutbox.EVENT_TYPE_WEBHOOK_PREFIX)) {
+            dispatchStatusWebhook(row);
+            return;
+        }
         PaymentCompletionPayload payload;
         try {
             payload = objectMapper.readValue(row.getPayload(), PaymentCompletionPayload.class);
@@ -114,5 +120,47 @@ public class PaymentCompletionOutboxDispatcher {
         repository.save(row);
         log.info("Payment completion outbox dispatched: id={}, paymentId={}",
                 id, payload.orchestrationPaymentId);
+    }
+
+    /**
+     * Retry path for non-SUCCEEDED status webhooks. The snapshot carries the old
+     * status/fields; dispatch is async and idempotent per paymentId:status in
+     * WebhookDeliveryService (or OrchestrationWebhookDispatcher's fallback).
+     */
+    private void dispatchStatusWebhook(PaymentCompletionOutbox row) {
+        PaymentStatusWebhookPayload payload;
+        try {
+            payload = objectMapper.readValue(row.getPayload(), PaymentStatusWebhookPayload.class);
+        } catch (Exception e) {
+            throw new IllegalStateException("Invalid payment status webhook outbox payload for row "
+                    + row.getId(), e);
+        }
+        if (webhookDispatcher == null) {
+            throw new IllegalStateException("Webhook dispatcher unavailable for outbox row " + row.getId());
+        }
+        OrchPaymentStatus status;
+        try {
+            status = OrchPaymentStatus.valueOf(payload.status);
+        } catch (Exception e) {
+            throw new IllegalStateException("Invalid payment status in outbox row " + row.getId(), e);
+        }
+        OrchestratedPayment snapshot = new OrchestratedPayment();
+        snapshot.setId(payload.orchestrationPaymentId);
+        snapshot.setMerchantId(payload.merchantId);
+        snapshot.setNotifyUrl(payload.notifyUrl);
+        snapshot.setStatus(status);
+        snapshot.setAmount(payload.amount);
+        snapshot.setCurrency(payload.currency);
+        snapshot.setConnectorId(payload.connectorId);
+        snapshot.setTransactionHash(payload.transactionHash);
+        snapshot.setCreatedAt(payload.createdAt);
+        snapshot.setConfirmedAt(payload.confirmedAt);
+        webhookDispatcher.dispatch(snapshot);
+        row.setStatus(PaymentCompletionOutbox.STATUS_SENT);
+        row.setSentAt(LocalDateTime.now());
+        row.setLastError(null);
+        repository.save(row);
+        log.info("Payment status webhook outbox dispatched: id={}, paymentId={}, status={}",
+                row.getId(), payload.orchestrationPaymentId, status);
     }
 }

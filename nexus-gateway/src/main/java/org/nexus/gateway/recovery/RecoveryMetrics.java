@@ -34,10 +34,10 @@ public class RecoveryMetrics {
                 .description("Refunds stuck in PENDING_CONFIRMATION")
                 .register(registry);
         Gauge.builder("nexus.recovery.completion_outbox_failed", completionOutboxFailed, AtomicInteger::get)
-                .description("FAILED payment completion outbox rows")
+                .description("FAILED payment outbox rows (completion or status webhook)")
                 .register(registry);
         Gauge.builder("nexus.recovery.completion_outbox_pending", completionOutboxPending, AtomicInteger::get)
-                .description("PENDING payment completion outbox rows")
+                .description("PENDING payment outbox rows (completion or status webhook)")
                 .register(registry);
         Gauge.builder("nexus.recovery.clearing_processing", clearingProcessing, AtomicInteger::get)
                 .description("Clearing orders currently PROCESSING")

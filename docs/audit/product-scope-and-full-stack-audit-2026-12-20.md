@@ -993,17 +993,49 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
   `DefaultRefundApprovalServiceTest`（含新增非 NEX 请求拒绝测试）BUILD SUCCESSFUL。
   V121/V122 迁移需部署时由 Flyway 执行。
 
+### 9.32 第三十批：非成功状态 webhook 持久快照 Outbox（2026-12-21）
+
+- 复用 `payment_completion_outbox` 增加按状态快照的 webhook 事件：
+  `event_type = PAYMENT_WEBHOOK_<STATUS>`（如 `PAYMENT_WEBHOOK_PROCESSING`、
+  `PAYMENT_WEBHOOK_FAILED`；SUCCEEDED 仍由 `PAYMENT_COMPLETED` 负责），唯一约束
+  `(payment_id,event_type)` 保留每个状态最多一条。新 payload
+  `PaymentStatusWebhookPayload` 冻结 `notifyUrl/status/amount/currency/connector/
+  transactionHash/merchantId/createdAt/confirmedAt`，避免后续状态推进改写要重试的事件。
+- 原子写入：
+  - 创建/失败等非 SUCCEEDED 状态由 `PaymentCompletionPersistenceService.
+    saveWithWebhookOutbox` 在同一事务内保存 payment + 插入 webhook outbox；
+    `OrchestrationService.persist` 在 helper 可用时走该路径，`afterPersist` 不再直接派发；
+  - `PaymentCallbackService.save` 的非 SUCCEEDED 状态转移在同事务调用
+    `enqueueStatusWebhook`，afterCommit 不再直接派发；无 outbox helper 的单测/旧构造
+    路径仍保留进程内派发 fallback。
+- `PaymentCompletionOutboxDispatcher` 对 `PAYMENT_WEBHOOK_` 前缀分支重放：重建仅含
+  snapshot 字段的 transient payment 并交给同一 `OrchestrationWebhookDispatcher`，
+  不发布 `PaymentCompletedEvent`、不触发清分/链上结算确认；成功后标记 SENT。
+  FAILED 的 webhook 行也会出现在 ADMIN failed 列表并可通过现有 replay 重试
+  （响应中的 `eventType` 可区分 completion 与 status webhook）。
+- **验证**：`PaymentCompletionOutboxTest` **8/8**、
+  `PaymentCompletionPersistenceServiceTest` **2/2**、
+  `PaymentCallbackServiceTest` **7/7**、`OrchestrationServiceTest` **42/42**、
+  `PaymentCallbackControllerTest` **18/18**；`V2ApiIntegrationTest` BUILD SUCCESSFUL。
+- **边界**：outbox 记录会在调用异步 dispatcher 后标记 SENT；真正的 HTTP 重试仍由
+  WebhookDeliveryService（有 DB 投递表时）或内存重试负责，因此仍是 at-least-once，
+  不是 exactly-once；退款成功把 payment 翻 REFUNDED 的路径尚未接入状态 webhook
+  outbox；无 outbox helper 的非 Spring/旧构造路径仍是进程内 fallback。
+
 ## 10. 本轮收尾时仍存在的发布阻断（不能说“已经全部解决”）
 
 以下不是遗漏的小修，而是仍需要架构/数据模型决策或跨服务改造；本批不能把它们标成完成：
 
-1. **Outbox 已落地且 FAILED 有 ADMIN 重放，但仍有边界（B2 残留）**：回调/轮询的状态
-   迁移已与持久 outbox 同事务，并由幂等 scheduler 重放；成功完成事件的 webhook 也已
-   纳入 outbox；FAILED 行可通过 ADMIN `GET .../outbox/completion/failed` 与
-   `POST .../{id}/replay`（confirmed+reason）重置为 PENDING 重新派发（at-least-once）；
-   创建同步 SUCCEEDED 已有原子 `saveSucceededWithCompletion`（payment 行与 outbox 行同
-   事务），正常路径的不丢失窗口已关闭；原子 helper 抛错时仍回退旧的 persist+单独 enqueue
-   路径，非成功状态 webhook 仍是 afterCommit 进程内派发；全系统 exactly-once 仍未成立。
+1. **Outbox 已覆盖成功完成与非成功状态快照，但仍不是 exactly-once（B2 残留）**：
+   创建同步成功在 `saveSucceededWithCompletion` 中与 `PAYMENT_COMPLETED` outbox
+   同事务落库；9.32 起非 SUCCEEDED 状态通过 `saveWithWebhookOutbox` /
+   `PaymentCallbackService` 同事务写入 `PAYMENT_WEBHOOK_<STATUS>` 快照，由正常
+   outbox scheduler 重试，FAILED 行可通过 ADMIN `GET .../outbox/completion/failed`
+   与 `POST .../{id}/replay`（confirmed+reason）重置为 PENDING 重新派发。边界仍在：
+   outbox 调用异步 dispatcher 后即标记 SENT，真正 HTTP 投递依赖 `WebhookDeliveryService`
+   的 DB 投递表（未配置/无 helper 时退化为进程内重试）；`saveSucceededWithCompletion`
+   抛异常仍会退回旧的 persist+enqueue 路径；退款成功翻 REFUNDED 的路径未接入状态
+   webhook outbox；全系统 at-least-once，不宣称 exactly-once。
 2. **持久占位已落地但仍有 TTL 边界（B6 残留）**：渠道调用前已有 DB 唯一
    `payment_request_claims` 占位（Redis 丢失并发时仍只会一个调用渠道）；但 claim 默认
    20 分钟 TTL 过期后可被回收，若外部调用真的超过 TTL 仍可能重复；9.31 已新增
