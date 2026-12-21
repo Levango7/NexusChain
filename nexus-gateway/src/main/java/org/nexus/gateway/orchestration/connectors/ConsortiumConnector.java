@@ -5,7 +5,10 @@ import org.nexus.gateway.approval.SigningOutcome;
 import org.nexus.gateway.approval.SigningTransfers;
 import org.nexus.gateway.client.ConsortiumRpcClient;
 import org.nexus.gateway.config.GatewayConfig;
+import org.nexus.gateway.orchestration.model.OrchPaymentStatus;
+import org.nexus.gateway.orchestration.model.OrchestratedPayment;
 import org.nexus.gateway.orchestration.connector.*;
+import org.nexus.gateway.orchestration.repository.OrchestratedPaymentRepository;
 import org.nexus.gateway.orchestration.settlement.ConsortiumFinalityPolicy;
 import org.nexus.gateway.orchestration.settlement.FinalityPolicy;
 import org.nexus.gateway.orchestration.settlement.FinalityService;
@@ -79,10 +82,16 @@ public class ConsortiumConnector implements PaymentConnector, RefundStatusQuery,
 
     /** 大额签名审批执行服务；未装配时退化为直接签名（2001 将 fail-closed）。 */
     private SigningApprovalExecutionService approvalExecutionService;
+    private OrchestratedPaymentRepository paymentRepository;
 
     @Autowired(required = false)
     public void setApprovalExecutionService(SigningApprovalExecutionService approvalExecutionService) {
         this.approvalExecutionService = approvalExecutionService;
+    }
+
+    @Autowired(required = false)
+    public void setPaymentRepository(OrchestratedPaymentRepository paymentRepository) {
+        this.paymentRepository = paymentRepository;
     }
 
     /**
@@ -224,6 +233,9 @@ public class ConsortiumConnector implements PaymentConnector, RefundStatusQuery,
 
     @Override
     public PaymentStatus queryPayment(String connectorPaymentId) {
+        if (!pendingPayments.containsKey(connectorPaymentId)) {
+            hydrateFromPersistentPayment(connectorPaymentId);
+        }
         PaymentStatus cached = pendingPayments.get(connectorPaymentId);
         if (cached == null) return PaymentStatus.FAILED;
         if (cached != PaymentStatus.PROCESSING) return cached;
@@ -296,10 +308,71 @@ public class ConsortiumConnector implements PaymentConnector, RefundStatusQuery,
      */
     private SigningOutcome advanceApproval(String connectorPaymentId) {
         String requestKey = approvalRequestKeys.get(connectorPaymentId);
+        if (requestKey == null) {
+            hydrateFromPersistentPayment(connectorPaymentId);
+            requestKey = approvalRequestKeys.get(connectorPaymentId);
+        }
         if (requestKey == null || approvalExecutionService == null) {
             return null;
         }
         return approvalExecutionService.refresh(requestKey);
+    }
+
+    /**
+     * Rebuild connector-local state from the durable orchestrated payment row
+     * after a restart or on a different replica. Mirrors ChainConnector's
+     * hydration so consortium approvals are not lost with in-memory maps.
+     */
+    private void hydrateFromPersistentPayment(String connectorPaymentId) {
+        if (paymentRepository == null || connectorPaymentId == null) {
+            return;
+        }
+        try {
+            OrchestratedPayment payment = paymentRepository
+                    .findFirstByConnectorPaymentIdOrderByCreatedAtDesc(connectorPaymentId)
+                    .orElse(null);
+            if (payment == null) {
+                return;
+            }
+            pendingPayments.putIfAbsent(connectorPaymentId, mapPersistedStatus(payment.getStatus()));
+            if (payment.getTransactionHash() != null && !payment.getTransactionHash().isBlank()) {
+                txHashMap.putIfAbsent(connectorPaymentId, payment.getTransactionHash());
+            }
+            String payeeHash = WalletUtils.addressToPubkeyHash(payment.getPayeeAddress());
+            if (payeeHash != null) {
+                payeeHashMap.putIfAbsent(connectorPaymentId, payeeHash);
+            }
+            if (payment.getPayerAddress() != null) {
+                String payerHash = WalletUtils.addressToPubkeyHash(payment.getPayerAddress());
+                if (payerHash != null) {
+                    payerHashMap.putIfAbsent(connectorPaymentId, payerHash);
+                }
+            }
+            if (payment.getId() != null) {
+                approvalRequestKeys.putIfAbsent(connectorPaymentId,
+                        SigningTransfers.requestKey("CONSORTIUM", payment.getId(), connectorPaymentId));
+            }
+            log.info("Rehydrated consortium connector state from persistent payment: connectorId={}, paymentId={}",
+                    connectorPaymentId, payment.getId());
+        } catch (RuntimeException e) {
+            log.warn("Failed to rehydrate consortium connector state for {}: {}",
+                    connectorPaymentId, e.getMessage());
+        }
+    }
+
+    private PaymentStatus mapPersistedStatus(OrchPaymentStatus status) {
+        if (status == null) {
+            return PaymentStatus.PROCESSING;
+        }
+        return switch (status) {
+            case CREATED -> PaymentStatus.CREATED;
+            case PROCESSING -> PaymentStatus.PROCESSING;
+            case SUCCEEDED -> PaymentStatus.SUCCEEDED;
+            case FAILED -> PaymentStatus.FAILED;
+            case EXPIRED -> PaymentStatus.EXPIRED;
+            case CANCELLED -> PaymentStatus.CANCELLED;
+            case REFUNDED -> PaymentStatus.REFUNDED;
+        };
     }
 
     /**

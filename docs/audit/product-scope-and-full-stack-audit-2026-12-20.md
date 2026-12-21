@@ -1155,6 +1155,18 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
   部分渠道幂等合同、Alertmanager 运维路由、部署迁移执行等）仍未解决，不能宣称
   生产级安全或承载真实资金。
 
+### 9.41 第三十九批：ConsortiumConnector 冷启动从持久化付款重建审批状态（2026-12-22）
+
+- `ConsortiumConnector` 新增可选 `OrchestratedPaymentRepository` 注入与
+  `hydrateFromPersistentPayment`：当进程内 `pendingPayments` 缺失或审批 requestKey
+  缺失时，按 `connectorPaymentId` 查询持久化 payment，重建 status、txHash、
+  payer/payee hash 以及 `execution:CONSORTIUM:<paymentId>` 审批键；rehydrate 失败
+  只记 WARN，保持 awaited 状态不误判失败。`queryPayment` 与 `advanceApproval`
+  均会触发 hydration，语义与 ChainConnector 对齐。
+- **验证**：`ConsortiumConnectorApprovalTest` **8/8**（新增“新实例从持久化
+  payment 重建审批键并推进 queryPayment”用例）、`ConsortiumConnectorTest`
+  **19/19**，BUILD SUCCESSFUL。
+
 ## 10. 本轮收尾时仍存在的发布阻断（不能说“已经全部解决”）
 
 以下不是遗漏的小修，而是仍需要架构/数据模型决策或跨服务改造；本批不能把它们标成完成：
@@ -1190,7 +1202,9 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
    100 条样本，人工处置依赖运维确认链上事实。
 4. **ChainConnector 之外的渠道状态与广播-落库窗口（B5 残留）**：DB hydration 依赖
    支付行已写入 connectorPaymentId/txHash；进程在广播与 persist 之间崩溃仍无法恢复；
-   ConsortiumConnector/其他 PSP 的进程内状态未同型治理。
+   9.41 已为 ConsortiumConnector 增加从持久化 payment 重建审批状态（与 Chain
+   hydration 对齐），但广播与 persist 之间的崩溃窗口和其他 PSP 的进程内状态仍未
+   完全同型治理。
 5. **编排全额退款已闭环但退款产品化仍未完成（B8 残留）**：新增
    `POST /api/v1/payments/{id}/refund` 带 request_id、并发锁与
    SUCCEEDED→payment REFUNDED 状态闭环；9.30 已支持有界部分退款（`refunded_amount`
