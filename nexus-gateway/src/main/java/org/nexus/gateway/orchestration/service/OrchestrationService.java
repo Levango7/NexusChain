@@ -228,7 +228,11 @@ public class OrchestrationService {
         // 否则 catch 看不到作用域内的局部变量）。
         boolean claimed = false;
         boolean dbClaimed = false;
-        String paymentId = "pay_" + UUID.randomUUID().toString().replace("-", "");
+        // Deterministic per merchant+request_id: a retry after a lease TTL expiry
+        // (or another replica racing the same client request) uses the same
+        // provider out_trade_no/order id, so provider-side idempotency still
+        // protects against a duplicate charge. Null request_id keeps random ids.
+        String paymentId = paymentIdFor(merchantId, requestId);
         final String idemKey = requestId == null || requestId.isBlank()
                 ? null : scopedRequestKey(merchantId, requestId);
         // P3-T5：支付创建主 span（payment.create），覆盖整个支付全链路
@@ -678,6 +682,20 @@ public class OrchestrationService {
      */
     static String scopedRequestKey(Long merchantId, String requestId) {
         return "m" + (merchantId != null ? merchantId : "unknown") + ":" + requestId;
+    }
+
+    static String paymentIdFor(Long merchantId, String requestId) {
+        if (requestId == null || requestId.isBlank()) {
+            return "pay_" + UUID.randomUUID().toString().replace("-", "");
+        }
+        try {
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            byte[] digest = md.digest((merchantId + "\u0000" + requestId)
+                    .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            return "pay_" + java.util.HexFormat.of().formatHex(digest).substring(0, 32);
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 unavailable", e);
+        }
     }
 
     /** Best-effort cache repopulation; DB replay must still succeed if Redis is down. */

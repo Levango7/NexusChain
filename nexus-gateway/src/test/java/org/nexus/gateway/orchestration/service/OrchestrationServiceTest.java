@@ -203,6 +203,20 @@ class OrchestrationServiceTest {
         verify(connector).createPayment(any());
     }
 
+    @Test
+    @DisplayName("payment id: merchant+request_id 确定且跨商户隔离，空 request_id 保持随机")
+    void paymentIdForRequestIdIsStableAndTenantScoped() {
+        String first = OrchestrationService.paymentIdFor(100L, "req-ttl-1");
+        String second = OrchestrationService.paymentIdFor(100L, "req-ttl-1");
+        String otherMerchant = OrchestrationService.paymentIdFor(200L, "req-ttl-1");
+
+        assertEquals(first, second);
+        assertTrue(first.startsWith("pay_"));
+        assertNotEquals(first, otherMerchant);
+        assertNotEquals(OrchestrationService.paymentIdFor(100L, null),
+                OrchestrationService.paymentIdFor(100L, null));
+    }
+
     // === createPayment: 风控拒绝 ===
 
     @Test

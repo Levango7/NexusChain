@@ -1053,6 +1053,21 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
   `ManualRefundRecoveryServiceTest` 4/4、`PaymentOutboxGapRepairServiceTest` 2/2；
   `V2ApiIntegrationTest` BUILD SUCCESSFUL（新 JPQL 查询与 Spring context 启动通过）。
 
+### 9.34 第三十二批：确定性的 paymentId 降低 TTL 重入双扣风险（2026-12-21）
+
+- `OrchestrationService.paymentIdFor(merchantId, requestId)`：有 requestId 时使用
+  `"pay_" + SHA-256(merchantId + NUL + requestId)` 前 32 hex 作为 paymentId（同一
+  商户同一 request_id 稳定得到同一 id，跨商户不同）；requestId 为空仍保持随机 id。
+  原先每次请求随机生成 paymentId，若 claim TTL 过期后旧调用仍在途，重试会得到新
+  paymentId 并可能以新的 `out_trade_no` 再次下单。
+- 因为 WeChat/Alipay 等 connector 使用 request.paymentId 作为 `out_trade_no`/
+  provider order id，重试在 TTL 过期后仍复用同一个渠道幂等键，可依靠渠道端
+  「同 out_trade_no 不重复下单」保护；数据库主键（payment id）也会阻止同一 id
+  写入两行。对没有渠道侧幂等键的 connector，仍不能仅靠本改动保证绝对无双扣。
+- **验证**：`OrchestrationServiceTest` **43/43**（含新增确定性与租户隔离测试）；
+  `:nexus-gateway:test` 全量 **350 suites / 3143 tests / 0 failures / 0 errors /
+  0 skipped**，BUILD SUCCESSFUL。
+
 ## 10. 本轮收尾时仍存在的发布阻断（不能说“已经全部解决”）
 
 以下不是遗漏的小修，而是仍需要架构/数据模型决策或跨服务改造；本批不能把它们标成完成：
@@ -1073,7 +1088,9 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
    `payment_request_claims` 占位（Redis 丢失并发时仍只会一个调用渠道）；但 claim 默认
    20 分钟 TTL 过期后可被回收，若外部调用真的超过 TTL 仍可能重复；9.31 已新增
    ShedLock 定时清理孤儿 claim（每 10 分钟、最多 100 条、跳过已映射付款的记录），
-   但它只是 housekeeping，不消除 TTL 重入窗口。
+   但它只是 housekeeping；9.34 起 paymentId 由 merchant+request_id 确定性派生，
+   TTL 重入仍使用同一渠道 out_trade_no，依赖渠道幂等/DB 主键降低双扣风险，
+   但没有渠道侧幂等保障的 connector 仍不能宣称彻底消除 TTL 竞态。
 3. **清分 PROCESSING 已有自动恢复、人工处置、只读列表与指标（B4 残留）**：无账本
    分录的陈旧 PROCESSING 可自动回 PENDING 重领；有账本分录的订单可通过 ADMIN
    `POST /api/v1/recovery-admin/clearing/{orderId}/resolve` 显式 SETTLED 或
