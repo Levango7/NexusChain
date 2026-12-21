@@ -8,6 +8,7 @@ import org.springframework.stereotype.Repository;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
@@ -22,6 +23,11 @@ public interface RefundRequestRepository extends JpaRepository<RefundRequest, Lo
     List<RefundRequest> findByOrderId(Long orderId);
 
     List<RefundRequest> findByMerchantIdAndStatus(Long merchantId, RefundRequest.RefundStatus status);
+
+    long countByStatus(RefundRequest.RefundStatus status);
+
+    List<RefundRequest> findTop100ByStatusInOrderByUpdatedAtAsc(
+            Collection<RefundRequest.RefundStatus> statuses);
 
     /**
      * 查询同一订单的 PENDING + APPROVED + EXECUTED 退款金额总和。

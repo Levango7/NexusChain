@@ -31,15 +31,18 @@ public class RecoveryAdminController {
     private final PaymentCompletionOutboxService outboxService;
     private final ManualRefundRecoveryService refundService;
     private final RecoveryDiagnosticsService diagnosticsService;
+    private final LegacyRefundDrainService legacyRefundDrainService;
 
     public RecoveryAdminController(ManualClearingRecoveryService service,
                                    PaymentCompletionOutboxService outboxService,
                                    ManualRefundRecoveryService refundService,
-                                   RecoveryDiagnosticsService diagnosticsService) {
+                                   RecoveryDiagnosticsService diagnosticsService,
+                                   LegacyRefundDrainService legacyRefundDrainService) {
         this.service = service;
         this.outboxService = outboxService;
         this.refundService = refundService;
         this.diagnosticsService = diagnosticsService;
+        this.legacyRefundDrainService = legacyRefundDrainService;
     }
 
     public record ClearingRecoveryRequest(String action, String txHash, String reason, Boolean confirmed) {}
@@ -68,6 +71,16 @@ public class RecoveryAdminController {
     @GetMapping("/summary")
     public ResponseEntity<RecoveryDiagnosticsService.Counts> summary() {
         return ResponseEntity.ok(diagnosticsService.counts());
+    }
+
+    @GetMapping("/legacy-refunds/summary")
+    public ResponseEntity<Map<String, Long>> legacyRefundSummary() {
+        return ResponseEntity.ok(legacyRefundDrainService.summary());
+    }
+
+    @GetMapping("/legacy-refunds/outstanding")
+    public ResponseEntity<List<Map<String, Object>>> legacyRefundOutstanding() {
+        return ResponseEntity.ok(legacyRefundDrainService.outstanding());
     }
 
     @GetMapping("/refunds/pending")

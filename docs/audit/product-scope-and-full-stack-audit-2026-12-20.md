@@ -1177,6 +1177,21 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
 - 这消除了 §9.38 的“promtool 仅能在 CI 实跑”未验证状态；Alertmanager receiver
   配置与真实送达仍属部署验收，不在本地测试范围。
 
+### 9.43 第四十一批：旧退款链排空只读诊断（2026-12-22）
+
+- 在旧退款 API 关闭开关之外，新增只读排空视图（`LegacyRefundDrainService` +
+  ADMIN 接口）：
+  - `GET /api/v1/recovery-admin/legacy-refunds/summary`：按 `PENDING/APPROVED/
+    EXECUTING/AWAITING_APPROVAL/EXECUTED/FAILED/REJECTED` 与 `TOTAL` 统计旧
+    `refund_requests` 数量；
+  - `GET /api/v1/recovery-admin/legacy-refunds/outstanding`：按最久未更新优先列出
+    top100 未终态旧退款（refundId/refundNo/orderId/merchantId/amount/status/
+    chainTxHash/createdAt/updatedAt）。
+  运维可在把 `nexus.legacy-refund.enabled` 设为 false 前排空/逐笔确认旧链请求，
+  避免切换后仍有孤儿请求；这是排空可观测性，**不等于旧链已迁移或自动转成
+  orchestrated 退款**。
+- **验证**：`LegacyRefundDrainServiceTest` **2/2**，BUILD SUCCESSFUL。
+
 ## 10. 本轮收尾时仍存在的发布阻断（不能说“已经全部解决”）
 
 以下不是遗漏的小修，而是仍需要架构/数据模型决策或跨服务改造；本批不能把它们标成完成：
@@ -1235,7 +1250,9 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
    旧 `RefundController`/旧 PaymentOrder 路径仍独立，9.31 已把非 NEX 拒绝提前到
    requestRefund（不再先创建/审批），但仍未统一迁移，旧链也不是新部分退款账本的
    一部分；9.36 新增 `nexus.legacy-refund.enabled=false` 运维关闭开关（410 +
-   替代入口提示），默认仍为 true 兼容旧客户端；V121/V122/V123 迁移需部署时执行。
+   替代入口提示），9.43 新增旧链未终态退款只读排空视图（summary + top100
+   outstanding）便于关闭前排空，但默认仍为 true 兼容旧客户端，旧链自动转换/真实
+   迁移仍未完成；V121/V122/V123 迁移需部署时执行。
 6. **已有编排/清分只读对账报告，但全面对账仍未完成（B9 残留）**：
    `/api/v1/reconciliation/orchestrated/{summary,export}` 已覆盖编排支付、退款、
    clearing_order 与 clearing_settlement_records 的汇总和四类差异码；但旧
