@@ -1208,6 +1208,19 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
 - **验证**：`OrchestratedReconciliationServiceTest` **6/6**（含跨日累计部分退款
   不误报、退款 CSV 明细断言），BUILD SUCCESSFUL。
 
+### 9.45 第四十三批：AlertEngine Webhook 可选 Bearer 鉴权（2026-12-22）
+
+- `WebhookAlertNotifier` 新增可选配置 `nexus.alert.webhook.bearer-token`：
+  非空时发送 `Authorization: Bearer <token>`；留空保持旧行为。同步把发送方式改为
+  RestClient 流式写法（`.contentType(...).headers(...).body(json)`），修复原先
+  使用 `.body(HttpEntity)` 时请求头未可靠透传的问题（测试中 Authorization 为 null）；
+  现在 content-type 与 bearer header 均由 `RestClient` 请求链设置。
+- `docs/runbooks/alerts.md` 增加该配置说明。**验证**：
+  `WebhookAlertNotifierTest` **1/1**（本地回环 HTTP server 捕获 Authorization 与
+  JSON payload），BUILD SUCCESSFUL。
+- 该配置只适用于启用了 `nexus.alert.webhook.enabled=true` 的 AlertEngine notify
+  通道；Alertmanager 的真实 receiver/凭据仍需部署环境配置。
+
 ## 10. 本轮收尾时仍存在的发布阻断（不能说“已经全部解决”）
 
 以下不是遗漏的小修，而是仍需要架构/数据模型决策或跨服务改造；本批不能把它们标成完成：

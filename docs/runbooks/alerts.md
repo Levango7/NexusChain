@@ -502,6 +502,7 @@ Alertmanager 路由发出告警：
 
 数据库 `alert_rules` 中的 V122/V123 默认规则与这里的 Prometheus 规则是同一信号的
 两个通道；AlertEngine 的 Webhook notifier 需要显式启用
-（`nexus.alert.webhook.enabled=true` + `nexus.alert.webhook.url`），外部路由
+（`nexus.alert.webhook.enabled=true` + `nexus.alert.webhook.url`）。如果接收端
+要求鉴权，可选配置 `nexus.alert.webhook.bearer-token`，notifier 会发送
+`Authorization: Bearer <token>`；留空保持旧的未认证 webhook 契约。外部路由
 凭据与值班接收人必须在部署环境中配置，仓库默认不包含真实 webhook/Slack/PagerDuty 凭据。
-
