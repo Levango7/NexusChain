@@ -968,6 +968,31 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
   WeChat 部分退款 amount.total 问题未改；`PROCESSING` 退款崩溃恢复仍缺；V121 迁移
   需部署时执行。
 
+### 9.31 第二十九批：旧链边界、孤儿 claim 清理与 Recovery 告警种子（2026-12-21）
+
+- 旧退款链边界：`DefaultRefundApprovalService.requestRefund` 现在在创建退款请求时
+  就校验 `PaymentOrder.tokenSymbol == NEX`；非 NEX 旧订单不再先创建/审批再在链上
+  执行时才失败，而是直接抛 `IllegalArgumentException`（提示使用 orchestrated
+  refund 路径），不写 RefundRequest。旧 `RefundController`/旧 PaymentOrder 链仍独立，
+  没有迁移到新编排退款账本；旧链仅支持 NEX 链上执行，这一边界未变。
+- 孤儿 claim 清理：`PaymentRequestClaimService` 新增 ShedLock 保护的
+  `@Scheduled(fixedDelayString="${nexus.idempotency.claim-cleanup-interval-ms:600000}")`
+  `purgeExpiredOrphanClaims()`：每次最多取 100 条已过期 claim，跳过仍能查到
+  paymentId 或 merchant+requestId 付款映射的记录，仅对孤儿按
+  `(merchant_id, request_id, old payment_id)` 条件删除并记录 INFO。它只做 housekeeping，
+  **不消除 TTL 竞态**：外部渠道调用真的超过 20 分钟 TTL 时仍可能在旧 claim 被回收后
+  重入；仍要求渠道调用超时/回收策略小于 TTL。
+- Recovery 告警规则种子：`V122__recovery_alert_rules.sql` 向 `alert_rules` 插入
+  3 条默认规则（`INSERT IGNORE`，可用告警规则 API 调参/禁用）：
+  `nexus.recovery.refund_pending_approval > 0`（WARN，15 分钟窗口/60 分钟冷却）、
+  `nexus.recovery.refund_pending_confirmation > 0`（WARN，15/30）、
+  `nexus.recovery.completion_outbox_failed > 0`（CRITICAL，5/15）。
+  clearing_processing 仍无默认阈值（正常批次中短暂 PROCESSING 容易误报）；外部
+  通知路由、静默/值班接收人仍需运维配置。
+- **验证**：`PaymentRequestClaimServiceTest` **6/6**；
+  `DefaultRefundApprovalServiceTest`（含新增非 NEX 请求拒绝测试）BUILD SUCCESSFUL。
+  V121/V122 迁移需部署时由 Flyway 执行。
+
 ## 10. 本轮收尾时仍存在的发布阻断（不能说“已经全部解决”）
 
 以下不是遗漏的小修，而是仍需要架构/数据模型决策或跨服务改造；本批不能把它们标成完成：
@@ -981,7 +1006,9 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
    路径，非成功状态 webhook 仍是 afterCommit 进程内派发；全系统 exactly-once 仍未成立。
 2. **持久占位已落地但仍有 TTL 边界（B6 残留）**：渠道调用前已有 DB 唯一
    `payment_request_claims` 占位（Redis 丢失并发时仍只会一个调用渠道）；但 claim 默认
-   20 分钟 TTL 过期后可被回收，若外部调用真的超过 TTL 仍可能重复；且无后台清理任务。
+   20 分钟 TTL 过期后可被回收，若外部调用真的超过 TTL 仍可能重复；9.31 已新增
+   ShedLock 定时清理孤儿 claim（每 10 分钟、最多 100 条、跳过已映射付款的记录），
+   但它只是 housekeeping，不消除 TTL 重入窗口。
 3. **清分 PROCESSING 已有自动恢复、人工处置、只读列表与指标（B4 残留）**：无账本
    分录的陈旧 PROCESSING 可自动回 PENDING 重领；有账本分录的订单可通过 ADMIN
    `POST /api/v1/recovery-admin/clearing/{orderId}/resolve` 显式 SETTLED 或
@@ -1002,10 +1029,12 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
    修正状态门使两种 PENDING 状态能真实 SUCCEEDED/FAILED 收口；9.27 增加 ADMIN 人工
    resolve 入口（confirmed+reason，仅 pending 状态，不调 connector）；`GET .../refunds/pending`
    只读列出 pending 退款，5 个 Micrometer Gauge 暴露 pending/refund/outbox/clearing
-   计数；仍无 AlertEngine 阈值规则/告警路由；部分退款未写清分/退款对账流水；
-   PROCESSING 中途崩溃无自动恢复；旧 `RefundController`/旧 PaymentOrder 路径仍独立且
-   仅支持 NEX（已 fail-closed，但未统一迁移），旧链 WeChat 部分退款的 amount.total
-   未改；V121 迁移需部署时执行。
+   计数；9.31 已为 pending approval/confirmation 与 failed completion outbox 插入 3 条
+   AlertEngine 默认阈值规则，但外部通知路由/值班接收仍需运维配置，clearing_processing
+   仍无默认阈值；部分退款未写清分/退款对账流水；PROCESSING 中途崩溃无自动恢复；
+   旧 `RefundController`/旧 PaymentOrder 路径仍独立，9.31 已把非 NEX 拒绝提前到
+   requestRefund（不再先创建/审批），但仍未统一迁移，旧链也不是新部分退款账本的
+   一部分；V121/V122 迁移需部署时执行。
 6. **已有编排/清分只读对账报告，但全面对账仍未完成（B9 残留）**：
    `/api/v1/reconciliation/orchestrated/{summary,export}` 已覆盖编排支付、退款、
    clearing_order 与 clearing_settlement_records 的汇总和四类差异码；但旧

@@ -5,6 +5,7 @@ import org.nexus.gateway.orchestration.model.OrchestratedPayment;
 import org.nexus.gateway.orchestration.repository.OrchestratedPaymentRepository;
 
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -98,5 +99,24 @@ class PaymentRequestClaimServiceTest {
         when(payments.findById("pay_new")).thenReturn(Optional.of(committed));
         service.release(100L, "req-1", "pay_new");
         verify(claims, times(1)).deleteOwned(100L, "req-1", "pay_new");
+    }
+
+    @Test
+    void cleanupDeletesOnlyExpiredOrphanClaims() {
+        PaymentRequestClaim orphan = claim("pay_crashed", LocalDateTime.now().minusMinutes(5));
+        PaymentRequestClaim committed = claim("pay_live", LocalDateTime.now().minusMinutes(5));
+        committed.setMerchantId(200L);
+        committed.setRequestId("req-2");
+        when(claims.findTop100ByExpiresAtBeforeOrderByIdAsc(any())).thenReturn(List.of(orphan, committed));
+        when(payments.findById("pay_crashed")).thenReturn(Optional.empty());
+        when(payments.findById("pay_live")).thenReturn(Optional.of(new OrchestratedPayment()));
+        when(payments.findByMerchantIdAndRequestId(100L, "req-1")).thenReturn(Optional.empty());
+        when(claims.deleteOwned(100L, "req-1", "pay_crashed")).thenReturn(1);
+
+        int removed = service.purgeExpiredOrphanClaims();
+
+        assertEquals(1, removed);
+        verify(claims).deleteOwned(100L, "req-1", "pay_crashed");
+        verify(claims, never()).deleteOwned(eq(200L), anyString(), anyString());
     }
 }

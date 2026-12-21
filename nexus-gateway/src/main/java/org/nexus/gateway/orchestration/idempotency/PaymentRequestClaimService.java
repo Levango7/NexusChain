@@ -1,12 +1,17 @@
 package org.nexus.gateway.orchestration.idempotency;
 
+import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
 import org.nexus.gateway.orchestration.model.OrchestratedPayment;
 import org.nexus.gateway.orchestration.repository.OrchestratedPaymentRepository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
+import java.util.List;
 
 /**
  * DB-level pre-channel reservation used alongside the Redis idempotency cache.
@@ -16,6 +21,8 @@ import java.time.LocalDateTime;
  */
 @Service
 public class PaymentRequestClaimService {
+
+    private static final Logger log = LoggerFactory.getLogger(PaymentRequestClaimService.class);
 
     public record Acquisition(boolean acquired, String existingPaymentId) {
         public static Acquisition granted() {
@@ -117,5 +124,37 @@ public class PaymentRequestClaimService {
             return;
         }
         claimRepository.deleteOwned(merchantId, requestId, paymentId);
+    }
+
+    /**
+     * Housekeeping for expired claims whose creator neither committed a payment
+     * nor released. It never deletes a claim pointing at an existing payment or
+     * a merchant+request payment mapping. Deletes are conditional on the exact
+     * expired paymentId, so a newer winner cannot be removed.
+     */
+    @Scheduled(fixedDelayString = "${nexus.idempotency.claim-cleanup-interval-ms:600000}")
+    @SchedulerLock(name = "paymentRequestClaimCleanup", lockAtMostFor = "PT2M", lockAtLeastFor = "PT10S")
+    @Transactional
+    public int purgeExpiredOrphanClaims() {
+        LocalDateTime now = LocalDateTime.now();
+        List<PaymentRequestClaim> expired = claimRepository
+                .findTop100ByExpiresAtBeforeOrderByIdAsc(now);
+        int removed = 0;
+        for (PaymentRequestClaim claim : expired) {
+            if (claim.getPaymentId() != null
+                    && paymentRepository.findById(claim.getPaymentId()).isPresent()) {
+                continue;
+            }
+            if (paymentRepository.findByMerchantIdAndRequestId(
+                    claim.getMerchantId(), claim.getRequestId()).isPresent()) {
+                continue;
+            }
+            removed += claimRepository.deleteOwned(
+                    claim.getMerchantId(), claim.getRequestId(), claim.getPaymentId());
+        }
+        if (removed > 0) {
+            log.info("Purged {} expired orphan payment request claims", removed);
+        }
+        return removed;
     }
 }
