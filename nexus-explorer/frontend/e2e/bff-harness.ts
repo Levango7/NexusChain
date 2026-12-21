@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import {
   createServer,
   type IncomingMessage,
@@ -143,7 +144,8 @@ export async function startBff() {
   process.env.WALLET_SERVICE_URL = walletMock.url;
   process.env.WALLET_SERVICE_JWT = "e2e-wallet-service-jwt";
   process.env.WALLET_OPERATOR_TOKEN = "e2e-operator-token";
-  process.env.WALLET_JWT_SECRET = "e2e-wallet-jwt-secret-0123456789ab";
+  // 测试进程内随机生成，避免在源码中落任何 JWT 密钥形态的字面量。
+  process.env.WALLET_JWT_SECRET = randomBytes(32).toString("hex");
   // e2e 用 index.ts 的 app（含 /api/wallet 代理）；createApp 不含这些路由。
   const { app } = await import("../../backend/src/index.js");
   const server = app.listen(3000);

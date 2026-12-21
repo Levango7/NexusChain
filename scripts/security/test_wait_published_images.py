@@ -82,6 +82,46 @@ class WaitPublishedImagesTest(unittest.TestCase):
                 sleeper=lambda _: None, max_attempts=2, wait_seconds=0,
             )
 
+    def test_transient_forbidden_api_address_is_retried(self):
+        ci_run = {"id": 42, "name": wait_published_images.CI_WORKFLOW_NAME, "conclusion": "in_progress"}
+        complete = {module: "success" for module in wait_published_images.MODULES}
+        responses = [
+            wait_published_images.ForbiddenApiAddressError("resolver returned private address"),
+            run_payload(ci_run),
+            jobs_payload(complete),
+        ]
+        sleeps = []
+
+        def fetch(_url):
+            item = responses.pop(0)
+            if isinstance(item, Exception):
+                raise item
+            return item
+
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            result = wait_published_images.wait_for_images(
+                "owner/repository", SHA, fetch=fetch, sleeper=sleeps.append,
+                max_attempts=5, wait_seconds=0,
+            )
+        self.assertEqual(result, 0)
+        self.assertEqual(len(sleeps), 1)
+        self.assertIn("address check failed", output.getvalue())
+
+    def test_persistent_forbidden_api_address_fails_bounded(self):
+        calls = []
+
+        def fetch(_url):
+            calls.append(_url)
+            raise wait_published_images.ForbiddenApiAddressError("resolver returned private address")
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(wait_published_images.ForbiddenApiAddressError):
+                wait_published_images.wait_for_images(
+                    "owner/repository", SHA, fetch=fetch, sleeper=lambda _: None,
+                    max_attempts=20, wait_seconds=0,
+                )
+        self.assertEqual(len(calls), wait_published_images.MAX_CONSECUTIVE_ADDRESS_FAILURES)
+
     def test_token_from_actions_environment_is_used(self):
         previous = os.environ.get("GH_TOKEN")
         os.environ["GH_TOKEN"] = "unit-test-token"
