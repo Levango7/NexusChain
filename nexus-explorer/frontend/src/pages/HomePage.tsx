@@ -8,6 +8,7 @@ import {
   ArrowLeftRight,
   Wallet,
   Coins,
+  ClipboardList,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { api } from "../api/client";
@@ -201,6 +202,14 @@ const HomePage: React.FC = () => {
           >
             <Wallet size={16} />
             <span className="hidden sm:inline">{t("nav.approvals")}</span>
+          </Link>
+          <Link
+            to="/wallet/manual-payouts"
+            aria-label={t("nav.manualPayouts")}
+            className="flex items-center gap-1 text-muted hover:text-accent text-xs transition-colors duration-base ease-standard focus:outline-none focus-visible:shadow-focus"
+          >
+            <ClipboardList size={16} />
+            <span className="hidden sm:inline">{t("nav.manualPayouts")}</span>
           </Link>
           <Link
             to="/fund"

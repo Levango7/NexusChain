@@ -10,6 +10,7 @@ import ContractPage from "./pages/ContractPage";
 import CrossChainPage from "./pages/CrossChainPage";
 import Settings from "./pages/Settings";
 import WithdrawalApprovalsPage from "./pages/WithdrawalApprovalsPage";
+import ManualPayoutsPage from "./pages/ManualPayoutsPage";
 import FundDashboardPage from "./pages/FundDashboardPage";
 import NotFoundPage from "./pages/NotFoundPage";
 import { ErrorBoundary } from "./components/ui";
@@ -52,6 +53,7 @@ const App: React.FC = () => (
         <Route path="/tx/:hash" element={withBoundary(<TxDetailPage />)} />
         <Route path="/address/:addr" element={withBoundary(<AddressPage />)} />
         <Route path="/wallet/approvals" element={withBoundary(<WithdrawalApprovalsPage />)} />
+        <Route path="/wallet/manual-payouts" element={withBoundary(<ManualPayoutsPage />)} />
         <Route path="/fund" element={withBoundary(<FundDashboardPage />)} />
         <Route path="/settings" element={withBoundary(<Settings />)} />
         {/* 兜底：必须放最后。未匹配路径渲染 404 页而不是 null（白屏）。 */}
