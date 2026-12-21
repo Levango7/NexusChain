@@ -29,6 +29,8 @@ public class OrchestratedRefund {
     public static final String STATUS_FAILED = "FAILED";
     public static final String STATUS_PENDING_APPROVAL = "PENDING_APPROVAL";
     public static final String STATUS_PENDING_CONFIRMATION = "PENDING_CONFIRMATION";
+    public static final String LEDGER_POSTED = "POSTED";
+    public static final String LEDGER_NOT_APPLICABLE = "NOT_APPLICABLE";
 
     @Id
     @Column(length = 64)
@@ -64,6 +66,10 @@ public class OrchestratedRefund {
     @Column(name = "error_message", length = 512)
     private String errorMessage;
 
+    /** Optional refund-ledger posting marker; null until handled (flag default off). */
+    @Column(name = "ledger_posting_state", length = 24)
+    private String ledgerPostingState;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
@@ -92,6 +98,8 @@ public class OrchestratedRefund {
     public void setApprovalId(String approvalId) { this.approvalId = approvalId; }
     public String getErrorMessage() { return errorMessage; }
     public void setErrorMessage(String errorMessage) { this.errorMessage = errorMessage; }
+    public String getLedgerPostingState() { return ledgerPostingState; }
+    public void setLedgerPostingState(String ledgerPostingState) { this.ledgerPostingState = ledgerPostingState; }
     public Instant getCreatedAt() { return createdAt; }
     public void setCreatedAt(Instant createdAt) { this.createdAt = createdAt; }
     public Instant getUpdatedAt() { return updatedAt; }

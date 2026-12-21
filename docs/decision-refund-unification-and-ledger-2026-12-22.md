@@ -2,6 +2,11 @@
 
 状态：**PROPOSED / 待业务与账务确认**。当前代码保持现状，未擅自写入 Ledger 分录或自动迁移旧退款请求。
 
+> 2026-12-22 更新：部分退款 Ledger posting 已按本方案实现为**默认关闭**的可选能力
+> （`nexus.refund-ledger.enabled=false`、V124 marker、`RefundLedgerPostingService`、
+> `DefaultReconciliationService` 对 `:REFUND:` 净额处理，见审计报告 §9.48）；
+> 启用仍需下述财务签署。旧退款链迁移尚未实施。
+
 相关审计报告：`docs/audit/product-scope-and-full-stack-audit-2026-12-20.md` 的 §9.30、§9.36、§9.39、§9.43、§9.44、§9.46 与 §10。
 
 ## 1. 旧退款链（`RefundController` / `PaymentOrder` / `refund_requests`）

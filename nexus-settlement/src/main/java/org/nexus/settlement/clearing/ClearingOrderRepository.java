@@ -8,6 +8,7 @@ import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
 import java.util.List;
+import java.util.Optional;
 
 /**
  * 清算订单仓储（JPA，账务核心持久化）。
@@ -17,6 +18,8 @@ import java.util.List;
  */
 @Repository
 public interface ClearingOrderRepository extends JpaRepository<ClearingOrder, String> {
+
+    Optional<ClearingOrder> findFirstByPaymentIdOrderByCreatedAtDesc(Long paymentId);
 
     /**
      * 按状态查询订单（drainStaging 取 PENDING 批次）。

@@ -11,6 +11,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -101,16 +102,43 @@ public class DefaultReconciliationService implements ReconciliationService {
         // 冲正产生的贷方分录（reference 以 ":REV" 结尾）视为该基准单已回滚，须从本地侧剔除，
         // 否则原单的借方分录会永久被报为「本地有、外部无」（见板 20261029-2057 §F9）。
         List<LedgerEntry> payableEntries = ledger.entriesOf(Ledger.SETTLEMENT_PAYABLE);
-        Set<String> reversedRefs = payableEntries.stream()
-                .filter(e -> e.getDirection() == LedgerEntry.Direction.CREDIT
-                        && e.getReference() != null && e.getReference().endsWith(":REV"))
-                .map(e -> e.getReference().substring(0, e.getReference().length() - ":REV".length()))
-                .collect(Collectors.toSet());
+        Set<String> reversedRefs = new HashSet<>();
+        Map<String, BigDecimal> partialRefundByOrder = new HashMap<>();
+        for (LedgerEntry entry : payableEntries) {
+            if (entry.getDirection() != LedgerEntry.Direction.CREDIT
+                    || entry.getReference() == null || !entry.getReference().endsWith(":REV")) {
+                continue;
+            }
+            String base = entry.getReference().substring(
+                    0, entry.getReference().length() - ":REV".length());
+            int refundMarker = base.indexOf(":REFUND:");
+            if (refundMarker > 0 && refundMarker + ":REFUND:".length() < base.length()) {
+                // Optional refund sub-ledger uses clearingOrderId:REFUND:<refundId>.
+                // It reduces the order net amount instead of marking the whole
+                // settlement as reversed (which a plain clearingOrderId:REV does).
+                partialRefundByOrder.merge(base.substring(0, refundMarker),
+                        entry.getAmount(), BigDecimal::add);
+            } else {
+                reversedRefs.add(base);
+            }
+        }
         Map<String, BigDecimal> localByRef = new HashMap<>();
         payableEntries.stream()
                 .filter(e -> e.getDirection() == LedgerEntry.Direction.DEBIT)
                 .filter(e -> !reversedRefs.contains(e.getReference()))
                 .forEach(e -> localByRef.put(e.getReference(), e.getAmount()));
+        for (Map.Entry<String, BigDecimal> refund : partialRefundByOrder.entrySet()) {
+            BigDecimal remaining = localByRef.get(refund.getKey());
+            if (remaining == null) {
+                continue;
+            }
+            BigDecimal net = remaining.subtract(refund.getValue());
+            if (net.compareTo(BigDecimal.ZERO) <= 0) {
+                localByRef.remove(refund.getKey());
+            } else {
+                localByRef.put(refund.getKey(), net);
+            }
+        }
 
         Map<String, BigDecimal> externalByRef = new HashMap<>();
         for (SettlementRecord record : externalRecords == null ? List.<SettlementRecord>of() : externalRecords) {

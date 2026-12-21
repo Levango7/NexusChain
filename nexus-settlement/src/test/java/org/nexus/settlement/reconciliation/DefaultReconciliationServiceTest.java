@@ -49,6 +49,19 @@ class DefaultReconciliationServiceTest {
     }
 
     @Test
+    void partialRefundReversalReducesLocalNetInsteadOfReversingWholeOrder() {
+        ledger.bookSettlement("M001", new BigDecimal("100"), "O1");
+        ledger.reverseSettlement("M001", new BigDecimal("30"), "O1:REFUND:rf_1");
+        chainSource.feed(List.of(record("O1", "70")));
+
+        ReconciliationReport report = service.reconcileWithChain();
+
+        assertEquals(1, report.getMatchedCount());
+        assertEquals(0, report.getDiscrepancyCount());
+        assertTrue(report.getDiscrepancies().isEmpty());
+    }
+
+    @Test
     void reconcileWithChain_localOnly_shouldReportDiscrepancy() {
         ledger.bookSettlement("M001", new BigDecimal("100"), "O1");
         // 链上无 O1 → 本地有、外部无

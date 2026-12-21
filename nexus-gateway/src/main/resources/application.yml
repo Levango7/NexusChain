@@ -203,6 +203,13 @@ nexus:
   # Token symbol used across the platform
   token-symbol: NEX
 
+  # Optional refund sub-ledger posting (default off). Enabling writes
+  # clearingOrderId:REFUND:<refundId>:REV reversals only after clearing SETTLED;
+  # requires finance sign-off, see docs/decision-refund-unification-and-ledger-2026-12-22.md.
+  refund-ledger:
+    enabled: ${NEXUS_REFUND_LEDGER_ENABLED:false}
+    interval-ms: ${NEXUS_REFUND_LEDGER_INTERVAL_MS:60000}
+
   # === 结算开关与平台出款地址（启动期 fail-closed） ===
   # enabled 默认 true（结算开启）。只有部署方主动写 false（推荐环境变量
   # NEX_SETTLEMENT_ENABLED=false）才跳过地址校验；此时调度器不执行，
