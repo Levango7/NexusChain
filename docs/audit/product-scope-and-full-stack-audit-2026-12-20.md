@@ -1293,6 +1293,16 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
 - **验证**：`RecoveryDiagnosticsAndMetricsTest` **4/4**（Counts 多字段 + Gauge 值），
   BUILD SUCCESSFUL。
 
+### 9.51 第四十九批：旧退款 API 成功响应返回 Deprecation/Link 迁移提示（2026-12-22）
+
+- `RefundController` 在旧链仍启用时，对 create/approve/execute 成功响应增加：
+  - `Deprecation: true`
+  - `Link: </api/v1/payments/{id}/refund>; rel="successor-version"`
+  410 禁用响应也带同样 header；状态码与 body 不变，默认行为仍是兼容旧客户端。
+  这是让旧客户端/网关能识别迁移入口的响应头指引，**不改变旧链仍未自动迁移的事实**。
+- **验证**：`LegacyRefundEndpointSwitchTest` **2/2**（410 header、启用时 execute 200
+  header），BUILD SUCCESSFUL。
+
 ## 10. 本轮收尾时仍存在的发布阻断（不能说“已经全部解决”）
 
 以下不是遗漏的小修，而是仍需要架构/数据模型决策或跨服务改造；本批不能把它们标成完成：

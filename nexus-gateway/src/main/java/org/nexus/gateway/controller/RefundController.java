@@ -106,7 +106,7 @@ public class RefundController {
 
         log.info("Refund request: orderId={}, amount={}, reason={}", orderId, amount, reason);
         RefundRequest created = refundApprovalService.requestRefund(orderId, amount, reason);
-        return ResponseEntity.status(HttpStatus.CREATED).body(created);
+        return legacyDeprecated(ResponseEntity.status(HttpStatus.CREATED), created);
     }
 
     /**
@@ -161,7 +161,7 @@ public class RefundController {
             log.info("Refund reject: refundId={}, approver={}, reason={}", refundId, approver, reason);
             result = refundApprovalService.rejectRefund(refundId, approver, reason);
         }
-        return ResponseEntity.ok(result);
+        return legacyDeprecated(ResponseEntity.ok(), result);
     }
 
     /**
@@ -184,15 +184,26 @@ public class RefundController {
         }
         log.info("Refund execute: refundId={}", id);
         RefundRequest result = refundApprovalService.executeRefund(id);
-        return ResponseEntity.ok(result);
+        return legacyDeprecated(ResponseEntity.ok(), result);
     }
 
     // --- 内部工具方法 ---
 
     private ResponseEntity<Map<String, String>> legacyDisabledResponse() {
-        return ResponseEntity.status(HttpStatus.GONE).body(Map.of(
+        return legacyDeprecated(ResponseEntity.status(HttpStatus.GONE), Map.of(
                 "error", "legacy refund API is deprecated and disabled; use POST /api/v1/payments/{id}/refund",
                 "replacement", "/api/v1/payments/{id}/refund"));
+    }
+
+    /**
+     * RFC 8594-style deprecation guidance on every legacy success/410 response.
+     * Headers are advisory and do not change legacy status codes or bodies.
+     */
+    private static <T> ResponseEntity<T> legacyDeprecated(ResponseEntity.BodyBuilder builder, T body) {
+        return builder
+                .header("Deprecation", "true")
+                .header("Link", "</api/v1/payments/{id}/refund>; rel=\"successor-version\"")
+                .body(body);
     }
 
     /** 管理员角色名（JwtAuthenticationFilter 以 ROLE_ 前缀填入 authorities）。 */
