@@ -960,7 +960,8 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
   **6/6**、`OrchestratedReconciliationServiceTest` **4/4**；
   `WeChatPayConnectorTest` **38/38**、`AlipayConnectorTest` **33/33**、
   `ChainConnectorTest` **11/11**；`V2ApiIntegrationTest` 通过（新字段/接口/Spring
-  context）。BUILD SUCCESSFUL。
+  context）；`:nexus-gateway:test` 全量 **349 suites / 3128 tests / 0 failures /
+  0 errors / 0 skipped**。BUILD SUCCESSFUL。
 - **仍未完成/边界**：部分退款只对实现 `KeyedRefundConnector` 的 WeChat/Alipay/Chain
   三条路径开放；Consortium/其他 PSP 仍拒绝；部分退款没有写清分/退款对账流水；
   旧 `RefundController`/`PaymentOrder` 旧链仍独立且仅支持 NEX（未统一迁移），旧链
