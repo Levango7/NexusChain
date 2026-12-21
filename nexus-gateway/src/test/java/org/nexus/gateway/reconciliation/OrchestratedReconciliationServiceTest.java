@@ -201,4 +201,35 @@ class OrchestratedReconciliationServiceTest {
                 + "connector,connector_refund_id,request_id,created_at,updated_at"));
         assertTrue(csv.contains("rf_csv,pay_csv,100,2000,USD,SUCCEEDED,,,"));
     }
+
+    @Test
+    void refundedPaymentWithRefundOutsideWindowAndMatchingCumulativeIsNotFlagged() {
+        OrchestratedPayment p = payment("pay_old_refund", OrchPaymentStatus.REFUNDED, 2000);
+        stub(List.of(p), List.of(),
+                List.of(clearing("pay_old_refund", 2000, ClearingOrder.OrderStatus.SETTLED)), List.of());
+        when(refunds.sumAmountByPaymentIdAndStatus("pay_old_refund", OrchestratedRefund.STATUS_SUCCEEDED))
+                .thenReturn(2000L);
+
+        Map<String, Object> summary = service.summarize(100L, date);
+
+        assertEquals(0, summary.get("discrepancyCount"));
+        assertEquals(0, summary.get("refundSucceededCount"));
+    }
+
+    @Test
+    void paymentRefundedAmountWithoutMatchingSucceededRefundsIsFlaggedOutsideWindow() {
+        OrchestratedPayment p = payment("pay_drift", OrchPaymentStatus.SUCCEEDED, 2000);
+        p.setRefundedAmount(500);
+        stub(List.of(p), List.of(),
+                List.of(clearing("pay_drift", 2000, ClearingOrder.OrderStatus.SETTLED)), List.of());
+        when(refunds.sumAmountByPaymentIdAndStatus("pay_drift", OrchestratedRefund.STATUS_SUCCEEDED))
+                .thenReturn(400L);
+
+        Map<String, Object> summary = service.summarize(100L, date);
+
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> ds = (List<Map<String, Object>>) summary.get("discrepancies");
+        assertTrue(ds.stream().anyMatch(d -> "REFUND_SUCCEEDED_PAYMENT_NOT_REFUNDED"
+                .equals(d.get("code")) && "pay_drift".equals(d.get("paymentId"))));
+    }
 }

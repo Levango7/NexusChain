@@ -21,9 +21,11 @@ import java.time.LocalTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
@@ -193,19 +195,37 @@ public class OrchestratedReconciliationService {
             refundSucceededAmount = refundSucceededAmount.add(BigDecimal.valueOf(refund.getAmount()));
             succeededRefundByPayment.merge(refund.getPaymentId(), refund.getAmount(), Long::sum);
         }
+        // Check every payment in this window that claims refunded money even
+        // when its succeeded refund rows fall outside the report date. This
+        // catches status/refundedAmount drift for cross-window refunds and
+        // genuinely refunded payments whose refund happened on another day.
+        Set<String> checkedPayments = new HashSet<>();
+        for (OrchestratedPayment payment : payments) {
+            if (payment.getStatus() == OrchPaymentStatus.REFUNDED || payment.getRefundedAmount() > 0) {
+                Long cumulativeTotal = refundRepository.sumAmountByPaymentIdAndStatus(
+                        payment.getId(), OrchestratedRefund.STATUS_SUCCEEDED);
+                long cumulative = cumulativeTotal != null ? cumulativeTotal : 0L;
+                if (!isRefundConsistent(payment, cumulative)) {
+                    addDiscrepancy(discrepancies, "REFUND_SUCCEEDED_PAYMENT_NOT_REFUNDED",
+                            payment.getId(),
+                            "payment status=" + payment.getStatus()
+                                    + ", refundedAmount=" + payment.getRefundedAmount()
+                                    + " but cumulative SUCCEEDED refunds=" + cumulative);
+                }
+                checkedPayments.add(payment.getId());
+            }
+        }
         for (Map.Entry<String, Long> entry : succeededRefundByPayment.entrySet()) {
+            if (checkedPayments.contains(entry.getKey())) {
+                continue;
+            }
             OrchestratedPayment payment = paymentRepository.findById(entry.getKey()).orElse(null);
             boolean consistent = false;
             Long cumulativeTotal = refundRepository.sumAmountByPaymentIdAndStatus(
                     entry.getKey(), OrchestratedRefund.STATUS_SUCCEEDED);
             long cumulative = cumulativeTotal != null ? cumulativeTotal : entry.getValue();
             if (payment != null) {
-                long recorded = payment.getRefundedAmount();
-                consistent = recorded == cumulative
-                        && ((payment.getStatus() == OrchPaymentStatus.REFUNDED
-                                && recorded == payment.getAmount())
-                            || (payment.getStatus() == OrchPaymentStatus.SUCCEEDED
-                                && recorded < payment.getAmount()));
+                consistent = isRefundConsistent(payment, cumulative);
             }
             if (!consistent) {
                 addDiscrepancy(discrepancies, "REFUND_SUCCEEDED_PAYMENT_NOT_REFUNDED",
@@ -274,6 +294,15 @@ public class OrchestratedReconciliationService {
         summary.put("discrepancyCount", discrepancies.size());
         summary.put("discrepancies", discrepancies);
         return new Report(zone, date, rows, refunds, summary);
+    }
+
+    private static boolean isRefundConsistent(OrchestratedPayment payment, long cumulative) {
+        long recorded = payment.getRefundedAmount();
+        return recorded == cumulative
+                && ((payment.getStatus() == OrchPaymentStatus.REFUNDED
+                        && recorded == payment.getAmount())
+                    || (payment.getStatus() == OrchPaymentStatus.SUCCEEDED
+                        && recorded < payment.getAmount()));
     }
 
     private void addDiscrepancy(List<Map<String, Object>> discrepancies,

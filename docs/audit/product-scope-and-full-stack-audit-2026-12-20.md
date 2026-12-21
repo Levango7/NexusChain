@@ -1221,6 +1221,19 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
 - 该配置只适用于启用了 `nexus.alert.webhook.enabled=true` 的 AlertEngine notify
   通道；Alertmanager 的真实 receiver/凭据仍需部署环境配置。
 
+### 9.46 第四十四批：窗口内所有已退款 payment 都纳入累计核对（2026-12-22）
+
+- 9.44 后仍只对“本窗口有成功退款行”的 payment 检查累计一致性；若 payment
+  在窗口内已是 `REFUNDED` 或 `refundedAmount>0`，但退款行落在别的日期，就会漏报
+  状态/金额不一致。现对窗口内所有 `REFUNDED` 或 `refundedAmount>0` 的 payment
+  查询全历史成功退款总额；即使窗口内没有退款行也会比对
+  `payment.refundedAmount` / 状态（REFUNDED 须等于 amount，SUCCEEDED 须小于
+  amount），不一致继续报 `REFUND_SUCCEEDED_PAYMENT_NOT_REFUNDED`。
+- 既有窗口外退款行仍通过 `succeededRefundByPayment` 分支核对；已在本窗口核对过的
+  payment 不再重复报同一差异。
+- **验证**：`OrchestratedReconciliationServiceTest` **8/8**（新增跨窗口 REFUNDED
+  正常不误报、窗口内无退款行但 refundedAmount 漂移必报两例），BUILD SUCCESSFUL。
+
 ## 10. 本轮收尾时仍存在的发布阻断（不能说“已经全部解决”）
 
 以下不是遗漏的小修，而是仍需要架构/数据模型决策或跨服务改造；本批不能把它们标成完成：
