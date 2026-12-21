@@ -1357,6 +1357,32 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
 - **goal 不标记 complete**：旧链真实迁移、退款 Ledger 启用/财务签署、
   Alertmanager receiver 实配、provider 服务端幂等合同与真实环境部署验收仍未完成。
 
+### 9.55 第五十三批：旧退款链显式迁移映射表与管理端点（2026-12-22）
+
+- 新增 V125 `legacy_refund_migrations` 与实体/仓储 `LegacyRefundMigration`：
+  只有显式、可审计的旧退款→新 payment/refund 关联，**不自动迁移、不创建/执行
+  退款、不修改双方金额/状态**。
+- 新增 `LegacyRefundMigrationService` 与 ADMIN 端点：
+  - `POST /api/v1/recovery-admin/legacy-refunds/{legacyRefundId}/link`
+    （必须 `confirmed=true`，记录操作人/备注）；
+  - `GET .../legacy-refunds/migrations/summary` 与 `.../migrations`。
+  - 三类显式关联：
+    1. `LEGACY_EXECUTED_BACKFILL`：旧请求必须 `EXECUTED` 且有 `chainTxHash`，
+       只关联旧请求到 orchestrated payment，不能挂新退款；
+    2. `LEGACY_FAILED_OR_REJECTED_BACKFILL`：旧请求必须 `REJECTED/FAILED`（无款
+       移动），仅关联 payment 以便报表统一；
+    3. `LEGACY_FAILED_REPLACED_BY_NEW_REFUND`：旧请求 `REJECTED/FAILED`，必须关联
+       同一 payment/merchant、同金额、`SUCCEEDED` 的新 orchestrated refund。
+  - 校验：非终态旧请求拒绝（先排空）、重复关联拒绝、商户/金额越界拒绝、
+    缺交易证据的 EXECUTED 拒绝；只读统计按 migrationType 计数。
+- **验证**：`LegacyRefundMigrationServiceTest` **5/5**；
+  `V2ApiIntegrationTest` **22/22**；
+  `OrchestratedRefundLedgerSchemaIT` 扩展为 V6+V119+V124+V125 与两实体对齐
+  **2/2**，BUILD SUCCESSFUL。
+- **仍未完成**：本轮没有生产数据/操作人去做真实关联或排空；旧客户端仍需切到
+  新退款 API，自动迁移与双跑对账尚未执行。9.54 中“显式 mapping 表不在代码内”
+  的旧描述由本条更新为“mapping 表/端点已在本地代码中，实际迁移未执行”。
+
 ## 10. 本轮收尾时仍存在的发布阻断（不能说“已经全部解决”）
 
 以下不是遗漏的小修，而是仍需要架构/数据模型决策或跨服务改造；本批不能把它们标成完成：

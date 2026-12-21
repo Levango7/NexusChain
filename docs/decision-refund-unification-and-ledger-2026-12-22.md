@@ -5,7 +5,10 @@
 > 2026-12-22 更新：部分退款 Ledger posting 已按本方案实现为**默认关闭**的可选能力
 > （`nexus.refund-ledger.enabled=false`、V124 marker、`RefundLedgerPostingService`、
 > `DefaultReconciliationService` 对 `:REFUND:` 净额处理，见审计报告 §9.48）；
-> 启用仍需下述财务签署。旧退款链迁移尚未实施。
+> 启用仍需下述财务签署。旧退款链的显式 mapping 表/管理端点已实现
+> （V125 `legacy_refund_migrations`、`LegacyRefundMigrationService`，见 §9.55），
+> 但**没有生产数据回填、自动迁移或真实排空操作**；仍需按第 1 节先排空再由管理员
+> 逐笔确认关联，旧客户端切换时间表未定。
 
 相关审计报告：`docs/audit/product-scope-and-full-stack-audit-2026-12-20.md` 的 §9.30、§9.36、§9.39、§9.43、§9.44、§9.46 与 §10。
 

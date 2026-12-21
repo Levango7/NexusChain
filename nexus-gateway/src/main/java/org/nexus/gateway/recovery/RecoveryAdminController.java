@@ -4,6 +4,7 @@ import org.nexus.settlement.clearing.ClearingOrder;
 import org.nexus.gateway.orchestration.outbox.PaymentCompletionOutbox;
 import org.nexus.gateway.orchestration.outbox.PaymentCompletionOutboxService;
 import org.nexus.gateway.orchestration.refund.OrchestratedRefund;
+import org.nexus.gateway.refund.LegacyRefundMigrationService;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -32,17 +33,20 @@ public class RecoveryAdminController {
     private final ManualRefundRecoveryService refundService;
     private final RecoveryDiagnosticsService diagnosticsService;
     private final LegacyRefundDrainService legacyRefundDrainService;
+    private final LegacyRefundMigrationService legacyRefundMigrationService;
 
     public RecoveryAdminController(ManualClearingRecoveryService service,
                                    PaymentCompletionOutboxService outboxService,
                                    ManualRefundRecoveryService refundService,
                                    RecoveryDiagnosticsService diagnosticsService,
-                                   LegacyRefundDrainService legacyRefundDrainService) {
+                                   LegacyRefundDrainService legacyRefundDrainService,
+                                   LegacyRefundMigrationService legacyRefundMigrationService) {
         this.service = service;
         this.outboxService = outboxService;
         this.refundService = refundService;
         this.diagnosticsService = diagnosticsService;
         this.legacyRefundDrainService = legacyRefundDrainService;
+        this.legacyRefundMigrationService = legacyRefundMigrationService;
     }
 
     public record ClearingRecoveryRequest(String action, String txHash, String reason, Boolean confirmed) {}
@@ -81,6 +85,35 @@ public class RecoveryAdminController {
     @GetMapping("/legacy-refunds/outstanding")
     public ResponseEntity<List<Map<String, Object>>> legacyRefundOutstanding() {
         return ResponseEntity.ok(legacyRefundDrainService.outstanding());
+    }
+
+    public record LegacyRefundLinkRequest(LegacyRefundMigrationService.MigrationType migrationType,
+                                          String orchestratedPaymentId, String orchestratedRefundId,
+                                          String note, Boolean confirmed) {}
+
+    @PostMapping("/legacy-refunds/{legacyRefundId}/link")
+    public ResponseEntity<Map<String, Object>> linkLegacyRefund(
+            @PathVariable Long legacyRefundId,
+            @RequestBody LegacyRefundLinkRequest request,
+            Authentication authentication) {
+        if (request.confirmed() == null || !request.confirmed()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "confirmed=true is required to link a legacy refund");
+        }
+        return ResponseEntity.ok(legacyRefundMigrationService.link(
+                legacyRefundId, request.migrationType(), request.orchestratedPaymentId(),
+                request.orchestratedRefundId(), request.note(),
+                authentication != null ? authentication.getName() : "unknown"));
+    }
+
+    @GetMapping("/legacy-refunds/migrations/summary")
+    public ResponseEntity<Map<String, Object>> legacyRefundMigrationSummary() {
+        return ResponseEntity.ok(legacyRefundMigrationService.summary());
+    }
+
+    @GetMapping("/legacy-refunds/migrations")
+    public ResponseEntity<List<Map<String, Object>>> legacyRefundMigrations() {
+        return ResponseEntity.ok(legacyRefundMigrationService.list());
     }
 
     @GetMapping("/refunds/pending")

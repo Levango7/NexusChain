@@ -11,6 +11,8 @@ import org.springframework.test.context.ContextConfiguration;
 import org.springframework.test.context.TestPropertySource;
 import org.nexus.gateway.orchestration.refund.OrchestratedRefund;
 import org.nexus.gateway.orchestration.refund.OrchestratedRefundRepository;
+import org.nexus.gateway.refund.LegacyRefundMigration;
+import org.nexus.gateway.refund.LegacyRefundMigrationRepository;
 
 import java.time.Instant;
 
@@ -29,13 +31,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @TestPropertySource(properties = {
         "spring.flyway.enabled=false",
         "spring.sql.init.mode=always",
-        "spring.sql.init.schema-locations=classpath:db/migration/V119__orchestrated_refunds.sql,classpath:db/migration/V124__refund_ledger_posting_marker.sql",
+        "spring.sql.init.schema-locations=classpath:db/migration/V6__refund_approval_tables.sql,classpath:db/migration/V119__orchestrated_refunds.sql,classpath:db/migration/V124__refund_ledger_posting_marker.sql,classpath:db/migration/V125__legacy_refund_migrations.sql",
         "spring.jpa.hibernate.ddl-auto=validate"
 })
 class OrchestratedRefundLedgerSchemaIT {
 
     @Autowired
     private OrchestratedRefundRepository repository;
+    @Autowired
+    private LegacyRefundMigrationRepository migrationRepository;
 
     @Test
     void v124LedgerPostingStateIsMappedAndPersisted() {
@@ -61,9 +65,32 @@ class OrchestratedRefundLedgerSchemaIT {
                 OrchestratedRefund.STATUS_SUCCEEDED).isEmpty());
     }
 
+    @Test
+    void v125LegacyRefundMigrationTableIsMappedAndPersisted() {
+        Instant now = Instant.now();
+        LegacyRefundMigration migration = new LegacyRefundMigration();
+        migration.setLegacyRefundId(99L);
+        migration.setOrchestratedPaymentId("pay_schema_it");
+        migration.setMigrationType("LEGACY_EXECUTED_BACKFILL");
+        migration.setCreatedBy("admin");
+        migration.setCreatedAt(now);
+        migration.setUpdatedAt(now);
+        migrationRepository.saveAndFlush(migration);
+
+        LegacyRefundMigration loaded = migrationRepository.findById(99L).orElseThrow();
+        assertEquals("pay_schema_it", loaded.getOrchestratedPaymentId());
+        assertEquals("LEGACY_EXECUTED_BACKFILL", loaded.getMigrationType());
+    }
+
     @Configuration
-    @EntityScan(basePackages = "org.nexus.gateway.orchestration.refund")
-    @EnableJpaRepositories(basePackageClasses = OrchestratedRefundRepository.class)
+    @EntityScan(basePackages = {
+            "org.nexus.gateway.orchestration.refund",
+            "org.nexus.gateway.refund"
+    })
+    @EnableJpaRepositories(basePackages = {
+            "org.nexus.gateway.orchestration.refund",
+            "org.nexus.gateway.refund"
+    })
     static class SliceConfig {
     }
 }
