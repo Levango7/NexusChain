@@ -1326,6 +1326,19 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
   配置确认（尤其 Adyen/generic PSP 的 header 支持）；本矩阵只记录我方发出的键和
   本地测试覆盖。
 
+### 9.53 第五十一批：V119+V124 与 OrchestratedRefund 实体 Schema 对齐测试（2026-12-22）
+
+- 新增 `OrchestratedRefundLedgerSchemaIT`（`@Tag("integration")`）：
+  - H2(MODE=MySQL) 通过 `spring.sql.init` 顺序执行生产
+    `V119__orchestrated_refunds.sql` 与 `V124__refund_ledger_posting_marker.sql`，
+    关闭 Flyway，`ddl-auto=validate` 让 Hibernate 校验
+    `OrchestratedRefund` 实体（含 `ledger_posting_state`）；
+  - 保存 `ledgerPostingState=POSTED` 的退款并回读，验证 null-marker 计数与查询为 0。
+- **验证**：`OrchestratedRefundLedgerSchemaIT` **1/1**，BUILD SUCCESSFUL。
+  这是 H2 上的 schema/JPQL 对齐防线，不等于 MySQL 生产 Flyway 已在真实环境执行；
+  V124 与 V119-V123 仍需部署时由 Flyway 跑过（CI 的 MySQL Flyway 预检与真实部署
+  仍是最终验收）。
+
 ## 10. 本轮收尾时仍存在的发布阻断（不能说“已经全部解决”）
 
 以下不是遗漏的小修，而是仍需要架构/数据模型决策或跨服务改造；本批不能把它们标成完成：
