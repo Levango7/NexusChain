@@ -90,7 +90,7 @@ public class OrchestratedReconciliationService {
                     .append(csv(String.join("|", row.discrepancyCodes()))).append('\n');
         }
         csv.append("\n# Refund detail\n");
-        csv.append("refund_id,payment_id,merchant_id,amount,currency,status,connector,connector_refund_id,request_id,created_at,updated_at\n");
+        csv.append("refund_id,payment_id,merchant_id,amount,currency,status,connector,connector_refund_id,request_id,created_at,updated_at,ledger_posting_state\n");
         for (OrchestratedRefund refund : report.refunds()) {
             csv.append(csv(refund.getId())).append(',')
                     .append(csv(refund.getPaymentId())).append(',')
@@ -104,12 +104,15 @@ public class OrchestratedReconciliationService {
                     .append(csv(refund.getCreatedAt() != null
                             ? DateTimeFormatter.ISO_INSTANT.format(refund.getCreatedAt()) : "")).append(',')
                     .append(csv(refund.getUpdatedAt() != null
-                            ? DateTimeFormatter.ISO_INSTANT.format(refund.getUpdatedAt()) : "")).append('\n');
+                            ? DateTimeFormatter.ISO_INSTANT.format(refund.getUpdatedAt()) : "")).append(',')
+                    .append(csv(refund.getLedgerPostingState())).append('\n');
         }
         Map<String, Object> s = report.summary();
         csv.append("# Summary: payments=").append(s.get("paymentCount"))
                 .append(", succeeded=").append(s.get("succeededCount"))
                 .append(", refunded=").append(s.get("refundedCount"))
+                .append(", refundLedgerPosted=").append(s.get("refundLedgerPostedCount"))
+                .append(", refundLedgerPending=").append(s.get("refundLedgerPendingCount"))
                 .append(", clearingSettled=").append(s.get("clearingSettledCount"))
                 .append(", discrepancyCount=").append(s.get("discrepancyCount")).append('\n');
         return csv.toString();
@@ -186,6 +189,9 @@ public class OrchestratedReconciliationService {
 
         int refundSucceededCount = 0;
         BigDecimal refundSucceededAmount = BigDecimal.ZERO;
+        int refundLedgerPostedCount = 0;
+        int refundLedgerPendingCount = 0;
+        int refundLedgerNotApplicableCount = 0;
         Map<String, Long> succeededRefundByPayment = new LinkedHashMap<>();
         for (OrchestratedRefund refund : refunds) {
             if (!OrchestratedRefund.STATUS_SUCCEEDED.equals(refund.getStatus())) {
@@ -194,6 +200,13 @@ public class OrchestratedReconciliationService {
             refundSucceededCount++;
             refundSucceededAmount = refundSucceededAmount.add(BigDecimal.valueOf(refund.getAmount()));
             succeededRefundByPayment.merge(refund.getPaymentId(), refund.getAmount(), Long::sum);
+            if (OrchestratedRefund.LEDGER_POSTED.equals(refund.getLedgerPostingState())) {
+                refundLedgerPostedCount++;
+            } else if (OrchestratedRefund.LEDGER_NOT_APPLICABLE.equals(refund.getLedgerPostingState())) {
+                refundLedgerNotApplicableCount++;
+            } else {
+                refundLedgerPendingCount++;
+            }
         }
         // Check every payment in this window that claims refunded money even
         // when its succeeded refund rows fall outside the report date. This
@@ -280,6 +293,9 @@ public class OrchestratedReconciliationService {
         summary.put("refundedAmount", refundedAmount);
         summary.put("refundSucceededCount", refundSucceededCount);
         summary.put("refundSucceededAmount", refundSucceededAmount);
+        summary.put("refundLedgerPostedCount", refundLedgerPostedCount);
+        summary.put("refundLedgerPendingCount", refundLedgerPendingCount);
+        summary.put("refundLedgerNotApplicableCount", refundLedgerNotApplicableCount);
         summary.put("clearingCount", clearingOrders.size());
         summary.put("clearingPendingCount", pending);
         summary.put("clearingProcessingCount", processing);

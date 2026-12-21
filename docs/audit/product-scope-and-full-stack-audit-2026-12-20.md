@@ -1270,6 +1270,17 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
 - **状态**：代码已入库但**默认关闭**；财务尚未签署科目/负余额/外部总额净额
   口径，因此不宣称退款账本已启用，见 9.47 决策文档。
 
+### 9.49 第四十七批：对账报告暴露退款 Ledger posting 状态（2026-12-22）
+
+- `OrchestratedReconciliationService` 的退款明细 CSV 增加
+  `ledger_posting_state` 列（空=pending、POSTED、NOT_APPLICABLE）；summary
+  增加 `refundLedgerPostedCount` / `refundLedgerPendingCount` /
+  `refundLedgerNotApplicableCount`，CSV 摘要行增加 posted/pending。方便启用
+  `nexus.refund-ledger.enabled` 后查看哪些 SUCCEEDED 退款已入账、待清分完成
+  或属于 FAILED clearing 的 N/A；未启用时成功退款默认显示为 pending。
+- **验证**：`OrchestratedReconciliationServiceTest` **9/9**（新增
+  posted/pending/N/A 三状态计数 + CSV 表头断言），BUILD SUCCESSFUL。
+
 ## 10. 本轮收尾时仍存在的发布阻断（不能说“已经全部解决”）
 
 以下不是遗漏的小修，而是仍需要架构/数据模型决策或跨服务改造；本批不能把它们标成完成：

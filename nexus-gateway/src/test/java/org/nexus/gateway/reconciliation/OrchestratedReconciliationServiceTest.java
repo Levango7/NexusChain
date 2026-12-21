@@ -198,7 +198,7 @@ class OrchestratedReconciliationServiceTest {
 
         assertTrue(csv.contains("# Refund detail"));
         assertTrue(csv.contains("refund_id,payment_id,merchant_id,amount,currency,status,"
-                + "connector,connector_refund_id,request_id,created_at,updated_at"));
+                + "connector,connector_refund_id,request_id,created_at,updated_at,ledger_posting_state"));
         assertTrue(csv.contains("rf_csv,pay_csv,100,2000,USD,SUCCEEDED,,,"));
     }
 
@@ -231,5 +231,27 @@ class OrchestratedReconciliationServiceTest {
         List<Map<String, Object>> ds = (List<Map<String, Object>>) summary.get("discrepancies");
         assertTrue(ds.stream().anyMatch(d -> "REFUND_SUCCEEDED_PAYMENT_NOT_REFUNDED"
                 .equals(d.get("code")) && "pay_drift".equals(d.get("paymentId"))));
+    }
+
+    @Test
+    void summaryCountsRefundLedgerPostingStates() {
+        OrchestratedRefund posted = refund("pay_a", "rf_posted", 100,
+                OrchestratedRefund.STATUS_SUCCEEDED);
+        posted.setLedgerPostingState(OrchestratedRefund.LEDGER_POSTED);
+        OrchestratedRefund pending = refund("pay_b", "rf_pending", 100,
+                OrchestratedRefund.STATUS_SUCCEEDED);
+        OrchestratedRefund na = refund("pay_c", "rf_na", 100,
+                OrchestratedRefund.STATUS_SUCCEEDED);
+        na.setLedgerPostingState(OrchestratedRefund.LEDGER_NOT_APPLICABLE);
+        stub(List.of(), List.of(posted, pending, na), List.of(), List.of());
+        when(refunds.sumAmountByPaymentIdAndStatus(anyString(), eq(OrchestratedRefund.STATUS_SUCCEEDED)))
+                .thenReturn(100L);
+
+        Map<String, Object> summary = service.summarize(100L, date);
+
+        assertEquals(1, summary.get("refundLedgerPostedCount"));
+        assertEquals(1, summary.get("refundLedgerPendingCount"));
+        assertEquals(1, summary.get("refundLedgerNotApplicableCount"));
+        assertEquals(3, summary.get("refundSucceededCount"));
     }
 }
