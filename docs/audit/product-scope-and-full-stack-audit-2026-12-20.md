@@ -1116,9 +1116,9 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
 - 同步在 `deploy/k8s/tests/prometheus-rules.test.yaml` 增加 4 条告警各
   trigger / for 边界 / 不触发用例（覆盖口径 30 → 34），并更新规则文件头注释。
   `scripts/extract-prometheus-rules.py` 提取成功（13 groups / 34 rules）、
-  Python YAML 解析通过。**本机未安装 promtool**，`promtool test rules` 需在 CI/
-  有 promtool 的环境实跑；Alertmanager receiver（Slack/PagerDuty/SMTP 凭据）仍需
-  运维配置才能实际送达到人。
+  Python YAML 解析通过；9.42 已用固定版本 promtool 实跑 check rules + test rules
+  通过。Alertmanager receiver（Slack/PagerDuty/SMTP 凭据）仍需运维配置才能实际
+  送达到人。
 
 ### 9.39 第三十七批：Consortium 连接器补齐 keyed 部分退款与退款查询（2026-12-22）
 
@@ -1148,9 +1148,8 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
   Alipay 33/33、Chain 11/11、ConsortiumConnectorApproval 7/7、
   ConsortiumConnector 19/19、Adyen 25/25、HttpPsp 22/22、Stripe 26/26、
   LegacyRefundEndpointSwitch 1/1、ClaimService 6/6。
-- **Prometheus**：提取 13 groups / 34 rules，YAML 解析通过；本机未安装 promtool，
-  `promtool check rules` / `promtool test rules` 需在 CI 或装有 promtool 的环境
-  实跑；Alertmanager receiver/凭据仍需运维配置。
+- **Prometheus**：提取 13 groups / 34 rules，YAML 解析通过；9.42 已用固定版本
+  promtool 实跑 check rules + test rules 通过；Alertmanager receiver/凭据仍需运维配置。
 - **目标未标记 complete**：下列 §10 剩余项（旧退款链迁移、部分退款清分/退款流水、
   部分渠道幂等合同、Alertmanager 运维路由、部署迁移执行等）仍未解决，不能宣称
   生产级安全或承载真实资金。
@@ -1166,6 +1165,17 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
 - **验证**：`ConsortiumConnectorApprovalTest` **8/8**（新增“新实例从持久化
   payment 重建审批键并推进 queryPayment”用例）、`ConsortiumConnectorTest`
   **19/19**，BUILD SUCCESSFUL。
+
+### 9.42 第四十批：固定版本 promtool 实跑确认 Recovery 规则（2026-12-22）
+
+- 本机下载并按 CI workflow pin 的 sha256 校验
+  `prometheus-3.15.1.linux-amd64.tar.gz`，运行：
+  - `scripts/extract-prometheus-rules.py` → **13 groups / 34 rules**；
+  - `promtool check rules` → **SUCCESS: 34 rules found**；
+  - `promtool test rules deploy/k8s/tests/prometheus-rules.test.yaml` → **SUCCESS**
+    （含 4 条新增 Recovery 告警的触发/不触发/for 边界用例）。
+- 这消除了 §9.38 的“promtool 仅能在 CI 实跑”未验证状态；Alertmanager receiver
+  配置与真实送达仍属部署验收，不在本地测试范围。
 
 ## 10. 本轮收尾时仍存在的发布阻断（不能说“已经全部解决”）
 
