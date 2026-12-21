@@ -1190,7 +1190,8 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
   运维可在把 `nexus.legacy-refund.enabled` 设为 false 前排空/逐笔确认旧链请求，
   避免切换后仍有孤儿请求；这是排空可观测性，**不等于旧链已迁移或自动转成
   orchestrated 退款**。
-- **验证**：`LegacyRefundDrainServiceTest` **2/2**，BUILD SUCCESSFUL。
+- **验证**：`LegacyRefundDrainServiceTest` **2/2**，BUILD SUCCESSFUL；
+  `V2ApiIntegrationTest` 随新增 Controller 依赖再次运行 BUILD SUCCESSFUL（Spring 上下文装配正常）。
 
 ## 10. 本轮收尾时仍存在的发布阻断（不能说“已经全部解决”）
 
