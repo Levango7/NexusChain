@@ -98,6 +98,12 @@ public class StripeConnector implements PaymentConnector {
             HttpHeaders headers = new HttpHeaders();
             headers.setBearerAuth(apiKey);
             headers.setContentType(MediaType.APPLICATION_FORM_URLENCODED);
+            if (request.getPaymentId() != null && !request.getPaymentId().isBlank()) {
+                // Stripe deduplicates retries with the same Idempotency-Key. The
+                // orchestration payment id is deterministic per merchant+request_id,
+                // so a retry after a claim TTL expiry cannot create a second Intent.
+                headers.set("Idempotency-Key", request.getPaymentId());
+            }
 
             // 交给 Spring 的 form encoder 编码：手工拼接会让 description 中的
             // '&' / '=' 注入额外 Stripe 参数（例如覆盖 amount/currency）。

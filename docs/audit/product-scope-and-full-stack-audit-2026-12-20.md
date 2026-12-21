@@ -1068,6 +1068,14 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
   `:nexus-gateway:test` 全量 **350 suites / 3143 tests / 0 failures / 0 errors /
   0 skipped**，BUILD SUCCESSFUL。
 
+### 9.35 第三十三批：Stripe PaymentIntent 使用确定性幂等键（2026-12-22）
+
+- `StripeConnector.createPayment` 在 real 模式下为 POST `/payment_intents` 设置
+  `Idempotency-Key: request.paymentId`（paymentId 非空时）；配合 9.34 的确定性
+  paymentId，同一商户同一 request_id 在 claim TTL 过期/重试后仍发送同一
+  Idempotency-Key，由 Stripe 端对重复 Intent 创建去重。dry-run/无 key 路径不受影响。
+- **验证**：`StripeConnectorTest` **26/26**（含新增 header 断言），BUILD SUCCESSFUL。
+
 ## 10. 本轮收尾时仍存在的发布阻断（不能说“已经全部解决”）
 
 以下不是遗漏的小修，而是仍需要架构/数据模型决策或跨服务改造；本批不能把它们标成完成：
@@ -1090,7 +1098,9 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
    ShedLock 定时清理孤儿 claim（每 10 分钟、最多 100 条、跳过已映射付款的记录），
    但它只是 housekeeping；9.34 起 paymentId 由 merchant+request_id 确定性派生，
    TTL 重入仍使用同一渠道 out_trade_no，依赖渠道幂等/DB 主键降低双扣风险，
-   但没有渠道侧幂等保障的 connector 仍不能宣称彻底消除 TTL 竞态。
+   9.35 起 Stripe 也发送 Idempotency-Key；但没有渠道侧幂等合同/头部的其他
+   connector（如 generic HTTP PSP、Adyen/Consortium 视 provider 合同而定）仍不能
+   宣称彻底消除 TTL 竞态，需按通道确认幂等支持。
 3. **清分 PROCESSING 已有自动恢复、人工处置、只读列表与指标（B4 残留）**：无账本
    分录的陈旧 PROCESSING 可自动回 PENDING 重领；有账本分录的订单可通过 ADMIN
    `POST /api/v1/recovery-admin/clearing/{orderId}/resolve` 显式 SETTLED 或

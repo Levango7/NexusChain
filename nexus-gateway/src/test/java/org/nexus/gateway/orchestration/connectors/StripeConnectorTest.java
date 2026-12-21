@@ -167,6 +167,22 @@ class StripeConnectorTest {
     }
 
     @Test
+    @DisplayName("real createPayment: Idempotency-Key 使用稳定的 paymentId")
+    void real_createPayment_setsIdempotencyKey() throws Exception {
+        StripeConnector c = newConnector();
+        setField(c, "apiKey", "sk_test_123");
+        RestTemplate rt = injectRestTemplate(c);
+        ArgumentCaptor<HttpEntity> request = ArgumentCaptor.forClass(HttpEntity.class);
+        when(rt.postForEntity(anyString(), request.capture(), eq(Map.class)))
+                .thenReturn(new ResponseEntity<>(Map.of("id", "pi_idem", "status", "processing"),
+                        HttpStatus.OK));
+
+        c.createPayment(sampleRequest());
+
+        assertEquals("pay_1", request.getValue().getHeaders().getFirst("Idempotency-Key"));
+    }
+
+    @Test
     @DisplayName("real createPayment: 返回 processing -> PROCESSING")
     void real_createPayment_processing() throws Exception {
         StripeConnector c = newConnector();
