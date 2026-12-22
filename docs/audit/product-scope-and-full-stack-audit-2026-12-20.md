@@ -1397,6 +1397,22 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
   Slack/PagerDuty/SMTP 凭据与值班接收仍需部署配置。冒烟方法已写入
   `docs/runbooks/alerts.md`。
 
+### 9.57 第五十五批：本地 Docker MySQL 8 + Flyway 11 真实迁移到 V125（2026-12-22）
+
+- 本地启动隔离的 `mysql:8.0` 容器（仅本机映射端口，预检结束即删除），创建
+  `ci_nexus_gateway` schema；用 `flyway/flyway:11`（host network）挂载
+  `nexus-gateway/src/main/resources/db/migration` 执行完整 migrate。
+  结果：**Successfully applied 108 migrations ... now at version v125**
+  （execution time 00:32.577s）。
+- 直接查 MySQL 验证：
+  - `flyway_schema_history` 中 V121、V122、V123、V124、V125 全部 `success=1`；
+  - `orchestrated_payments.refunded_amount` 为 `bigint NOT NULL DEFAULT 0`；
+  - `orchestrated_refunds.ledger_posting_state` 为 `varchar(24) NULL`；
+  - `legacy_refund_migrations` 表存在。
+- 这验证了 gateway 全部迁移（含本轮 V124/V125）在本地 MySQL 8 上真实可执行，
+  比 H2 schema IT 更强；但仍不是生产部署验收：尚未在真实环境启动 gateway 连接
+  该 MySQL、未执行数据回填/旧链排空，也未跑生产 Flyway 运维窗口。
+
 ## 10. 本轮收尾时仍存在的发布阻断（不能说“已经全部解决”）
 
 以下不是遗漏的小修，而是仍需要架构/数据模型决策或跨服务改造；本批不能把它们标成完成：
