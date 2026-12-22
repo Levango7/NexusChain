@@ -44,6 +44,11 @@ apply from: "${rootDir}/../gradle/composite-spotbugs.gradle"
 ext['jackson-2-bom.version'] = '2.21.7'
 ext['jackson-bom.version'] = '3.1.7'
 
+    // 依赖安全升级：CVE-2026-118028（tomcat-embed-core → 11.0.29）、CVE-2026-71290（httpclient5 → 5.6.4）。
+    // io.spring.dependency-management 的 BOM 属性覆盖（根 resolutionStrategy force 对 Boot BOM 无效）。
+    ext['tomcat.version'] = '11.0.29'
+    ext['httpclient5.version'] = '5.6.4'
+
 group = 'org.nexus'
 version = '2.78.1'
 

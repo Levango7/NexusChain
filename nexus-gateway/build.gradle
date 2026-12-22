@@ -10,8 +10,10 @@ plugins {
 // 11.0.25。ext['tomcat.version'] 是 io.spring.dependency-management 插件的
 // 官方 BOM 属性覆盖机制（根 build.gradle 的 resolutionStrategy force 对
 // Spring Boot BOM 无效，已实测）。
-ext['tomcat.version'] = '11.0.25'
+ext['tomcat.version'] = '11.0.29'
 
+
+    ext['httpclient5.version'] = '5.6.4'
 group = 'org.nexus'
 
 
@@ -124,7 +126,7 @@ dependencies {
     // 逐 IP 校验，消除「校验后 DNS 重绑定」的 TOCTOU 窗口（JDK HttpClient 17
     // 不暴露自定义 resolver）。版本与 Spring Boot 4.0.8 BOM 管理版本一致，
     // 避免把平台已统一的其他依赖降级。
-    implementation 'org.apache.httpcomponents.client5:httpclient5:5.5.2'
+    implementation 'org.apache.httpcomponents.client5:httpclient5:5.6.4'
 
     // === Sentinel 熔断 / 限流（替代 Resilience4j） ===
     implementation 'com.alibaba.cloud:spring-cloud-starter-alibaba-sentinel'
