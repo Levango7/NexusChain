@@ -28,7 +28,7 @@ dependencies {
     constraints {
         // CVE-2026-65637 / 65905（CVSS 9.8）+ CVE-2026-65182 / 68525：11.0.24 → 11.0.25
         // （该版本在 nexus-core 的 runtimeClasspath 实测为**零漏洞**，见 run 36803239132 报告）
-        implementation 'org.apache.tomcat.embed:tomcat-embed-core:11.0.25'
+        implementation 'org.apache.tomcat.embed:tomcat-embed-core:11.0.29'
         implementation 'org.apache.tomcat.embed:tomcat-embed-websocket:11.0.25'
         // CVE-2026-53914（CRITICAL，CVSS 9.8）：kotlin-stdlib 传递引入 2.2.21 → 2.4.20（修复版）；
         // jdk7/jdk8 是 kotlin 的别名制品，坐标不同、必须一并约束，否则仍会各报一条。

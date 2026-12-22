@@ -33,7 +33,13 @@ plugins {
 // 11.0.25。ext['tomcat.version'] 是 io.spring.dependency-management 插件的
 // 官方 BOM 属性覆盖机制（根 build.gradle 的 resolutionStrategy force 对
 // Spring Boot BOM 无效，已实测）。
-ext['tomcat.version'] = '11.0.25'
+// CVE-2026-118028（CRITICAL，RewriteValve 规则匹配不停止）：tomcat-embed-core 修于 11.0.29。
+    // ext['tomcat.version'] 是 io.spring.dependency-management 插件的官方覆盖机制。
+    ext['tomcat.version'] = '11.0.29'
+
+    // CVE-2026-71290（CRITICAL，TLS 主机名校验可被冒充服务器）：httpclient5 修于 5.6.4。
+    // 同上，用 Boot BOM 属性覆盖（spring-boot-dependencies 的 httpclient5.version）。
+    ext['httpclient5.version'] = '5.6.4'
 
 group = 'org.nexus'
 version = '2.78.1'
