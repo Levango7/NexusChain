@@ -1413,6 +1413,15 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
   比 H2 schema IT 更强；但仍不是生产部署验收：尚未在真实环境启动 gateway 连接
   该 MySQL、未执行数据回填/旧链排空，也未跑生产 Flyway 运维窗口。
 
+### 9.58 第五十六批：旧退款排空/显式迁移 Runbook（2026-12-22）
+
+- 新增 `docs/runbooks/legacy-refund-migration.md`：记录排空前 summary/outstanding
+  检查、旧开关置 false 并验证 410、三类 `link` JSON 示例（EXECUTED backfill、
+  REJECTED/FAILED backfill、REJECTED/FAILED replaced by new SUCCEEDED refund）、
+  migrations summary/list 验收、误关联处理原则（无删除端点，DBA 变更单修正，
+  不修改 refund_requests 状态）。
+- 这是操作手册，不表示真实排空/生产关联已执行。
+
 ## 10. 本轮收尾时仍存在的发布阻断（不能说“已经全部解决”）
 
 以下不是遗漏的小修，而是仍需要架构/数据模型决策或跨服务改造；本批不能把它们标成完成：
