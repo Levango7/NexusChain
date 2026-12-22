@@ -1422,6 +1422,18 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
   不修改 refund_requests 状态）。
 - 这是操作手册，不表示真实排空/生产关联已执行。
 
+### 9.59 第五十七批：旧退款迁移扩展后 gateway 全量回归（2026-12-22）
+
+- 新增 V125 映射与 5 个 migration service 用例后，完整执行
+  `:nexus-gateway:test`：**356 suites / 3169 tests / 0 failures / 0 errors / 0 skipped**，
+  BUILD SUCCESSFUL（耗时约 8 分钟）。
+- 结合 9.55 的 `V2ApiIntegrationTest` 22/22、V6+V119+V124+V125 Schema IT 2/2、
+  9.57 本地 MySQL 8/Flyway 11 到 V125、9.56 Alertmanager 本地 firing/resolved
+  webhook 冒烟，以及 9.54 的 settlement 40/351，本轮所有本地可执行验证均通过。
+- 仍未完成的是需要真实数据/签字/外部环境的工作：生产旧链排空与逐笔 link、
+  `nexus.refund-ledger.enabled` 财务签字启用、真实 Alertmanager 集群与外部
+  receiver 凭据、provider 服务端幂等合同确认、真实 MySQL 应用启动与部署切换。
+
 ## 10. 本轮收尾时仍存在的发布阻断（不能说“已经全部解决”）
 
 以下不是遗漏的小修，而是仍需要架构/数据模型决策或跨服务改造；本批不能把它们标成完成：
