@@ -12,6 +12,7 @@ import org.nexus.signing.mpc.MpcEngineParticipants;
 import org.nexus.signing.mpc.MpcKeyGeneration;
 import org.nexus.signing.mpc.MpcWallet;
 import org.nexus.signing.mpc.cggmp.CggmpMpcCryptoEngine;
+import org.nexus.signing.mpc.coldwallet.TransferStatus;
 import org.nexus.signing.mpc.persistence.MpcWalletRepository;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.http.HttpStatus;
@@ -180,7 +181,7 @@ class MpcColdWalletControllerTest {
         when(coldWalletService.initMultiSigTransfer(eq(WALLET_ID), anyString(), anyString(),
                 any(BigDecimal.class), eq("USDT"), eq("req-1"), anyList())).thenReturn("tr-1");
         when(coldWalletService.getSessionStatus("tr-1"))
-                .thenReturn(ColdWalletMultiSigService.TransferStatus.PENDING);
+                .thenReturn(TransferStatus.PENDING);
 
         ResponseEntity<Map<String, Object>> resp = controller.initTransfer(transferRequest());
 
@@ -218,14 +219,14 @@ class MpcColdWalletControllerTest {
     @DisplayName("签名 → 广播 → 状态查询：透传编排服务结果")
     void signBroadcastStatus() {
         when(coldWalletService.getSessionStatus("tr-1"))
-                .thenReturn(ColdWalletMultiSigService.TransferStatus.SIGNING);
+                .thenReturn(TransferStatus.SIGNING);
         Map<String, Object> signResp = controller.signTransfer("tr-1");
         assertEquals(2000, signResp.get("statusCode"));
         verify(coldWalletService).participantSign("tr-1");
 
         when(coldWalletService.aggregateAndBroadcast("tr-1")).thenReturn("0xDEAD");
         when(coldWalletService.getSessionStatus("tr-1"))
-                .thenReturn(ColdWalletMultiSigService.TransferStatus.COMPLETED);
+                .thenReturn(TransferStatus.COMPLETED);
         Map<String, Object> broadcastResp = controller.broadcastTransfer("tr-1");
         @SuppressWarnings("unchecked")
         Map<String, Object> data = (Map<String, Object>) broadcastResp.get("data");
@@ -352,6 +353,34 @@ class MpcColdWalletControllerTest {
     }
 
     // ==================== 夹具 ====================
+
+    @Test
+    @DisplayName("取消转账：透传 operator，返回最新状态")
+    void cancelTransferHappyPath() {
+        when(coldWalletService.getSessionStatus("tr-1")).thenReturn(TransferStatus.CANCELLED);
+        java.security.Principal principal = () -> "ops-user";
+
+        Map<String, Object> resp = controller.cancelTransfer("tr-1",
+                new MpcColdWalletController.CancelTransferRequest("  operator mistake  "), principal);
+
+        assertEquals(2000, resp.get("statusCode"));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> data = (Map<String, Object>) resp.get("data");
+        assertEquals("CANCELLED", data.get("status"));
+        verify(coldWalletService).cancel("tr-1", "operator mistake", "ops-user");
+    }
+
+    @Test
+    @DisplayName("取消转账：原因缺失/空白/超长 → IllegalArgumentException（→400）")
+    void cancelTransferValidation() {
+        java.security.Principal principal = () -> "ops-user";
+        assertThrows(IllegalArgumentException.class, () -> controller.cancelTransfer("tr-1", null, principal));
+        assertThrows(IllegalArgumentException.class, () -> controller.cancelTransfer("tr-1",
+                new MpcColdWalletController.CancelTransferRequest("   "), principal));
+        assertThrows(IllegalArgumentException.class, () -> controller.cancelTransfer("tr-1",
+                new MpcColdWalletController.CancelTransferRequest("x".repeat(513)), principal));
+        verify(coldWalletService, never()).cancel(anyString(), anyString(), anyString());
+    }
 
     private static MpcWallet wallet(String walletId, int threshold) {
         MpcWallet w = new MpcWallet();

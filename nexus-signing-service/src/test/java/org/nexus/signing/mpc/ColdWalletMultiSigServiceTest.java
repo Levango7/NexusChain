@@ -7,9 +7,16 @@ import org.junit.jupiter.api.Test;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.nexus.signing.controller.NodeController;
+import org.nexus.signing.mpc.coldwallet.ColdWalletTransfer;
+import org.nexus.signing.mpc.coldwallet.ColdWalletTransferStore;
+import org.nexus.signing.mpc.coldwallet.InMemoryColdWalletTransferStore;
+import org.nexus.signing.mpc.coldwallet.TransferStatus;
+import org.nexus.signing.mpc.idempotency.InMemoryTransferRequestDedupStore;
+import org.nexus.signing.mpc.persistence.InMemoryMpcWalletRepository;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -75,7 +82,7 @@ public class ColdWalletMultiSigServiceTest {
                 new BigDecimal("50000"), "NEX", "req-1",
                 threeOnlineParticipants());
         assertNotNull(sessionId);
-        assertEquals(ColdWalletMultiSigService.TransferStatus.PENDING,
+        assertEquals(TransferStatus.PENDING,
                 service.getSessionStatus(sessionId));
     }
 
@@ -125,7 +132,7 @@ public class ColdWalletMultiSigServiceTest {
                 new BigDecimal("50000"), "NEX", "req-retry",
                 threeOnlineParticipants());
         assertNotNull(sessionId);
-        assertEquals(ColdWalletMultiSigService.TransferStatus.PENDING,
+        assertEquals(TransferStatus.PENDING,
                 service.getSessionStatus(sessionId));
     }
 
@@ -290,9 +297,9 @@ public class ColdWalletMultiSigServiceTest {
         assertEquals(txHash, "0xtxhash");
         // 验证 chainTxHash 已记录
         assertEquals(service.getChainTxHash(sessionId), "0xtxhash");
-        // 注：aggregateAndBroadcast 不更新 session status（production code 行为），
-        // session 仍处于 CREATED → PENDING
-        assertEquals(ColdWalletMultiSigService.TransferStatus.PENDING,
+        // F6：广播成功即落 COMPLETED（不再停留在 PENDING——否则重启/换副本后
+        // 无法区分"已出账"与"未签名"，且终态闸门失效）
+        assertEquals(TransferStatus.COMPLETED,
                 service.getSessionStatus(sessionId));
     }
 
@@ -458,5 +465,141 @@ public class ColdWalletMultiSigServiceTest {
     public void testConstructNullNodeControllerThrows() { assertThrows(NullPointerException.class, () -> {
         new ColdWalletMultiSigService(signer, aggregator, approvalPolicy, null);
         });
+    }
+
+    // ==================== F6 P1：状态跨副本/重启（DB 快照重建） ====================
+
+    private ColdWalletMultiSigService replica(ColdWalletTransferStore store,
+                                              InMemoryTransferRequestDedupStore dedup,
+                                              InMemoryMpcWalletRepository wallets) {
+        ColdWalletMultiSigService instance = new ColdWalletMultiSigService(
+                signer, aggregator, approvalPolicy, nodeController, dedup, wallets, store);
+        ReflectionTestUtils.setField(instance, "allowSkeleton", true);
+        return instance;
+    }
+
+    @Test
+    public void testStateSurvivesAcrossServiceInstances() {
+        InMemoryColdWalletTransferStore store = new InMemoryColdWalletTransferStore();
+        InMemoryTransferRequestDedupStore dedup = new InMemoryTransferRequestDedupStore();
+        InMemoryMpcWalletRepository wallets = new InMemoryMpcWalletRepository();
+        ColdWalletMultiSigService replicaA = replica(store, dedup, wallets);
+        ColdWalletMultiSigService replicaB = replica(store, dedup, wallets);
+
+        replicaA.registerWallet(newWallet("w1", 3));
+        String sessionId = replicaA.initMultiSigTransfer(
+                "w1", "from", "whitelisted-addr",
+                new BigDecimal("50000"), "NEX", "req-cross",
+                threeOnlineParticipants());
+
+        // 副本 B 没有 A 的内存会话：必须靠 DB 快照重建后继续
+        replicaB.participantSign(sessionId);
+        assertEquals(TransferStatus.PENDING, replicaB.getSessionStatus(sessionId));
+
+        when(aggregator.aggregate(any(), anyString())).thenReturn("final-sig");
+        JsonObject ok = new JsonObject();
+        ok.addProperty("code", 2000);
+        ok.addProperty("data", "0xcross");
+        when(nodeController.sendTransaction(anyString())).thenReturn(ok);
+
+        assertEquals("0xcross", replicaA.aggregateAndBroadcast(sessionId));
+        assertEquals(TransferStatus.COMPLETED, replicaB.getSessionStatus(sessionId));
+    }
+
+    @Test
+    public void testExpiredSessionReportsExpiredAndWritesReason() {
+        InMemoryColdWalletTransferStore store = new InMemoryColdWalletTransferStore();
+        Instant past = Instant.now().minusSeconds(600);
+        store.create(new ColdWalletTransfer(
+                "s-exp", "req-exp", "hash", "w1", "0xA", "0xB",
+                BigDecimal.ONE, "NEX", TransferStatus.PENDING, null, null,
+                "TX", 2, 1, List.of(), null, past, past.plusSeconds(1), past), "system");
+        ColdWalletMultiSigService instance = replica(store,
+                new InMemoryTransferRequestDedupStore(), new InMemoryMpcWalletRepository());
+
+        assertEquals(TransferStatus.EXPIRED, instance.getSessionStatus("s-exp"));
+        assertEquals("timed out after 5m without signature", instance.getFailureReason("s-exp"));
+    }
+
+    // ==================== F6 P2：取消语义 ====================
+
+    @Test
+    public void testCancelPendingMarksCancelledAndKeepsRequestIdBound() {
+        service.registerWallet(newWallet("w1", 3));
+        String sessionId = service.initMultiSigTransfer(
+                "w1", "from", "whitelisted-addr",
+                new BigDecimal("50000"), "NEX", "req-cancel",
+                threeOnlineParticipants());
+
+        service.cancel(sessionId, "operator mistake", "ops-user");
+
+        assertEquals(TransferStatus.CANCELLED, service.getSessionStatus(sessionId));
+        assertEquals("operator mistake", service.getFailureReason(sessionId));
+        // requestId 不因取消而释放：同载荷重放仍回放已取消的会话（调用方须换新幂等键）
+        String replay = service.initMultiSigTransfer(
+                "w1", "from", "whitelisted-addr",
+                new BigDecimal("50000"), "NEX", "req-cancel",
+                threeOnlineParticipants());
+        assertEquals(sessionId, replay);
+    }
+
+    @Test
+    public void testCancelCompletedRejected() {
+        service.registerWallet(newWallet("w1", 3));
+        String sessionId = service.initMultiSigTransfer(
+                "w1", "from", "whitelisted-addr",
+                new BigDecimal("50000"), "NEX", "req-done",
+                threeOnlineParticipants());
+        when(aggregator.aggregate(any(), anyString())).thenReturn("final-sig");
+        JsonObject ok = new JsonObject();
+        ok.addProperty("code", 2000);
+        ok.addProperty("data", "0xdone");
+        when(nodeController.sendTransaction(anyString())).thenReturn(ok);
+        service.aggregateAndBroadcast(sessionId);
+        assertEquals(TransferStatus.COMPLETED, service.getSessionStatus(sessionId));
+
+        assertThrows(MpcProtocolException.class,
+                () -> service.cancel(sessionId, "too late", "ops-user"));
+    }
+
+    @Test
+    public void testCancelFailedSessionIsNoOp() {
+        service.registerWallet(newWallet("w1", 3));
+        String sessionId = service.initMultiSigTransfer(
+                "w1", "from", "whitelisted-addr",
+                new BigDecimal("50000"), "NEX", "req-fail",
+                threeOnlineParticipants());
+        when(aggregator.aggregate(any(), anyString())).thenReturn("final-sig");
+        JsonObject err = new JsonObject();
+        err.addProperty("code", 5000);
+        err.addProperty("message", "node error");
+        when(nodeController.sendTransaction(anyString())).thenReturn(err);
+        assertThrows(MpcProtocolException.class,
+                () -> service.aggregateAndBroadcast(sessionId));
+        assertEquals(TransferStatus.FAILED, service.getSessionStatus(sessionId));
+
+        // 已是终态：取消是幂等空操作，不改写原因
+        service.cancel(sessionId, "cleanup", "ops-user");
+        assertEquals(TransferStatus.FAILED, service.getSessionStatus(sessionId));
+        assertTrue(service.getFailureReason(sessionId).contains("broadcast failed"));
+    }
+
+    @Test
+    public void testCancelRequiresReason() {
+        service.registerWallet(newWallet("w1", 3));
+        String sessionId = service.initMultiSigTransfer(
+                "w1", "from", "whitelisted-addr",
+                new BigDecimal("50000"), "NEX", "req-noreason",
+                threeOnlineParticipants());
+        assertThrows(IllegalArgumentException.class,
+                () -> service.cancel(sessionId, "   ", "ops-user"));
+        assertThrows(IllegalArgumentException.class,
+                () -> service.cancel(sessionId, null, "ops-user"));
+    }
+
+    @Test
+    public void testCancelUnknownSessionThrows() {
+        assertThrows(MpcProtocolException.class,
+                () -> service.cancel("unknown-session", "reason", "ops-user"));
     }
 }
