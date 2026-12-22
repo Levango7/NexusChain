@@ -1589,6 +1589,25 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
 - 这是本地代发请求层合同增强；Alipay 服务端是否按该号去重仍需其沙箱/真实协议
   验证，未发包/未调真实 Alipay 服务。
 
+### 9.72 第七十批：第 40 轮最终回归与本地可执行范围状态（2026-12-22）
+
+- 最终执行 `:nexus-gateway:test`：**357 suites / 3175 tests / 0 failures /
+  0 errors / 0 skipped**，BUILD SUCCESSFUL（Alipay 全额退款 idempotency 用例后
+  总数 3174→3175）。上一条完整集成回归（9.70）保持 **16 suites / 107 tests** 全绿；
+  settlement 40/351 全绿；本地 Docker MySQL 8+Flyway 11 全量迁移到 V125；
+  Prometheus 3.15.1→Alertmanager 0.28.1→webhook 整链冒烟、Alertmanager
+  firing/resolved 冒烟、webhook.site 免费 HTTPS 出站头验证均通过。
+- **本地/免费资源范围内可执行的工作已收尾**：旧退款显式迁移映射（V125/ADMIN 端点/
+  H2 演练/runbook）、可选退款 Ledger posting（默认关闭、启用态 H2 IT 通过）、
+  Stripe/Adyen/HttpPsp/DynamicHttpPsp 退款幂等键、Alipay 全额退款
+  `out_request_no`、Chain/Consortium 审批稳定 requestKey 测试、告警实跑和迁移验证
+  均已实现并有本地证据。
+- **明确未实测边界（不伪称已完成）**：没有任何 provider 的真实商户凭据，provider
+  服务端去重行为未验证；退款 Ledger 默认关闭，实际会计入账未在生产启用；没有生产
+  旧退款数据，真实排空/link/旧客户端切换未执行；真实 Alertmanager 集群/外部 receiver
+  凭据、真实生产部署启动与回滚演练未执行。产品仍不得宣称生产级安全或可承载真实资金。
+  这些是未实测/部署操作边界，不是等待商务资源。
+
 ## 10. 本轮收尾时仍存在的发布阻断（不能说“已经全部解决”）
 
 以下不是遗漏的小修，而是仍需要架构/数据模型决策或跨服务改造；本批不能把它们标成完成：
