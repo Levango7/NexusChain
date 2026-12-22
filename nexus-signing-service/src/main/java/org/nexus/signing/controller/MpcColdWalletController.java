@@ -79,6 +79,8 @@ public class MpcColdWalletController {
     private static final int BIZ_OK = 2000;
     /** 依赖不可用业务码（503 语义；区别于 5000 业务失败）。 */
     private static final int BIZ_UNAVAILABLE = 5030;
+    /** requestId 上限（与 V8 表 mpc_transfer_request.request_id 列宽一致）。 */
+    private static final int REQUEST_ID_MAX_LENGTH = 128;
 
     /** 编排实现（{@code MpcService} 接口只有 3 个遗留 stub；DKG 编排方法在其实现类上）。 */
     private final DefaultMpcService mpcService;
@@ -401,6 +403,12 @@ public class MpcColdWalletController {
         requireNonBlank(request.toAddress(), "toAddress");
         requireNonBlank(request.asset(), "asset");
         requireNonBlank(request.requestId(), "requestId");
+        String trimmedRequestId = request.requestId().trim();
+        if (trimmedRequestId.length() > REQUEST_ID_MAX_LENGTH) {
+            throw new IllegalArgumentException(
+                    "requestId must be at most " + REQUEST_ID_MAX_LENGTH
+                            + " characters (got " + trimmedRequestId.length() + ")");
+        }
         if (request.amount() == null || request.amount().signum() <= 0) {
             throw new IllegalArgumentException("amount must be positive");
         }
