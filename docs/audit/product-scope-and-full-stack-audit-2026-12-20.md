@@ -1530,6 +1530,23 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
   DynamicHttpPsp **1/1**，BUILD SUCCESSFUL。这是增强本地合同；provider 服务端是否
   真正按键去重仍取决于各通道合同/沙箱确认。
 
+### 9.68 第六十六批：旧退款迁移 H2 端到端演练与外部依赖口径调整（2026-12-22）
+
+- 新增 `LegacyRefundMigrationH2IT`（`@Tag("integration")`）：H2 执行生产
+  V6（refund_requests）+ V125（legacy_refund_migrations）DDL、`ddl-auto=validate`；
+  - 真实 JPA 保存一条 EXECUTED 旧 RefundRequest（有 chainTxHash）；
+  - `LegacyRefundMigrationService.link` 显式 confirmed 关联到 mock 的新 payment；
+  - 真实 `legacy_refund_migrations` 仓储持久化并回读；`summary` total=1、
+    `byType` 计数正确、list 返回 1 行；
+  - 旧 RefundRequest 的状态/金额未改变，映射 orchestratedRefundId 为 null。
+  - **验证**：`LegacyRefundMigrationH2IT` **1/1**，BUILD SUCCESSFUL。
+- 口径调整（用户明确没有商务/财务签字和生产数据资源）：工程侧不再把“等待财务
+  签字”当作完成任务的前提；退款 Ledger 采用**保守默认关闭**，启用方式与风险已写入
+  决策文档/runbook，由部署方按实际会计政策设置
+  `nexus.refund-ledger.enabled=true`；旧链只提供显式 link 与本地演练，不自动执行
+  生产迁移。provider 服务端幂等、真实 receiver 凭据只能靠免费在线资源/合同确认，
+  无法在本地伪造；这些仍作为未实测边界如实保留，不要求用户提供商务资源。
+
 ## 10. 本轮收尾时仍存在的发布阻断（不能说“已经全部解决”）
 
 以下不是遗漏的小修，而是仍需要架构/数据模型决策或跨服务改造；本批不能把它们标成完成：
