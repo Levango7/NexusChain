@@ -1574,6 +1574,21 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
   落地的代码/迁移/演练项。provider 自有沙箱、真实生产数据排空、真实部署窗口仍
   作为明确未实测边界，不宣称生产可用。
 
+### 9.71 第六十九批：Alipay 全额退款补齐稳定 out_request_no（2026-12-22）
+
+- 发现并修复：`AlipayConnector.refund(connectorPaymentId, amount)` 此前只发送
+  `out_trade_no` 与 `refund_amount`，未带 `out_request_no`；重试可能被 Alipay
+  视为新的退款请求。现对全额退款加入由 `(connectorPaymentId, amount)` 派生的
+  确定性 `out_request_no`：
+  `refund_` + 32 位无连字符 UUID（`UUID.nameUUIDFromBytes`），共 39 位字母数字，
+  符合 Alipay 的 64 位上限；同 payment+amount 重试复用同一号，金额不同不复用。
+  `refundWithKey` 部分退款路径继续使用调用方传入的 `refundRequestId`。
+- 测试：`AlipayConnectorTest.real_refund_includesStableOutRequestNo` 捕获两次全额
+  退款请求，断言 form body 带 `out_request_no` 且两次业务号一致（时间戳/nonce/
+  sign 每次变化，故只比较派生号）；**34/34** 通过。
+- 这是本地代发请求层合同增强；Alipay 服务端是否按该号去重仍需其沙箱/真实协议
+  验证，未发包/未调真实 Alipay 服务。
+
 ## 10. 本轮收尾时仍存在的发布阻断（不能说“已经全部解决”）
 
 以下不是遗漏的小修，而是仍需要架构/数据模型决策或跨服务改造；本批不能把它们标成完成：

@@ -403,6 +403,12 @@ public class AlipayConnector implements PaymentConnector, KeyedRefundConnector {
             // 退款 API：alipay.trade.refund
             Map<String, Object> bizContentMap = new LinkedHashMap<>();
             bizContentMap.put("out_trade_no", connectorPaymentId);
+            // Full refunds here previously omitted out_request_no, so a retry
+            // could become a second refund. Deterministic alphanumeric key,
+            // bounded to 39 chars, is accepted by alipay.trade.refund.
+            bizContentMap.put("out_request_no", "refund_"
+                    + UUID.nameUUIDFromBytes((connectorPaymentId + ":" + amount)
+                            .getBytes(StandardCharsets.UTF_8)).toString().replace("-", ""));
             bizContentMap.put("refund_amount", formatAmount(amount));
             String bizContent;
             try {

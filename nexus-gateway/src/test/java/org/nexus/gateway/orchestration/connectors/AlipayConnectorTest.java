@@ -376,6 +376,32 @@ class AlipayConnectorTest {
     }
 
     @Test
+    @DisplayName("real refund：全额退款也发送稳定 out_request_no")
+    @SuppressWarnings("unchecked")
+    void real_refund_includesStableOutRequestNo() throws Exception {
+        AlipayConnector c = newConnector();
+        setRealMode(c);
+        RestTemplate rt = injectRestTemplate(c);
+        ArgumentCaptor<HttpEntity> req = ArgumentCaptor.forClass(HttpEntity.class);
+        when(rt.postForEntity(anyString(), req.capture(), eq(Map.class)))
+                .thenReturn(new ResponseEntity<>(
+                        Map.of("fund_change", "Y"), HttpStatus.OK));
+
+        ConnectorRefundResult first = c.refund("t1", 1000L);
+        ConnectorRefundResult retry = c.refund("t1", 1000L);
+
+        assertTrue(first.isSuccess());
+        assertTrue(retry.isSuccess());
+        String body = String.valueOf(req.getAllValues().get(0).getBody());
+        assertTrue(body.contains("out_request_no"));
+        java.util.regex.Matcher matcher = java.util.regex.Pattern
+                .compile("out_request_no%22%3A%22([^%]+)%22").matcher(body);
+        assertTrue(matcher.find());
+        assertTrue(String.valueOf(req.getAllValues().get(1).getBody())
+                .contains("out_request_no%22%3A%22" + matcher.group(1) + "%22"));
+    }
+
+    @Test
     @DisplayName("real refund：fund_change=N → fail")
     void real_refund_fundChangeN() throws Exception {
         AlipayConnector c = newConnector();
