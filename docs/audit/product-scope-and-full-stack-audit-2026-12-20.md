@@ -1482,9 +1482,25 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
 - **验证**：`LegacyRefundLinkEndpointTest` **3/3**，BUILD SUCCESSFUL。加上 9.55
   服务层 5/5，旧退款迁移 HTTP 链路已有本地合同覆盖；仍未执行生产真实 link。
 
+### 9.64 第六十二批：刷新 §10 当前发布阻断/决策清单（2026-12-22）
+
+- 在 §10 开头加入“截至 9.63 的最新状态”：本地实现/验证记录（单测、集成、MySQL
+  Flyway、Alertmanager 整链、V125 映射端点）与剩余外部阻断区分开。
+- 更新 §10 第 5 条：反映 V125 显式 mapping 表、ADMIN link 端点、MockMvc 合同、
+  9.61 启用态 Ledger 集成测试、9.57 本地 MySQL 迁移到 V125 均已存在；明确真实
+  旧链排空/逐笔 link、旧客户端切换、财务签字启用、生产部署窗口仍未执行。
+- 仍不把任何外部阻断标为已解决，也不宣称生产可用。
+
 ## 10. 本轮收尾时仍存在的发布阻断（不能说“已经全部解决”）
 
 以下不是遗漏的小修，而是仍需要架构/数据模型决策或跨服务改造；本批不能把它们标成完成：
+
+**截至 9.63 的最新状态（2026-12-22）**：本地可执行的实现与验证已大部分补齐——
+gateway 全量单测 356 suites/3169 tests、完整 integrationTest 15 suites/106 tests 全通过；
+本地 Docker MySQL 8 + Flyway 11 已实际执行全部 108 个迁移到 V125；Alertmanager
+v0.28.1 的 firing/resolved webhook 与 Prometheus 3.15.1→Alertmanager→webhook 整链
+均在本地实跑；旧退款显式迁移映射表/ADMIN 端点/MockMvc 合同已实现。剩余阻断主要是
+需要外部环境、真实数据或业务/财务签字的事项，见下列第 1–9 条中的具体边界。
 
 1. **Outbox 已覆盖成功完成与非成功状态快照，但仍不是 exactly-once（B2 残留）**：
    创建同步成功在 `saveSucceededWithCompletion` 中与 `PAYMENT_COMPLETED` outbox
@@ -1537,15 +1553,18 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
    Recovery Gauge 写入 PrometheusRule 走现有 Alertmanager 路由，但 Alertmanager
    receiver/凭据与值班接收仍需运维配置；9.44 已补退款逐笔 CSV 明细并修复跨日
    累计退款误报，9.48 已实现默认关闭（`nexus.refund-ledger.enabled=false`）的
-   退款 Ledger 部分冲正与对账净额支持，但财务未签署启用，仍不能算退款账本已补齐；
-   9.33 起陈旧 PROCESSING 可由推进器
-   查询收口，查询不支持的保留 pending/仍未知的由 ADMIN 在陈旧阈值后人工 resolve；
-   旧 `RefundController`/旧 PaymentOrder 路径仍独立，9.31 已把非 NEX 拒绝提前到
-   requestRefund（不再先创建/审批），但仍未统一迁移，旧链也不是新部分退款账本的
-   一部分；9.36 新增 `nexus.legacy-refund.enabled=false` 运维关闭开关（410 +
-   替代入口提示），9.43 新增旧链未终态退款只读排空视图（summary + top100
-   outstanding）便于关闭前排空，但默认仍为 true 兼容旧客户端，旧链自动转换/真实
-   迁移仍未完成；V121/V122/V123 迁移需部署时执行。
+   退款 Ledger 部分冲正与对账净额支持，9.61 已用真实 JPA/H2 启用态集成测试验证
+   POSTED 幂等与余额，但财务未签署启用，仍不能算退款账本已补齐。
+   9.33 起陈旧 PROCESSING 可由推进器查询收口，查询不支持的保留 pending/仍未知的由
+   ADMIN 在陈旧阈值后人工 resolve。旧 `RefundController`/旧 PaymentOrder 路径仍独立：
+   9.31 已把非 NEX 拒绝提前到 requestRefund，9.36 新增
+   `nexus.legacy-refund.enabled=false` 开关（410 + 替代入口），9.43 新增未终态
+   summary/outstanding 只读排空视图，9.51 增加 Deprecation/Link 响应头，9.55 新增
+   V125 `legacy_refund_migrations` 与 ADMIN 显式 link/summary/list 端点（只接受终态
+   旧请求、校验商户/金额/链上证据或新 SUCCEEDED 退款），9.63 增加 MockMvc 合同测试。
+   但真实旧链排空、管理员逐笔 link 和旧客户端切换尚未执行（仍默认 true 兼容旧客户端）；
+   mapping 只记证据、不自动转换/不移动资金。9.57 已在本地 Docker MySQL 8 + Flyway 11
+   验证 V119–V125 全部迁移成功；生产部署窗口执行仍未完成。
 6. **已有编排/清分只读对账报告，但全面对账仍未完成（B9 残留）**：
    `/api/v1/reconciliation/orchestrated/{summary,export}` 已覆盖编排支付、退款、
    clearing_order 与 clearing_settlement_records 的汇总和四类差异码；但旧
