@@ -79,6 +79,72 @@ public class ColdWalletMultiSigServiceTest {
                 service.getSessionStatus(sessionId));
     }
 
+    // ==================== F4：requestId 幂等去重 ====================
+
+    @Test
+    public void testInitMultiSigTransferSameRequestIdSamePayloadReplaysSameSession() {
+        service.registerWallet(newWallet("w1", 3));
+        String first = service.initMultiSigTransfer(
+                "w1", "from-addr", "whitelisted-addr",
+                new BigDecimal("50000"), "NEX", "req-dup",
+                threeOnlineParticipants());
+        String second = service.initMultiSigTransfer(
+                "w1", "from-addr", "whitelisted-addr",
+                new BigDecimal("50000"), "NEX", "req-dup",
+                threeOnlineParticipants());
+        assertEquals(first, second, "同 requestId 同载荷应幂等回放原 sessionId");
+    }
+
+    @Test
+    public void testInitMultiSigTransferSameRequestIdDifferentPayloadThrows() {
+        service.registerWallet(newWallet("w1", 3));
+        service.initMultiSigTransfer(
+                "w1", "from-addr", "whitelisted-addr",
+                new BigDecimal("50000"), "NEX", "req-dup",
+                threeOnlineParticipants());
+        assertThrows(MpcProtocolException.class, () -> service.initMultiSigTransfer(
+                "w1", "from-addr", "whitelisted-addr",
+                new BigDecimal("60000"), "NEX", "req-dup",
+                threeOnlineParticipants()), "同 requestId 异载荷应拒绝");
+    }
+
+    @Test
+    public void testInitMultiSigTransferFailedValidationDoesNotConsumeRequestId() {
+        service.registerWallet(newWallet("w1", 3));
+        // 第一次：仅 2 人在线，quorum 失败（校验失败不应消耗 requestId）
+        List<MpcParticipant> twoOnline = List.of(
+                new MpcParticipant("p1", "h1", "pk1"),
+                new MpcParticipant("p2", "h2", "pk2"));
+        assertThrows(MpcProtocolException.class, () -> service.initMultiSigTransfer(
+                "w1", "from-addr", "whitelisted-addr",
+                new BigDecimal("50000"), "NEX", "req-retry",
+                twoOnline));
+        // 第二次：3 人在线，同 requestId 应成功受理（未被第一次失败消耗）
+        String sessionId = service.initMultiSigTransfer(
+                "w1", "from-addr", "whitelisted-addr",
+                new BigDecimal("50000"), "NEX", "req-retry",
+                threeOnlineParticipants());
+        assertNotNull(sessionId);
+        assertEquals(ColdWalletMultiSigService.TransferStatus.PENDING,
+                service.getSessionStatus(sessionId));
+    }
+
+    @Test
+    public void testConstructorNullDedupStoreThrows() {
+        assertThrows(NullPointerException.class, () -> new ColdWalletMultiSigService(
+                signer, aggregator, approvalPolicy, nodeController, null));
+    }
+
+    @Test
+    public void testInitMultiSigTransferNullRequestIdThrows() { assertThrows(NullPointerException.class, () -> {
+        service.registerWallet(newWallet("w1", 3));
+        service.initMultiSigTransfer(
+                "w1", "from-addr", "whitelisted-addr",
+                new BigDecimal("50000"), "NEX", null,
+                threeOnlineParticipants());
+        });
+    }
+
     @Test
     public void testInitMultiSigTransferUnknownWalletThrows() { assertThrows(MpcProtocolException.class, () -> {
         service.initMultiSigTransfer(

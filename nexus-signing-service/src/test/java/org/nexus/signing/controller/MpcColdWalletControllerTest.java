@@ -205,6 +205,11 @@ class MpcColdWalletControllerTest {
                 new MpcColdWalletController.InitTransferRequest(WALLET_ID, "0xA", "0xB",
                         new BigDecimal("1"), "  ", "req-1")), "asset 缺失应拒绝");
         assertThrows(IllegalArgumentException.class, () -> controller.initTransfer(null));
+        // F4：requestId 超长（>128，V8 request_id 列宽）→ 400
+        assertThrows(IllegalArgumentException.class, () -> controller.initTransfer(
+                new MpcColdWalletController.InitTransferRequest(WALLET_ID, "0xA", "0xB",
+                        new BigDecimal("1"), "USDT", "req-" + "x".repeat(130))),
+                "requestId 超过 128 字符应拒绝");
     }
 
     // ==================== 签名 / 广播 / 状态 ====================

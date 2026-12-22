@@ -7,6 +7,8 @@ import org.nexus.signing.mpc.crypto.AggregateRequest;
 import org.nexus.signing.mpc.crypto.AggregateResponse;
 import org.nexus.signing.mpc.crypto.SignRequest;
 import org.nexus.signing.mpc.crypto.SignResponse;
+import org.nexus.signing.mpc.idempotency.InMemoryTransferRequestDedupStore;
+import org.nexus.signing.mpc.idempotency.TransferRequestDedupStore;
 import org.nexus.signing.util.NodeRpcStatus;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -26,6 +28,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
@@ -55,6 +58,7 @@ public class ColdWalletMultiSigService {
     private final MpcSignatureAggregator aggregator;
     private final MpcApprovalPolicy approvalPolicy;
     private final NodeController nodeController;
+    private final TransferRequestDedupStore transferRequestDedupStore;
 
     /** CGGMP21 路径引擎（唯一真实 MPC 引擎；GG20 退役后无第二实现）。 */
     @Autowired(required = false)
@@ -70,15 +74,31 @@ public class ColdWalletMultiSigService {
     @Value("${nexus.mpc.allow-skeleton:false}")
     private boolean allowSkeleton;
 
-    @Autowired
+    /**
+     * 兼容构造（无 Spring 注入场景 / 既有测试）：内存版去重存储。
+     *
+     * <p>与 {@link MpcApprovalPolicy} 的 overload 范式一致：Spring 托管时
+     * 走下方 {@code @Autowired} 5 参构造，注入 DB 权威实现；本构造仅在
+     * 非 Spring 场景使用（进程内 Map，跨副本无效）。</p>
+     */
     public ColdWalletMultiSigService(MpcSigner signer,
                                      MpcSignatureAggregator aggregator,
                                      @Qualifier("mpcApprovalPolicy") MpcApprovalPolicy approvalPolicy,
                                      NodeController nodeController) {
+        this(signer, aggregator, approvalPolicy, nodeController, new InMemoryTransferRequestDedupStore());
+    }
+
+    @Autowired
+    public ColdWalletMultiSigService(MpcSigner signer,
+                                     MpcSignatureAggregator aggregator,
+                                     @Qualifier("mpcApprovalPolicy") MpcApprovalPolicy approvalPolicy,
+                                     NodeController nodeController,
+                                     TransferRequestDedupStore transferRequestDedupStore) {
         this.signer = Objects.requireNonNull(signer, "signer");
         this.aggregator = Objects.requireNonNull(aggregator, "aggregator");
         this.approvalPolicy = Objects.requireNonNull(approvalPolicy, "approvalPolicy");
         this.nodeController = Objects.requireNonNull(nodeController, "nodeController");
+        this.transferRequestDedupStore = Objects.requireNonNull(transferRequestDedupStore, "transferRequestDedupStore");
         log.info("ColdWalletMultiSigService initialised (CGGMP21 single-engine path)");
     }
 
@@ -139,6 +159,7 @@ public class ColdWalletMultiSigService {
         Objects.requireNonNull(walletId, "walletId");
         Objects.requireNonNull(amount, "amount");
         Objects.requireNonNull(onlineParticipants, "onlineParticipants");
+        Objects.requireNonNull(requestId, "requestId");
 
         log.info("Initiating cold-wallet multi-sig transfer: walletId={}, amount={}, asset={}, requestId={}",
                 walletId, amount, asset, requestId);
@@ -163,8 +184,30 @@ public class ColdWalletMultiSigService {
         }
 
         ThresholdPolicy policy = approvalPolicy.getColdWalletPolicy();
-        String sessionId = UUID.randomUUID().toString();
+
+        // F4（requestId 服务端幂等）：先算「钱包 + 完整待签载荷」的绑定哈希，
+        // 再认领 requestId。认领放在所有校验（钱包/quorum/白名单）之后、创建
+        // 会话之前——校验失败不消耗 requestId；认领成功后创建会话。
         String txDataHex = buildTransactionHex(fromAddress, toAddress, amount, asset, requestId);
+        String payloadHash = sha256Hex(walletId + "|" + txDataHex);
+        String sessionId = UUID.randomUUID().toString();
+
+        Optional<TransferRequestDedupStore.TransferRequestClaim> existing =
+                transferRequestDedupStore.claim(requestId, payloadHash, sessionId);
+        if (existing.isPresent()) {
+            TransferRequestDedupStore.TransferRequestClaim claim = existing.get();
+            if (claim.payloadHash().equals(payloadHash)) {
+                // 同 requestId 同载荷：幂等回放原会话 ID，不重复受理/重复签名
+                log.info("Idempotent replay for cold-wallet transfer requestId={}: replaying sessionId={}",
+                        requestId, claim.sessionId());
+                return claim.sessionId();
+            }
+            // 同 requestId 异载荷：拒绝。回放旧会话 ID 会把 A 的受理结果
+            // 误当成 B 的——409 由全局异常处理映射（ILLEGAL_STATE）
+            throw new MpcProtocolException(
+                    MpcProtocolException.Reason.ILLEGAL_STATE,
+                    "requestId already accepted with a different payload: " + requestId);
+        }
 
         MpcSigningSession session = new MpcSigningSession(
                 sessionId, walletId, txDataHex, policy, onlineParticipants);
