@@ -1547,6 +1547,22 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
   生产迁移。provider 服务端幂等、真实 receiver 凭据只能靠免费在线资源/合同确认，
   无法在本地伪造；这些仍作为未实测边界如实保留，不要求用户提供商务资源。
 
+### 9.69 第六十七批：免费在线 webhook.site 验证真实 HTTPS 出站幂等头（2026-12-22）
+
+- 使用 `webhook.site` 免费临时接收器（无需商户账号/密钥，配置默认 JSON 响应
+  `{"id":"psp_online","status":"succeeded"}`；仅测试假 API key
+  `online-smoke-key`，token 冒烟后已 DELETE 204 清理）。通过**临时** JUnit 冒烟
+  （不保留在仓库测试计数中）调用真实 `DynamicHttpPspConnector`：
+  - `createPayment("pay_online", 500, USD)` → HTTPS POST `.../payments` 成功；
+  - `refund("psp_online", 500)` → HTTPS POST `.../payments/psp_online/refund` 成功；
+  - 从 webhook.site requests API 回读实际收到的 headers：
+    `idempotency-key: pay_online` 与 `idempotency-key: refund:psp_online:500`，
+    两次均带 `Authorization: Bearer online-smoke-key`（仅测试假值）。
+- **验证**：真实 public TLS 出站请求携带了预期幂等键；临时测试文件/日志已删除，
+  worktree 不增加 skipped 测试。**边界**：webhook.site 只是免费回显接收器，不是
+  Stripe/Adyen/微信/支付宝 PSP，不能证明任何 provider 服务端按 key 去重；真实
+  provider 幂等仍需其自有沙箱/合同。
+
 ## 10. 本轮收尾时仍存在的发布阻断（不能说“已经全部解决”）
 
 以下不是遗漏的小修，而是仍需要架构/数据模型决策或跨服务改造；本批不能把它们标成完成：
