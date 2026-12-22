@@ -1471,6 +1471,17 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
 - 结合 9.59 的 gateway 全量单测 356/3169，目前本地 gateway 单测/集成套件均通过；
   仍未做真实外部 provider、真实 Alertmanager 集群、生产数据迁移与财务签字启用。
 
+### 9.63 第六十一批：旧退款 link 端点 MockMvc HTTP 合同测试（2026-12-22）
+
+- 新增 `LegacyRefundLinkEndpointTest`（standalone MockMvc）：
+  - `POST /api/v1/recovery-admin/legacy-refunds/9/link` 且 `confirmed=false`
+    → **400**，service 完全未被调用（不能绕过显式确认）；
+  - `confirmed=true` → 正确绑定 JSON 的 migrationType/paymentId/refundId/note，
+    返回 200，并把认证主体 `admin` 作为 createdBy 传入；
+  - `GET .../legacy-refunds/migrations/summary` → 返回 service summary。
+- **验证**：`LegacyRefundLinkEndpointTest` **3/3**，BUILD SUCCESSFUL。加上 9.55
+  服务层 5/5，旧退款迁移 HTTP 链路已有本地合同覆盖；仍未执行生产真实 link。
+
 ## 10. 本轮收尾时仍存在的发布阻断（不能说“已经全部解决”）
 
 以下不是遗漏的小修，而是仍需要架构/数据模型决策或跨服务改造；本批不能把它们标成完成：
