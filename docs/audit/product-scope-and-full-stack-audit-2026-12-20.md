@@ -1491,6 +1491,14 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
   旧链排空/逐笔 link、旧客户端切换、财务签字启用、生产部署窗口仍未执行。
 - 仍不把任何外部阻断标为已解决，也不宣称生产可用。
 
+### 9.65 第六十三批：加入旧退款 link MockMvc 后再次 gateway 全量单测（2026-12-22）
+
+- 重新执行完整 `:nexus-gateway:test`：**357 suites / 3172 tests / 0 failures /
+  0 errors / 0 skipped**，BUILD SUCCESSFUL（约 6 分钟）。新增
+  `LegacyRefundLinkEndpointTest` 3 个用例全部通过；9.59 的 356/3169 计数由本条更新。
+- 本地 gateway 单测与完整 integrationTest（9.62：15/106）当前均全绿；仍未做真实
+  外部 provider、真实 Alertmanager 集群、生产数据排空/link、财务签字启用与生产部署验收。
+
 ## 10. 本轮收尾时仍存在的发布阻断（不能说“已经全部解决”）
 
 以下不是遗漏的小修，而是仍需要架构/数据模型决策或跨服务改造；本批不能把它们标成完成：
