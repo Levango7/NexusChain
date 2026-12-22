@@ -1434,6 +1434,19 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
   `nexus.refund-ledger.enabled` 财务签字启用、真实 Alertmanager 集群与外部
   receiver 凭据、provider 服务端幂等合同确认、真实 MySQL 应用启动与部署切换。
 
+### 9.60 第五十八批：Prometheus 3.15.1 → Alertmanager 0.28.1 → webhook 整链实跑（2026-12-22）
+
+- 本地启动 Prometheus **3.15.1**（127.0.0.1:19090，evaluation_interval=2s）、
+  Alertmanager **0.28.1**（127.0.0.1:19093）与 webhook receiver（19096）。
+  Prometheus 加载本地临时规则 `absent(nexus_local_never_exists_metric)`，规则
+  `NexusLocalPrometheusSmoke` 在 `for: 0s` 后触发；Prometheus `/api/v1/alerts`
+  显示 state=firing、value=1；Alertmanager 实际向 receiver 发送
+  `status=firing` 的 webhook（含 `generatorURL` 指向 Prometheus 规则图、labels、
+  annotations、fingerprint），证明规则求值→告警管理→通知接收整链在本机跑通。
+- 本次使用临时本地规则，不是仓库生产 `PrometheusRule` 在真实集群的加载；真实
+  Alertmanager 路由/外部 receiver 凭据/值班接收仍需部署配置。冒烟方法补充至
+  `docs/runbooks/alerts.md`。
+
 ## 10. 本轮收尾时仍存在的发布阻断（不能说“已经全部解决”）
 
 以下不是遗漏的小修，而是仍需要架构/数据模型决策或跨服务改造；本批不能把它们标成完成：

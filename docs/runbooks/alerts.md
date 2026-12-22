@@ -521,3 +521,10 @@ Alertmanager 路由发出告警：
 `status=resolved`。这只验证了 Alertmanager 本身的路由/通知格式，不代表仓库的
 `PrometheusRule` 已在真实 Prometheus/Alertmanager 集群加载，也不包含真实
 Slack/PagerDuty/SMTP 凭据；真实 receiver/值班接收仍需部署配置。
+
+进一步本地整链冒烟（2026-12-22）：Prometheus v3.15.1（evaluation_interval 2s，
+临时规则 `absent(nexus_local_never_exists_metric)` 生成
+`NexusLocalPrometheusSmoke`）→ Alertmanager v0.28.1 → receiver；Prometheus
+`/api/v1/alerts` 返回 firing，receiver 实际收到带 `generatorURL` 的 firing
+webhook。仍是本地临时规则，不代表仓库 `PrometheusRule` 已加载到真实集群，也不
+替代真实 receiver 凭据/值班配置。
