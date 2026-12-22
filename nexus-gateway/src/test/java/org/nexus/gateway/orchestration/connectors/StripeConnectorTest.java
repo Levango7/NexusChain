@@ -3,6 +3,7 @@ package org.nexus.gateway.orchestration.connectors;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 import org.nexus.gateway.orchestration.connector.ConnectorHealth;
 import org.nexus.gateway.orchestration.connector.ConnectorPaymentRequest;
@@ -21,6 +22,7 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -328,6 +330,10 @@ class StripeConnectorTest {
         ConnectorRefundResult r = c.refund("pi_abc", 1000L);
         assertTrue(r.isSuccess());
         assertEquals("re_123", r.getRefundId());
+        ArgumentCaptor<HttpEntity> captured = ArgumentCaptor.forClass(HttpEntity.class);
+        verify(rt).postForEntity(anyString(), captured.capture(), eq(Map.class));
+        assertEquals("refund:pi_abc:1000",
+                captured.getValue().getHeaders().getFirst("Idempotency-Key"));
     }
 
     @Test

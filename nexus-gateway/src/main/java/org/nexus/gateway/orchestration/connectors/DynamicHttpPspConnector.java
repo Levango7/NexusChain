@@ -176,6 +176,7 @@ public class DynamicHttpPspConnector implements PaymentConnector {
         }
         try {
             HttpRequest httpRequest = newBuilder(apiKey)
+                    .header("Idempotency-Key", "refund:" + connectorPaymentId + ":" + amount)
                     .POST(HttpRequest.BodyPublishers.ofString("{\"amount\":" + amount + "}"))
                     .uri(URI.create(baseUrl + "/payments/" + connectorPaymentId + "/refund"))
                     .build();

@@ -1514,6 +1514,22 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
 - **验证**：`ChainConnectorTest` **12/12**、`ConsortiumConnectorTest` **20/20**，
   BUILD SUCCESSFUL。
 
+### 9.67 第六十五批：Stripe/Adyen/HttpPsp/DynamicHttpPsp 退款幂等键补齐（2026-12-22）
+
+- 发现并修复：上述四个 connector 的 `createPayment` 已带
+  `Idempotency-Key=paymentId`，但全额 `refund(...)` 请求此前没有幂等键；崩溃/超时
+  重试可能重复发起退款。现统一发送：
+  `Idempotency-Key: refund:<connectorPaymentId>:<amount>`。
+  四者当前仅支持全额退款（部分退款在调用前拒绝），同一 payment+amount 重试会复用
+  同一键，金额不同不会误复用；Stripe/Adyen/HttpPsp 在 HTTP `HttpHeaders` 设置，
+  DynamicHttpPsp 在 `HttpRequest` builder 设置。
+- 测试更新：`StripeConnectorTest`/`AdyenConnectorTest`/`HttpPspConnectorTest` 的
+  real refund 用例捕获请求头断言键；`DynamicHttpPspConnectorTest` 本地回环测试在
+  createPayment 后再调用 refund 断言 `refund:psp_1:500`。
+- **验证**：Stripe **26/26**、Adyen **25/25**、HttpPsp **22/22**、
+  DynamicHttpPsp **1/1**，BUILD SUCCESSFUL。这是增强本地合同；provider 服务端是否
+  真正按键去重仍取决于各通道合同/沙箱确认。
+
 ## 10. 本轮收尾时仍存在的发布阻断（不能说“已经全部解决”）
 
 以下不是遗漏的小修，而是仍需要架构/数据模型决策或跨服务改造；本批不能把它们标成完成：

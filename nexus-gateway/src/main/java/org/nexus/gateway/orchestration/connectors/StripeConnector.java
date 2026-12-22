@@ -172,6 +172,9 @@ public class StripeConnector implements PaymentConnector {
             HttpHeaders headers = new HttpHeaders();
             headers.setBearerAuth(apiKey);
             headers.setContentType(MediaType.APPLICATION_FORM_URLENCODED);
+            // Full refund only on Stripe here; stable per payment+amount so a
+            // retried request is deduplicated by Stripe instead of refunding twice.
+            headers.set("Idempotency-Key", "refund:" + connectorPaymentId + ":" + amount);
             MultiValueMap<String, String> form = new LinkedMultiValueMap<>();
             form.add("payment_intent", connectorPaymentId);
             form.add("amount", String.valueOf(amount));

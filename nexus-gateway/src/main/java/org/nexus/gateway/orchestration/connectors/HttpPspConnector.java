@@ -200,6 +200,7 @@ public class HttpPspConnector implements PaymentConnector {
         }
         try {
             HttpHeaders headers = jsonHeadersWithAuth();
+            headers.set("Idempotency-Key", "refund:" + connectorPaymentId + ":" + amount);
             String body = String.format("{\"amount\":%d}", amount);
             HttpEntity<String> entity = new HttpEntity<>(body, headers);
             ResponseEntity<Map> resp = restTemplate.postForEntity(

@@ -4,6 +4,7 @@ import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 import org.nexus.gateway.orchestration.connector.ConnectorPaymentRequest;
 import org.nexus.gateway.orchestration.connector.ConnectorPaymentResult;
+import org.nexus.gateway.orchestration.connector.ConnectorRefundResult;
 
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
@@ -49,6 +50,10 @@ class DynamicHttpPspConnectorTest {
             assertEquals("pay_dyn", idempotencyKey.get());
             assertTrue(requestBody.get().contains("\"reference\":\"pay_dyn\""));
             assertTrue(authorization.get() != null && authorization.get().startsWith("Bearer "));
+
+            ConnectorRefundResult refund = connector.refund("psp_1", 500L);
+            assertTrue(refund.isSuccess());
+            assertEquals("refund:psp_1:500", idempotencyKey.get());
         } finally {
             server.stop(0);
         }
