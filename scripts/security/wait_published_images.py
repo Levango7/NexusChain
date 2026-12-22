@@ -3,14 +3,13 @@
 
 import argparse
 import base64
-import ipaddress
 import json
 import os
 import re
-import socket
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -24,16 +23,12 @@ MODULES = (
 )
 REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 SHA = re.compile(r"[0-9a-f]{40}")
-MAX_CONSECUTIVE_ADDRESS_FAILURES = 5
+MAX_CONSECUTIVE_FETCH_FAILURES = 5
 
 
 class RejectRedirects(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         raise ValueError("redirects are not allowed for CI readiness checks")
-
-
-class ForbiddenApiAddressError(ValueError):
-    """GitHub API DNS resolved to a non-public address (usually a transient runner resolver glitch)."""
 
 
 def validate_public_github_url(url):
@@ -42,12 +37,10 @@ def validate_public_github_url(url):
             or parts.port not in (None, 443) or parts.username or parts.password
             or not parts.path.startswith("/repos/")):
         raise ValueError("only the public GitHub API over HTTPS is allowed")
-    for entry in socket.getaddrinfo(parts.hostname, 443, type=socket.SOCK_STREAM):
-        address = ipaddress.ip_address(entry[4][0])
-        if (address.is_private or address.is_loopback or address.is_link_local
-                or address.is_reserved or address.is_multicast or address.is_unspecified):
-            raise ForbiddenApiAddressError(
-                "private, loopback, link-local, or reserved API addresses are forbidden")
+    # 不在校验器里解析 DNS：GitHub-hosted runner 的部分池会把 api.github.com
+    # 解析到 GitHub 内部私有地址（2026-12-21 run 50878215361 连续 5 次被拒）。
+    # 目标主机硬编码为 api.github.com、仅 HTTPS、禁重定向，且 urllib 会校验
+    # TLS 证书；不存在用户可控主机名的 SSRF 面，私有地址预检只会误杀合法 CI。
 
 
 def request_headers():
@@ -88,7 +81,7 @@ def wait_for_images(repository, sha, fetch=fetch_json, sleeper=time.sleep,
         raise ValueError("attempts must be 1..600 and wait seconds must be 0..60")
 
     run_url = f"https://api.github.com/repos/{repository}/actions/runs?head_sha={sha}&event=push&per_page=100"
-    consecutive_address_failures = 0
+    consecutive_fetch_failures = 0
     for attempt in range(1, max_attempts + 1):
         try:
             runs = fetch(run_url).get("workflow_runs") or []
@@ -110,14 +103,16 @@ def wait_for_images(repository, sha, fetch=fetch_json, sleeper=time.sleep,
                     return 0
                 if str(ci_run.get("conclusion") or "").lower() in {"failure", "cancelled", "timed_out"}:
                     raise RuntimeError(f"CI workflow ended before publication: {ci_run.get('conclusion')}")
-            consecutive_address_failures = 0
-        except ForbiddenApiAddressError as error:
-            consecutive_address_failures += 1
-            if (consecutive_address_failures >= MAX_CONSECUTIVE_ADDRESS_FAILURES
+            consecutive_fetch_failures = 0
+        except (urllib.error.URLError, TimeoutError, OSError) as error:
+            if isinstance(error, urllib.error.HTTPError) and error.code < 500:
+                raise
+            consecutive_fetch_failures += 1
+            if (consecutive_fetch_failures >= MAX_CONSECUTIVE_FETCH_FAILURES
                     or attempt == max_attempts):
                 raise
-            print(f"GitHub API address check failed ({consecutive_address_failures}/"
-                  f"{MAX_CONSECUTIVE_ADDRESS_FAILURES}): {error}; retrying", flush=True)
+            print(f"GitHub API request failed ({consecutive_fetch_failures}/"
+                  f"{MAX_CONSECUTIVE_FETCH_FAILURES}): {error}; retrying", flush=True)
             sleeper(wait_seconds)
             continue
         print(f"publication not complete ({attempt}/{max_attempts}); waiting {wait_seconds}s", flush=True)

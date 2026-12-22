@@ -7,6 +7,7 @@ import io
 import os
 from pathlib import Path
 import unittest
+import urllib.error
 
 
 SPEC = importlib.util.spec_from_file_location("wait_published_images", Path(__file__).with_name("wait_published_images.py"))
@@ -82,11 +83,24 @@ class WaitPublishedImagesTest(unittest.TestCase):
                 sleeper=lambda _: None, max_attempts=2, wait_seconds=0,
             )
 
-    def test_transient_forbidden_api_address_is_retried(self):
+    def test_validate_accepts_only_https_github_api_repo_urls(self):
+        wait_published_images.validate_public_github_url(
+            "https://api.github.com/repos/owner/repository/actions/runs")
+        for url in (
+            "http://api.github.com/repos/owner/repository/actions/runs",
+            "https://api.github.com.evil.example/repos/owner/repository/actions/runs",
+            "https://token@api.github.com/repos/owner/repository/actions/runs",
+            "https://api.github.com:8443/repos/owner/repository/actions/runs",
+            "https://api.github.com/users/owner",
+        ):
+            with self.assertRaises(ValueError):
+                wait_published_images.validate_public_github_url(url)
+
+    def test_transient_fetch_error_is_retried(self):
         ci_run = {"id": 42, "name": wait_published_images.CI_WORKFLOW_NAME, "conclusion": "in_progress"}
         complete = {module: "success" for module in wait_published_images.MODULES}
         responses = [
-            wait_published_images.ForbiddenApiAddressError("resolver returned private address"),
+            urllib.error.URLError("transient DNS/connection failure"),
             run_payload(ci_run),
             jobs_payload(complete),
         ]
@@ -105,22 +119,37 @@ class WaitPublishedImagesTest(unittest.TestCase):
             )
         self.assertEqual(result, 0)
         self.assertEqual(len(sleeps), 1)
-        self.assertIn("address check failed", output.getvalue())
+        self.assertIn("request failed", output.getvalue())
 
-    def test_persistent_forbidden_api_address_fails_bounded(self):
+    def test_persistent_fetch_error_fails_bounded(self):
         calls = []
 
         def fetch(_url):
             calls.append(_url)
-            raise wait_published_images.ForbiddenApiAddressError("resolver returned private address")
+            raise urllib.error.URLError("connection refused")
 
         with contextlib.redirect_stdout(io.StringIO()):
-            with self.assertRaises(wait_published_images.ForbiddenApiAddressError):
+            with self.assertRaises(urllib.error.URLError):
                 wait_published_images.wait_for_images(
                     "owner/repository", SHA, fetch=fetch, sleeper=lambda _: None,
                     max_attempts=20, wait_seconds=0,
                 )
-        self.assertEqual(len(calls), wait_published_images.MAX_CONSECUTIVE_ADDRESS_FAILURES)
+        self.assertEqual(len(calls), wait_published_images.MAX_CONSECUTIVE_FETCH_FAILURES)
+
+    def test_non_retryable_http_error_fails_immediately(self):
+        calls = []
+
+        def fetch(_url):
+            calls.append(_url)
+            raise urllib.error.HTTPError(_url, 403, "Forbidden", None, None)
+
+        with self.assertRaises(urllib.error.HTTPError) as raised:
+            wait_published_images.wait_for_images(
+                "owner/repository", SHA, fetch=fetch, sleeper=lambda _: None,
+                max_attempts=20, wait_seconds=0,
+            )
+        raised.exception.close()
+        self.assertEqual(len(calls), 1)
 
     def test_token_from_actions_environment_is_used(self):
         previous = os.environ.get("GH_TOKEN")
