@@ -1460,6 +1460,17 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
 - **验证**：`RefundLedgerPostingH2IT` **1/1**，BUILD SUCCESSFUL。默认开关仍为
   false，未改生产默认；启用仍需财务签字与 9.48/9.47 的前置确认。
 
+### 9.62 第六十批：完整 gateway integrationTest 套件回归（2026-12-22）
+
+- 执行完整 `:nexus-gateway:integrationTest`（不是仅指定 V2/schema IT）：
+  **15 suites / 106 tests / 0 failures / 0 errors / 0 skipped**，
+  BUILD SUCCESSFUL（耗时约 7 分钟）。包含 V2 API（22）、安全攻击载荷（15）、
+  GatewayCore（6）、PaymentE2E（6）、PaymentFlow（8）、RefundApprovalE2E（9）、
+  SubscriptionRefund（6）、OrchestrationE2E（16）、新增 RefundLedgerPostingH2IT（1）
+  与 OrchestratedRefundLedgerSchemaIT（2）等全部通过。
+- 结合 9.59 的 gateway 全量单测 356/3169，目前本地 gateway 单测/集成套件均通过；
+  仍未做真实外部 provider、真实 Alertmanager 集群、生产数据迁移与财务签字启用。
+
 ## 10. 本轮收尾时仍存在的发布阻断（不能说“已经全部解决”）
 
 以下不是遗漏的小修，而是仍需要架构/数据模型决策或跨服务改造；本批不能把它们标成完成：
