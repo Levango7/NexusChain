@@ -6,6 +6,9 @@ import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import org.nexus.gateway.client.ConsortiumRpcClient;
 import org.nexus.gateway.config.GatewayConfig;
+import org.nexus.gateway.approval.ApprovalExecutionLink;
+import org.nexus.gateway.approval.SigningApprovalExecutionService;
+import org.nexus.gateway.approval.SigningOutcome;
 import org.nexus.gateway.orchestration.connector.ConnectorHealth;
 import org.nexus.gateway.orchestration.connector.ConnectorPaymentRequest;
 import org.nexus.gateway.orchestration.connector.ConnectorPaymentResult;
@@ -78,6 +81,30 @@ class ConsortiumConnectorTest {
             assertTrue(r.isSuccess());
             assertEquals(PaymentStatus.PROCESSING, r.getStatus());
             assertEquals("txHash123", r.getTransactionHash());
+        }
+    }
+
+    @Test
+    @DisplayName("createPayment with approval service: stable requestKey derives from paymentId")
+    void createPayment_approvalPath_usesStablePaymentKey() {
+        ConsortiumRpcClient rpc = mock(ConsortiumRpcClient.class);
+        SigningServiceFeignClient signing = mock(SigningServiceFeignClient.class);
+        WalletMgmtFeignClient walletMgmt = mock(WalletMgmtFeignClient.class);
+        SigningApprovalExecutionService approval = mock(SigningApprovalExecutionService.class);
+        try (MockedStatic<WalletUtils> mockedWalletUtils = Mockito.mockStatic(WalletUtils.class)) {
+            mockedWalletUtils.when(() -> WalletUtils.addressToPubkeyHash("0xPayee")).thenReturn("payeeHash");
+            when(approval.signOrAwait(Mockito.eq("execution:CONSORTIUM:pay_1"),
+                    Mockito.eq("CONSORTIUM"), anyString(), anyString(), Mockito.any(), Mockito.eq("NEX")))
+                    .thenReturn(new SigningOutcome(ApprovalExecutionLink.Status.AWAITING_APPROVAL,
+                            "appr_1", null, null));
+
+            ConsortiumConnector c = connectorWith(rpc, signing, walletMgmt, gatewayConfigWith("platformPk"));
+            c.setApprovalExecutionService(approval);
+            ConnectorPaymentResult r = c.createPayment(sampleRequest());
+
+            assertTrue(r.isSuccess());
+            Mockito.verify(approval).signOrAwait(Mockito.eq("execution:CONSORTIUM:pay_1"),
+                    Mockito.eq("CONSORTIUM"), anyString(), anyString(), Mockito.any(), Mockito.eq("NEX"));
         }
     }
 

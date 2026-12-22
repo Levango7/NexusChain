@@ -1499,6 +1499,21 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
 - 本地 gateway 单测与完整 integrationTest（9.62：15/106）当前均全绿；仍未做真实
   外部 provider、真实 Alertmanager 集群、生产数据排空/link、财务签字启用与生产部署验收。
 
+### 9.66 第六十四批：Chain/Consortium 审批路径稳定 requestKey 测试（2026-12-22）
+
+- 新增两个用例（ChainConnectorTest、ConsortiumConnectorTest 的
+  `createPayment_approvalPath_usesStablePaymentKey`）：装配
+  `SigningApprovalExecutionService` 后，模拟大额/待审批返回
+  `SigningOutcome(AWAITING_APPROVAL)`，验证 `approval.signOrAwait` 实际收到：
+  - Chain：`execution:CHAIN:pay_1`（requestType=CHAIN）
+  - Consortium：`execution:CONSORTIUM:pay_1`（requestType=CONSORTIUM）
+  即业务请求键由 paymentId 派生，而不是随机 connectorId；重复支付请求可复用同一
+  审批请求键（这是接口审批执行路径的合同，不等于 provider 服务端幂等确认）。
+- 说明：最初误把该断言加到直签路径，直签 Feign `signTransfer` 不携带 requestKey
+  所以测试失败；随后把断言放到真实使用 requestKey 的审批路径，未修改生产代码。
+- **验证**：`ChainConnectorTest` **12/12**、`ConsortiumConnectorTest` **20/20**，
+  BUILD SUCCESSFUL。
+
 ## 10. 本轮收尾时仍存在的发布阻断（不能说“已经全部解决”）
 
 以下不是遗漏的小修，而是仍需要架构/数据模型决策或跨服务改造；本批不能把它们标成完成：

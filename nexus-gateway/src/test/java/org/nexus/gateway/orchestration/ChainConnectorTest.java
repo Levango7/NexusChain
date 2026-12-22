@@ -89,6 +89,30 @@ class ChainConnectorTest {
     }
 
     @Test
+    @DisplayName("createPayment with approval service: stable requestKey derives from paymentId")
+    void createPayment_approvalPath_usesStablePaymentKey() {
+        ChainRpcClient rpc = mock(ChainRpcClient.class);
+        SigningServiceFeignClient signing = mock(SigningServiceFeignClient.class);
+        WalletMgmtFeignClient walletMgmt = mock(WalletMgmtFeignClient.class);
+        SigningApprovalExecutionService approval = mock(SigningApprovalExecutionService.class);
+        try (MockedStatic<WalletUtils> mockedWalletUtils = Mockito.mockStatic(WalletUtils.class)) {
+            mockedWalletUtils.when(() -> WalletUtils.addressToPubkeyHash("0xPayee")).thenReturn("payeeHash");
+            when(approval.signOrAwait(Mockito.eq("execution:CHAIN:pay_1"),
+                    Mockito.eq("CHAIN"), anyString(), anyString(), Mockito.any(), Mockito.eq("NEX")))
+                    .thenReturn(new SigningOutcome(ApprovalExecutionLink.Status.AWAITING_APPROVAL,
+                            "appr_1", null, null));
+
+            ChainConnector c = connectorWith(rpc, signing, walletMgmt, gatewayConfigWith("platformPk"));
+            c.setApprovalExecutionService(approval);
+            ConnectorPaymentResult r = c.createPayment(sampleRequest());
+
+            assertTrue(r.isSuccess());
+            Mockito.verify(approval).signOrAwait(Mockito.eq("execution:CHAIN:pay_1"),
+                    Mockito.eq("CHAIN"), anyString(), anyString(), Mockito.any(), Mockito.eq("NEX"));
+        }
+    }
+
+    @Test
     @DisplayName("createPayment: invalid payee address -> FAILED")
     void createPayment_invalidPayee() {
         ChainRpcClient rpc = mock(ChainRpcClient.class);
