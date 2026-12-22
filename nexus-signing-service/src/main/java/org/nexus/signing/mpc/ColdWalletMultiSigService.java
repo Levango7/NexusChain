@@ -3,18 +3,25 @@ package org.nexus.signing.mpc;
 import com.google.gson.JsonObject;
 import org.nexus.signing.controller.NodeController;
 import org.nexus.signing.mpc.cggmp.CggmpMpcCryptoEngine;
+import org.nexus.signing.mpc.coldwallet.ColdWalletTransfer;
+import org.nexus.signing.mpc.coldwallet.ColdWalletTransferStore;
+import org.nexus.signing.mpc.coldwallet.InMemoryColdWalletTransferStore;
+import org.nexus.signing.mpc.coldwallet.TransferStatus;
 import org.nexus.signing.mpc.crypto.AggregateRequest;
 import org.nexus.signing.mpc.crypto.AggregateResponse;
 import org.nexus.signing.mpc.crypto.SignRequest;
 import org.nexus.signing.mpc.crypto.SignResponse;
 import org.nexus.signing.mpc.idempotency.InMemoryTransferRequestDedupStore;
 import org.nexus.signing.mpc.idempotency.TransferRequestDedupStore;
+import org.nexus.signing.mpc.persistence.InMemoryMpcWalletRepository;
+import org.nexus.signing.mpc.persistence.MpcWalletRepository;
 import org.nexus.signing.util.NodeRpcStatus;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
@@ -41,6 +48,13 @@ import java.util.stream.Collectors;
  * {@link CggmpMpcCryptoEngine} 一条路径——{@code mpc.engine.cggmp-enabled}
  * 不再选择"用哪条路径"，而是"是否启用真实引擎"（false 时降级为
  * FROZEN skeleton 记账流程，供无集群的本地/沙箱环境使用）。</p>
+ *
+ * <p><b>会话状态持久化（MPC 复审 P1，2026-12-22）</b>：转账状态/失败原因/
+ * 链上哈希/参与者/签名份额落 {@code mpc_transfer_session}（V9），不再只活在
+ * 进程内 Map。prod 是 3–10 副本 + 无会话粘滞，状态必须跨副本/跨重启可读——
+ * 否则 init 落 A、sign 打 B 必 409，pod 重启后已签会话整段消失。
+ * {@code MpcSigningSession} 仍作为「活协议状态」缓存在本进程（轮次消息含随机性、
+ * 只在本进程有意义），副本 B 用 DB 快照按需重建后即可继续签/聚合。</p>
  */
 @Service
 public class ColdWalletMultiSigService {
@@ -49,9 +63,11 @@ public class ColdWalletMultiSigService {
 
     private static final Duration SESSION_TIMEOUT = Duration.ofMinutes(5);
 
+    /** 过期原因（写库，供 GET/审计直读，而不是只在内存里标记）。 */
+    private static final String EXPIRED_REASON = "timed out after 5m without signature";
+
+    /** 活协议状态缓存（仅本进程；权威状态在 {@link ColdWalletTransferStore}）。 */
     private final Map<String, MpcSigningSession> sessions = new ConcurrentHashMap<>();
-    private final Map<String, TransferContext> transferContexts = new ConcurrentHashMap<>();
-    private final Map<String, MpcWallet> wallets = new ConcurrentHashMap<>();
     private final Map<String, List<MpcKeyShare>> keyShares = new ConcurrentHashMap<>();
 
     private final MpcSigner signer;
@@ -59,6 +75,8 @@ public class ColdWalletMultiSigService {
     private final MpcApprovalPolicy approvalPolicy;
     private final NodeController nodeController;
     private final TransferRequestDedupStore transferRequestDedupStore;
+    private final MpcWalletRepository walletRepository;
+    private final ColdWalletTransferStore transferStore;
 
     /** CGGMP21 路径引擎（唯一真实 MPC 引擎；GG20 退役后无第二实现）。 */
     @Autowired(required = false)
@@ -75,17 +93,28 @@ public class ColdWalletMultiSigService {
     private boolean allowSkeleton;
 
     /**
-     * 兼容构造（无 Spring 注入场景 / 既有测试）：内存版去重存储。
-     *
-     * <p>与 {@link MpcApprovalPolicy} 的 overload 范式一致：Spring 托管时
-     * 走下方 {@code @Autowired} 5 参构造，注入 DB 权威实现；本构造仅在
-     * 非 Spring 场景使用（进程内 Map，跨副本无效）。</p>
+     * 兼容构造（无 Spring 注入场景 / 既有单测）：全内存版——dedup / 钱包 / 会话
+     * 存储都在进程内，**不跨副本/重启**，仅用于单测。
      */
     public ColdWalletMultiSigService(MpcSigner signer,
                                      MpcSignatureAggregator aggregator,
                                      @Qualifier("mpcApprovalPolicy") MpcApprovalPolicy approvalPolicy,
                                      NodeController nodeController) {
-        this(signer, aggregator, approvalPolicy, nodeController, new InMemoryTransferRequestDedupStore());
+        this(signer, aggregator, approvalPolicy, nodeController,
+                new InMemoryTransferRequestDedupStore(),
+                new InMemoryMpcWalletRepository(),
+                new InMemoryColdWalletTransferStore());
+    }
+
+    /** 兼容构造（既有单测注入 dedup 存储；钱包/会话仍走内存实现）。 */
+    public ColdWalletMultiSigService(MpcSigner signer,
+                                     MpcSignatureAggregator aggregator,
+                                     @Qualifier("mpcApprovalPolicy") MpcApprovalPolicy approvalPolicy,
+                                     NodeController nodeController,
+                                     TransferRequestDedupStore transferRequestDedupStore) {
+        this(signer, aggregator, approvalPolicy, nodeController, transferRequestDedupStore,
+                new InMemoryMpcWalletRepository(),
+                new InMemoryColdWalletTransferStore());
     }
 
     @Autowired
@@ -93,13 +122,17 @@ public class ColdWalletMultiSigService {
                                      MpcSignatureAggregator aggregator,
                                      @Qualifier("mpcApprovalPolicy") MpcApprovalPolicy approvalPolicy,
                                      NodeController nodeController,
-                                     TransferRequestDedupStore transferRequestDedupStore) {
+                                     TransferRequestDedupStore transferRequestDedupStore,
+                                     MpcWalletRepository walletRepository,
+                                     ColdWalletTransferStore transferStore) {
         this.signer = Objects.requireNonNull(signer, "signer");
         this.aggregator = Objects.requireNonNull(aggregator, "aggregator");
         this.approvalPolicy = Objects.requireNonNull(approvalPolicy, "approvalPolicy");
         this.nodeController = Objects.requireNonNull(nodeController, "nodeController");
         this.transferRequestDedupStore = Objects.requireNonNull(transferRequestDedupStore, "transferRequestDedupStore");
-        log.info("ColdWalletMultiSigService initialised (CGGMP21 single-engine path)");
+        this.walletRepository = Objects.requireNonNull(walletRepository, "walletRepository");
+        this.transferStore = Objects.requireNonNull(transferStore, "transferStore");
+        log.info("ColdWalletMultiSigService initialised (CGGMP21 single-engine path, durable transfer state)");
     }
 
     /**
@@ -123,32 +156,6 @@ public class ColdWalletMultiSigService {
         return selectActiveEngine() != null;
     }
 
-    private static final class TransferContext {
-        final String walletId;
-        final String fromAddress;
-        final String toAddress;
-        final BigDecimal amount;
-        final String asset;
-        final String requestId;
-        final Instant createdAt = Instant.now();
-        String chainTxHash;
-        String failureReason;
-
-        TransferContext(String walletId, String fromAddress, String toAddress,
-                        BigDecimal amount, String asset, String requestId) {
-            this.walletId = walletId;
-            this.fromAddress = fromAddress;
-            this.toAddress = toAddress;
-            this.amount = amount;
-            this.asset = asset;
-            this.requestId = requestId;
-        }
-    }
-
-    public enum TransferStatus {
-        PENDING, SIGNING, COMPLETED, EXPIRED, FAILED
-    }
-
     public String initMultiSigTransfer(String walletId,
                                        String fromAddress,
                                        String toAddress,
@@ -164,12 +171,10 @@ public class ColdWalletMultiSigService {
         log.info("Initiating cold-wallet multi-sig transfer: walletId={}, amount={}, asset={}, requestId={}",
                 walletId, amount, asset, requestId);
 
-        MpcWallet wallet = wallets.get(walletId);
-        if (wallet == null) {
-            throw new MpcProtocolException(
-                    MpcProtocolException.Reason.ILLEGAL_STATE,
-                    "unknown MPC wallet: " + walletId);
-        }
+        MpcWallet wallet = walletRepository.findById(walletId)
+                .orElseThrow(() -> new MpcProtocolException(
+                        MpcProtocolException.Reason.ILLEGAL_STATE,
+                        "unknown MPC wallet: " + walletId));
 
         if (!approvalPolicy.canSign(amount, onlineParticipants)) {
             throw new MpcProtocolException(
@@ -196,40 +201,68 @@ public class ColdWalletMultiSigService {
                 transferRequestDedupStore.claim(requestId, payloadHash, sessionId);
         if (existing.isPresent()) {
             TransferRequestDedupStore.TransferRequestClaim claim = existing.get();
-            if (claim.payloadHash().equals(payloadHash)) {
-                // 同 requestId 同载荷：幂等回放原会话 ID，不重复受理/重复签名
-                log.info("Idempotent replay for cold-wallet transfer requestId={}: replaying sessionId={}",
-                        requestId, claim.sessionId());
-                return claim.sessionId();
+            if (!claim.payloadHash().equals(payloadHash)) {
+                // 同 requestId 异载荷：拒绝。回放旧会话 ID 会把 A 的受理结果
+                // 误当成 B 的——409 由全局异常处理映射（ILLEGAL_STATE）
+                throw new MpcProtocolException(
+                        MpcProtocolException.Reason.ILLEGAL_STATE,
+                        "requestId already accepted with a different payload: " + requestId);
             }
-            // 同 requestId 异载荷：拒绝。回放旧会话 ID 会把 A 的受理结果
-            // 误当成 B 的——409 由全局异常处理映射（ILLEGAL_STATE）
-            throw new MpcProtocolException(
-                    MpcProtocolException.Reason.ILLEGAL_STATE,
-                    "requestId already accepted with a different payload: " + requestId);
+            // 同 requestId 同载荷：幂等回放原会话 ID。
+            // 若 F4 已登记但会话行缺失（上一轮落库失败 / 升级前只跑了 F4），
+            // 按同一 sessionId 补建——换新 ID 等于把已受理的请求判死。
+            if (transferStore.find(claim.sessionId()).isEmpty()) {
+                persistNewTransfer(claim.sessionId(), requestId, payloadHash, walletId,
+                        fromAddress, toAddress, amount, asset, txDataHex, policy, onlineParticipants);
+                sessions.put(claim.sessionId(), newSigningSession(
+                        claim.sessionId(), walletId, txDataHex, policy, onlineParticipants));
+            }
+            log.info("Idempotent replay for cold-wallet transfer requestId={}: replaying sessionId={}",
+                    requestId, claim.sessionId());
+            return claim.sessionId();
         }
 
-        MpcSigningSession session = new MpcSigningSession(
-                sessionId, walletId, txDataHex, policy, onlineParticipants);
-        sessions.put(sessionId, session);
+        try {
+            persistNewTransfer(sessionId, requestId, payloadHash, walletId,
+                    fromAddress, toAddress, amount, asset, txDataHex, policy, onlineParticipants);
+        } catch (DataIntegrityViolationException e) {
+            // 极窄竞态：另一副本在同一 requestId 上补建会话行（F4 登记行已存在、
+            // 会话行缺失时两副本同时补建）。回读赢家行保持幂等。
+            ColdWalletTransfer winner = transferStore.findByRequestId(requestId).orElseThrow(() -> e);
+            log.info("Concurrent init lost the race for requestId={}: replaying sessionId={}",
+                    requestId, winner.sessionId());
+            return winner.sessionId();
+        }
 
-        TransferContext ctx = new TransferContext(
-                walletId, fromAddress, toAddress, amount, asset, requestId);
-        transferContexts.put(sessionId, ctx);
+        sessions.put(sessionId, newSigningSession(sessionId, walletId, txDataHex, policy, onlineParticipants));
 
         log.info("Cold-wallet multi-sig transfer initiated: sessionId={}, threshold={}",
                 sessionId, policy.getThreshold());
         return sessionId;
     }
 
+    /**
+     * 执行一次参与方签名（引擎侧产出 r||s）。
+     *
+     * <p>状态全部以 {@link ColdWalletTransferStore} 为准：跨副本时用 DB 快照
+     * 重建会话（参与者 endpoint + 已有份额），再调引擎——引擎按钱包维度的
+     * 会话 ID 从磁盘恢复份额，与哪个副本驱动无关。</p>
+     */
     public void participantSign(String sessionId) {
-        MpcSigningSession session = requireSession(sessionId);
-        if (isExpired(session)) {
-            session.markExpired();
+        ColdWalletTransfer transfer = requireTransfer(sessionId);
+        if (transfer.status().isTerminal()) {
+            throw new MpcProtocolException(
+                    MpcProtocolException.Reason.ILLEGAL_STATE,
+                    "session " + sessionId + " in terminal state " + transfer.status());
+        }
+        if (isExpired(transfer)) {
+            transferStore.markStatus(sessionId, TransferStatus.EXPIRED, EXPIRED_REASON, "system");
             throw new MpcProtocolException(
                     MpcProtocolException.Reason.TIMEOUT,
                     "session " + sessionId + " expired before signing");
         }
+
+        MpcSigningSession session = ensureSession(transfer);
         if (session.getStatus() != MpcSigningSession.SessionStatus.CREATED
                 && session.getStatus() != MpcSigningSession.SessionStatus.ROUND_IN_PROGRESS) {
             throw new MpcProtocolException(
@@ -237,7 +270,7 @@ public class ColdWalletMultiSigService {
                     "session " + sessionId + " is in state " + session.getStatus());
         }
 
-        MpcWallet wallet = wallets.get(session.getWalletId());
+        MpcWallet wallet = walletRepository.findById(session.getWalletId()).orElse(null);
         List<MpcKeyShare> shares = keyShares.get(session.getWalletId());
         if (shares == null) {
             shares = new ArrayList<>();
@@ -255,15 +288,12 @@ public class ColdWalletMultiSigService {
         if (engine != null && wallet != null && wallet.getPublicKey() != null) {
             try {
                 runRealMpcSign(session, wallet, engine);
+                persistSignature(sessionId, session);
                 log.info("Participant signing complete for session {} (real MPC engine: CGGMP21)",
                         sessionId);
                 return;
             } catch (MpcProtocolException e) {
-                session.markFailed(e.getReason(), e.getMessage(), e.getBlamedParticipant());
-                TransferContext ctx = transferContexts.get(sessionId);
-                if (ctx != null) {
-                    ctx.failureReason = e.getMessage();
-                }
+                failSession(session, e);
                 throw e;
             }
         }
@@ -273,23 +303,17 @@ public class ColdWalletMultiSigService {
             String reason = "真实 MPC 引擎不可用（cggmp-enabled=false 或健康检查失败），"
                     + "生产禁止 FROZEN 伪签名: sessionId=" + sessionId;
             session.markFailed(MpcProtocolException.Reason.ILLEGAL_STATE, reason, null);
-            TransferContext ctx = transferContexts.get(sessionId);
-            if (ctx != null) {
-                ctx.failureReason = reason;
-            }
+            recordFailure(sessionId, reason);
             throw new MpcProtocolException(MpcProtocolException.Reason.ILLEGAL_STATE, reason);
         }
 
         // 回退：FROZEN skeleton（仅沙箱/单测，需显式开启 allow-skeleton）
         try {
             signer.runSigningRounds(session, shares);
+            persistSignature(sessionId, session);
             log.info("Participant signing complete for session {} (skeleton mode)", sessionId);
         } catch (MpcProtocolException e) {
-            session.markFailed(e.getReason(), e.getMessage(), e.getBlamedParticipant());
-            TransferContext ctx = transferContexts.get(sessionId);
-            if (ctx != null) {
-                ctx.failureReason = e.getMessage();
-            }
+            failSession(session, e);
             throw e;
         }
     }
@@ -355,51 +379,57 @@ public class ColdWalletMultiSigService {
     }
 
     public String aggregateAndBroadcast(String sessionId) {
-        MpcSigningSession session = requireSession(sessionId);
-        TransferContext ctx = transferContexts.get(sessionId);
-        if (ctx == null) {
+        ColdWalletTransfer transfer = requireTransfer(sessionId);
+
+        // 复审#2（PR #923）：终态闸门 + 广播幂等。
+        // · 已成功广播（chainTxHash 已记录）→ 幂等返回原 txHash，不重放聚合/广播；
+        // · COMPLETED/FAILED/EXPIRED/CANCELLED 终态拒绝重入（资金路径不静默重试，
+        //   防 SIGNER 凭证在 5 分钟会话窗口内重放 broadcast 接口反复刷链上提交）。
+        if (transfer.chainTxHash() != null) {
+            log.info("Cold-wallet transfer already broadcast, idempotent return: sessionId={}, txHash={}",
+                    sessionId, transfer.chainTxHash());
+            return transfer.chainTxHash();
+        }
+        if (transfer.status() == TransferStatus.COMPLETED) {
             throw new MpcProtocolException(
                     MpcProtocolException.Reason.ILLEGAL_STATE,
-                    "no transfer context for session " + sessionId);
+                    "session " + sessionId + " is COMPLETED but has no recorded txHash; "
+                            + "refusing to re-aggregate/re-broadcast (investigate audit trail)");
         }
-        if (isExpired(session)) {
-            session.markExpired();
+        if (transfer.status().isTerminal()) {
+            throw new MpcProtocolException(
+                    MpcProtocolException.Reason.ILLEGAL_STATE,
+                    "session " + sessionId + " in terminal state " + transfer.status()
+                            + "; broadcast replay rejected (open a new session)");
+        }
+        if (isExpired(transfer)) {
+            transferStore.markStatus(sessionId, TransferStatus.EXPIRED, EXPIRED_REASON, "system");
             throw new MpcProtocolException(
                     MpcProtocolException.Reason.TIMEOUT,
                     "session " + sessionId + " expired before aggregation");
         }
 
-        // 复审#2（PR #923）：终态闸门 + 广播幂等。
-        // · 已成功广播（chainTxHash 已记录）→ 幂等返回原 txHash，不重放聚合/广播；
-        // · COMPLETED/FAILED 终态拒绝重入（资金路径不静默重试，防 SIGNER 凭证在
-        //   5 分钟会话窗口内重放 broadcast 接口反复刷链上提交）。
-        if (ctx.chainTxHash != null) {
-            log.info("Cold-wallet transfer already broadcast, idempotent return: sessionId={}, txHash={}",
-                    sessionId, ctx.chainTxHash);
-            return ctx.chainTxHash;
-        }
-        MpcSigningSession.SessionStatus st = session.getStatus();
-        if (st == MpcSigningSession.SessionStatus.COMPLETED
-                || st == MpcSigningSession.SessionStatus.FAILED) {
-            throw new MpcProtocolException(
-                    MpcProtocolException.Reason.ILLEGAL_STATE,
-                    "session " + sessionId + " in terminal state " + st
-                            + "; broadcast replay rejected (open a new session)");
-        }
-
+        MpcSigningSession session = ensureSession(transfer);
         synchronized (session) {
-            // double-check：并发双击时后到者在此看到 chainTxHash 已置位 → 幂等返回
-            if (ctx.chainTxHash != null) {
-                return ctx.chainTxHash;
+            // double-check：并发双击（或另一副本）时后到者在此看到 chainTxHash 已置位 → 幂等返回
+            ColdWalletTransfer latest = requireTransfer(sessionId);
+            if (latest.chainTxHash() != null) {
+                return latest.chainTxHash();
             }
-            return doAggregateAndBroadcast(session, ctx);
+            if (latest.status().isTerminal()) {
+                throw new MpcProtocolException(
+                        MpcProtocolException.Reason.ILLEGAL_STATE,
+                        "session " + sessionId + " in terminal state " + latest.status()
+                                + " (cancelled/failed while aggregating)");
+            }
+            return doAggregateAndBroadcast(session, latest);
         }
     }
 
     /** 聚合 + 链上广播的临界区（由 aggregateAndBroadcast 在 synchronized(session) 内调用）。 */
-    private String doAggregateAndBroadcast(MpcSigningSession session, TransferContext ctx) {
+    private String doAggregateAndBroadcast(MpcSigningSession session, ColdWalletTransfer transfer) {
         String sessionId = session.getSessionId();
-        MpcWallet wallet = wallets.get(session.getWalletId());
+        MpcWallet wallet = walletRepository.findById(transfer.walletId()).orElse(null);
         CggmpMpcCryptoEngine engine = selectActiveEngine();
         boolean realPath = engine != null && wallet != null && wallet.getPublicKey() != null;
 
@@ -408,7 +438,7 @@ public class ColdWalletMultiSigService {
             String reason = "真实 MPC 引擎不可用（cggmp-enabled=false 或健康检查失败），"
                     + "生产禁止 FROZEN 伪签名聚合: sessionId=" + sessionId;
             session.markFailed(MpcProtocolException.Reason.ILLEGAL_STATE, reason, null);
-            ctx.failureReason = reason;
+            recordFailure(sessionId, reason);
             throw new MpcProtocolException(MpcProtocolException.Reason.ILLEGAL_STATE, reason);
         }
 
@@ -423,33 +453,33 @@ public class ColdWalletMultiSigService {
                 signatureHex = aggregator.aggregate(session, jointPublicKeyHex);
             }
         } catch (MpcProtocolException e) {
-            ctx.failureReason = e.getMessage();
+            recordFailure(sessionId, e.getMessage());
             throw e;
         }
+
+        // 先落最终签名（取证/审计：即便广播失败，签名本身也是"已经产出了什么"的事实），
+        // 广播成功才把状态推到 COMPLETED 并记录 txHash。
+        persistSignature(sessionId, session);
 
         JsonObject broadcastResult = nodeController.sendTransaction(signatureHex);
         if (!NodeRpcStatus.isSuccess(broadcastResult)) {
             String error = broadcastResult == null ? "node rpc returned null"
                     : broadcastResult.has("message") ? broadcastResult.get("message").getAsString()
                     : "unknown node rpc error";
-            // 复审#2：真实路径在广播前已 markCompleted，广播失败不得把 COMPLETED
-            // 降级为 FAILED（状态机污染/审计失真）；失败原因记入 ctx.failureReason。
-            if (session.getStatus() != MpcSigningSession.SessionStatus.COMPLETED) {
-                session.markFailed(
-                        MpcProtocolException.Reason.ILLEGAL_STATE,
-                        "on-chain broadcast failed: " + error,
-                        null);
-            }
-            ctx.failureReason = error;
+            // 复审#2：广播失败不得静默重试；签名保留在库里供取证（不再重签——
+            // 重签换 (r,s) 会产生第二个等价签名，审计上更难收敛）。
+            recordFailure(sessionId,
+                    "on-chain broadcast failed: " + error + " (signature retained for forensic re-broadcast)");
             throw new MpcProtocolException(
                     MpcProtocolException.Reason.ILLEGAL_STATE,
                     "on-chain broadcast failed: " + error);
         }
 
-        ctx.chainTxHash = broadcastResult.has("data") ? broadcastResult.get("data").getAsString() : null;
+        String txHash = broadcastResult.has("data") ? broadcastResult.get("data").getAsString() : null;
+        transferStore.markCompleted(sessionId, txHash, signatureHex, "system");
         log.info("Cold-wallet multi-sig transfer broadcast: sessionId={}, txHash={}",
-                sessionId, ctx.chainTxHash);
-        return ctx.chainTxHash;
+                sessionId, txHash);
+        return txHash;
     }
 
     private String runRealMpcAggregate(MpcSigningSession session,
@@ -477,35 +507,66 @@ public class ColdWalletMultiSigService {
                     MpcProtocolException.Reason.SHARE_VERIFICATION_FAILED,
                     "MPC aggregate failed: " + resp.getError());
         }
-
         session.markCompleted(resp.getSignature());
         return resp.getSignature();
     }
 
     public TransferStatus getSessionStatus(String sessionId) {
-        MpcSigningSession session = sessions.get(sessionId);
-        if (session == null) {
+        ColdWalletTransfer transfer = transferStore.find(sessionId).orElse(null);
+        if (transfer == null) {
             return null;
         }
-        if (isExpired(session) && session.getStatus() != MpcSigningSession.SessionStatus.COMPLETED) {
-            session.markExpired();
+        if (!transfer.status().isTerminal() && isExpired(transfer)) {
+            // GET 时懒过期：写库，而不是只在内存里标一下——副本 B 的 GET 也要看到同样结果。
+            transferStore.markStatus(sessionId, TransferStatus.EXPIRED, EXPIRED_REASON, "system");
+            return TransferStatus.EXPIRED;
         }
-        return mapStatus(session);
+        return transfer.status();
     }
 
     public String getChainTxHash(String sessionId) {
-        TransferContext ctx = transferContexts.get(sessionId);
-        return ctx != null ? ctx.chainTxHash : null;
+        return transferStore.find(sessionId).map(ColdWalletTransfer::chainTxHash).orElse(null);
     }
 
     public String getFailureReason(String sessionId) {
-        TransferContext ctx = transferContexts.get(sessionId);
-        return ctx != null ? ctx.failureReason : null;
+        return transferStore.find(sessionId).map(ColdWalletTransfer::failureReason).orElse(null);
+    }
+
+    /**
+     * 取消一笔未完成的转账（SIGNER + 必填原因）。
+     *
+     * <p>语义：只有 PENDING/SIGNING 可取消；COMPLETED 拒绝（资金已出）；
+     * FAILED/EXPIRED/CANCELLED 视为已终态，幂等返回不改写历史。
+     * <b>requestId 不因取消而释放</b>——同一 requestId 重新发起仍回放旧会话，
+     * 调用方必须换新的业务幂等键（与 F4 的"永久单次使用"口径一致）。</p>
+     */
+    public void cancel(String sessionId, String reason, String operator) {
+        Objects.requireNonNull(sessionId, "sessionId");
+        if (reason == null || reason.isBlank()) {
+            throw new IllegalArgumentException("cancel reason is required");
+        }
+        ColdWalletTransfer transfer = requireTransfer(sessionId);
+        if (transfer.status() == TransferStatus.COMPLETED) {
+            throw new MpcProtocolException(
+                    MpcProtocolException.Reason.ILLEGAL_STATE,
+                    "cannot cancel a COMPLETED transfer: " + sessionId);
+        }
+        if (transfer.status().isTerminal()) {
+            // FAILED / EXPIRED / CANCELLED：已经是终态，取消是幂等空操作
+            log.info("Cancel is a no-op for terminal session: sessionId={}, status={}",
+                    sessionId, transfer.status());
+            return;
+        }
+        String actor = operator == null || operator.isBlank() ? "unknown" : operator;
+        transferStore.markStatus(sessionId, TransferStatus.CANCELLED, reason.trim(), actor);
+        sessions.remove(sessionId);
+        log.info("Cold-wallet transfer cancelled: sessionId={}, operator={}, reason={}",
+                sessionId, actor, reason.trim());
     }
 
     public void registerWallet(MpcWallet wallet) {
         Objects.requireNonNull(wallet, "wallet");
-        wallets.put(wallet.getWalletId(), wallet);
+        walletRepository.save(wallet);
         log.info("Registered MPC wallet: walletId={}, threshold={}",
                 wallet.getWalletId(), wallet.getThreshold());
     }
@@ -517,40 +578,94 @@ public class ColdWalletMultiSigService {
         log.info("Registered key shares for wallet {}: count={}", walletId, shares.size());
     }
 
-    private MpcSigningSession requireSession(String sessionId) {
-        MpcSigningSession session = sessions.get(sessionId);
-        if (session == null) {
-            throw new MpcProtocolException(
-                    MpcProtocolException.Reason.ILLEGAL_STATE,
-                    "unknown session: " + sessionId);
-        }
-        return session;
+    // ------------------------------------------------------------------ 内部
+
+    /**
+     * 把一笔新受理的转账落库（PENDING）。失败即抛出——"内存里受理了、库里没有"
+     * 的资金路径状态是不可接受的（fail-closed）。
+     */
+    private void persistNewTransfer(String sessionId, String requestId, String payloadHash,
+                                    String walletId, String fromAddress, String toAddress,
+                                    BigDecimal amount, String asset, String txDataHex,
+                                    ThresholdPolicy policy, List<MpcParticipant> participants) {
+        Instant now = Instant.now();
+        ColdWalletTransfer transfer = new ColdWalletTransfer(
+                sessionId, requestId, payloadHash, walletId, fromAddress, toAddress,
+                amount, asset, TransferStatus.PENDING, null, null, txDataHex,
+                policy.getThreshold(), participants.size(), participants, null,
+                now, now.plus(SESSION_TIMEOUT), now);
+        transferStore.create(transfer, "system");
+        log.info("Cold-wallet transfer persisted: sessionId={}, requestId={}, threshold={}",
+                sessionId, requestId, policy.getThreshold());
     }
 
-    private boolean isExpired(MpcSigningSession session) {
-        TransferContext ctx = transferContexts.get(session.getSessionId());
-        if (ctx == null) {
-            return false;
-        }
-        return Duration.between(ctx.createdAt, Instant.now()).compareTo(SESSION_TIMEOUT) > 0;
+    private MpcSigningSession newSigningSession(String sessionId, String walletId, String txDataHex,
+                                                ThresholdPolicy policy, List<MpcParticipant> participants) {
+        return new MpcSigningSession(sessionId, walletId, txDataHex, policy, participants);
     }
 
-    private TransferStatus mapStatus(MpcSigningSession session) {
-        switch (session.getStatus()) {
-            case CREATED:
-                return TransferStatus.PENDING;
-            case ROUND_IN_PROGRESS:
-            case AGGREGATING:
-                return TransferStatus.SIGNING;
-            case COMPLETED:
-                return TransferStatus.COMPLETED;
-            case EXPIRED:
-                return TransferStatus.EXPIRED;
-            case FAILED:
-                return TransferStatus.FAILED;
-            default:
-                return TransferStatus.PENDING;
+    /**
+     * 取活会话；本进程没有时用 DB 快照重建。
+     *
+     * <p>重建只还原「参与者（endpoint）、阈值、待签载荷、已产出的签名份额」——
+     * CGGMP21 轮次消息含随机性、跨进程重放无意义，不持久化。</p>
+     */
+    private MpcSigningSession ensureSession(ColdWalletTransfer transfer) {
+        MpcSigningSession cached = sessions.get(transfer.sessionId());
+        if (cached != null) {
+            return cached;
         }
+        ThresholdPolicy policy = new ThresholdPolicy(transfer.signThreshold(), transfer.participantCount());
+        MpcSigningSession rebuilt = new MpcSigningSession(transfer.sessionId(), transfer.walletId(),
+                transfer.txDataHex(), policy, transfer.participants());
+        if (transfer.signatureHex() != null && !transfer.signatureHex().isBlank()) {
+            // 已签过（份额或最终签名）：重建后进入 AGGREGATING，禁止重复签名，
+            // 允许直接聚合/广播。
+            rebuilt.recordSignatureShare("cggmp-aggregated", transfer.signatureHex());
+            rebuilt.markAggregating();
+        }
+        sessions.put(transfer.sessionId(), rebuilt);
+        log.info("Rebuilt cold-wallet signing session from DB: sessionId={}, status={}, hasSignature={}",
+                transfer.sessionId(), transfer.status(), transfer.signatureHex() != null);
+        return rebuilt;
+    }
+
+    /** 把本次签名产出的份额写库（同时刷新心跳并推进到 SIGNING）。 */
+    private void persistSignature(String sessionId, MpcSigningSession session) {
+        String signature = null;
+        for (String share : session.getSignatureShares().values()) {
+            signature = share;
+        }
+        if (signature != null) {
+            transferStore.recordSignature(sessionId, signature, "system");
+        }
+    }
+
+    /** 协议失败：内存态 + 库内状态都落到 FAILED（原因写库，供 GET/审计直读）。 */
+    private void failSession(MpcSigningSession session, MpcProtocolException e) {
+        session.markFailed(e.getReason(), e.getMessage(), e.getBlamedParticipant());
+        recordFailure(session.getSessionId(), e.getMessage());
+    }
+
+    private void recordFailure(String sessionId, String reason) {
+        try {
+            transferStore.markFailed(sessionId, reason, "system");
+        } catch (RuntimeException persistError) {
+            // 失败记账写不进去不能让调用方丢掉真正的协议失败原因：状态会停在
+            // PENDING/SIGNING，启动对账（10 分钟心跳）会兜底标记 FAILED。
+            log.error("Failed to persist FAILED state for session {}: {}", sessionId, persistError.toString());
+        }
+    }
+
+    private ColdWalletTransfer requireTransfer(String sessionId) {
+        return transferStore.find(sessionId)
+                .orElseThrow(() -> new MpcProtocolException(
+                        MpcProtocolException.Reason.ILLEGAL_STATE,
+                        "unknown session: " + sessionId));
+    }
+
+    private boolean isExpired(ColdWalletTransfer transfer) {
+        return !Instant.now().isBefore(transfer.expiresAt());
     }
 
     private String buildTransactionHex(String fromAddress, String toAddress,
