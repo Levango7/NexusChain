@@ -333,14 +333,20 @@ javadoc {
 
 
 task copyDependencies(type: Copy) {
-    from configurations.runtimeClasspath.filter { !it.isDirectory() }
+    from { configurations.runtimeClasspath.filter { !it.isDirectory() } }
     destinationDir = file('build/libs/lib')
 }
 
 jar {
     manifest {
         attributes 'Main-Class': mainClassName
-        attributes 'Class-Path': '. ' + configurations.runtimeClasspath.collect { 'lib/' + it.getName() }.join(' ')
+    }
+    // Class-Path 必须在执行期才解析 runtimeClasspath：在配置期调用 collect 会让
+    // 任何 Gradle 调用（包括仅 compileJava / compileTestJava）都触发 nexus-core
+    // 全量运行时依赖解析；2026-12 多次 CI Build & Test 在
+    // `Configure project :nexus-core` 之后挂满 720s（rc=124）即此。
+    doFirst {
+        manifest.attributes 'Class-Path': '. ' + configurations.runtimeClasspath.collect { 'lib/' + it.getName() }.join(' ')
     }
     // 排除 Spring Boot 应用配置文件（2026-09-14 kind 演练实证修复）：
     // core 被 wallet/signing 等服务经 nexus-sdk:java 传递依赖为库，jar 根上的
@@ -361,7 +367,9 @@ task fatJar(type: Jar) {
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
     manifest {
         attributes 'Main-Class': mainClassName
-        attributes 'Class-Path': configurations.runtimeClasspath.collect { 'lib/' + it.getName() }.join(' ')
+    }
+    doFirst {
+        manifest.attributes 'Class-Path': configurations.runtimeClasspath.collect { 'lib/' + it.getName() }.join(' ')
     }
     from { configurations.runtimeClasspath.collect { it.isDirectory() ? it : zipTree(it) } }
     with jar
