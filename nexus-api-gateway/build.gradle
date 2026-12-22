@@ -43,6 +43,9 @@ apply from: "${rootDir}/../gradle/composite-spotbugs.gradle"
 // 这是本模块第二次需要手工同步（根改而此处不改时，该镜像会静默滞后）。
 ext['jackson-2-bom.version'] = '2.21.7'
 ext['jackson-bom.version'] = '3.1.7'
+// CVE-2026-71290（CRITICAL，TLS 主机名校验缺陷）/ CVE-2026-64607（MEDIUM，连接泄漏）：
+// Nacos client 经 Boot BOM 解析 httpclient5 5.5.2，修复于 5.6.4（httpcore5 5.4.3 兼容）。
+ext['httpclient5.version'] = '5.6.4'
 
 group = 'org.nexus'
 version = '2.78.1'

@@ -5,12 +5,10 @@ plugins {
     id 'jacoco'
 }
 
-// CVE-2026-65182（CRITICAL 安全约束绕过）/ CVE-2026-65905（HIGH DIGEST 重放）
-// / CVE-2026-68525（HIGH FORM 认证绕过）：tomcat-embed-core 11.0.24 修复于
-// 11.0.25。ext['tomcat.version'] 是 io.spring.dependency-management 插件的
-// 官方 BOM 属性覆盖机制（根 build.gradle 的 resolutionStrategy force 对
-// Spring Boot BOM 无效，已实测）。
-ext['tomcat.version'] = '11.0.25'
+// CVE-2026-118028（CRITICAL，RewriteValve 规则匹配继续处理）：tomcat-embed-core
+// 11.0.25 修复于 11.0.29（此前 11.0.24→11.0.25 已修 CVE-2026-65182/65905/68525）。
+// ext['tomcat.version'] 是 io.spring.dependency-management 官方 BOM 覆盖机制。
+ext['tomcat.version'] = '11.0.29'
 
 group = 'org.nexus'
 
@@ -122,9 +120,10 @@ dependencies {
     implementation 'org.apache.httpcomponents.core5:httpcore5-h2:5.4.3'
     // Webhook 专用客户端：Apache HttpClient 5 的 DnsResolver 在连接建立时解析并
     // 逐 IP 校验，消除「校验后 DNS 重绑定」的 TOCTOU 窗口（JDK HttpClient 17
-    // 不暴露自定义 resolver）。版本与 Spring Boot 4.0.8 BOM 管理版本一致，
-    // 避免把平台已统一的其他依赖降级。
-    implementation 'org.apache.httpcomponents.client5:httpclient5:5.5.2'
+    // 不暴露自定义 resolver）。
+    // CVE-2026-71290（CRITICAL，TLS 主机名校验缺陷）/ CVE-2026-64607（MEDIUM，连接泄漏）：
+    // 5.5.2 → 5.6.4（httpcore5 5.4.3 兼容）；显式版本优先于 Boot BOM 的 5.5.2。
+    implementation 'org.apache.httpcomponents.client5:httpclient5:5.6.4'
 
     // === Sentinel 熔断 / 限流（替代 Resilience4j） ===
     implementation 'com.alibaba.cloud:spring-cloud-starter-alibaba-sentinel'

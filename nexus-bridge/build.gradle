@@ -31,12 +31,13 @@ configurations {
     productionRuntimeOnly
 }
 
-// CVE-2026-65182（CRITICAL 安全约束绕过）/ CVE-2026-65905（HIGH DIGEST 重放）
-// / CVE-2026-68525（HIGH FORM 认证绕过）：tomcat-embed-core 11.0.24 修复于
-// 11.0.25。ext['tomcat.version'] 是 io.spring.dependency-management 插件的
-// 官方 BOM 属性覆盖机制（根 build.gradle 的 resolutionStrategy force 对
-// Spring Boot BOM 无效，已实测）。
-ext['tomcat.version'] = '11.0.25'
+// CVE-2026-118028（CRITICAL，RewriteValve 规则匹配继续处理）：tomcat-embed-core
+// 11.0.25 修复于 11.0.29（此前 11.0.24→11.0.25 已修 CVE-2026-65182/65905/68525）。
+// ext['tomcat.version'] 是 io.spring.dependency-management 官方 BOM 覆盖机制。
+ext['tomcat.version'] = '11.0.29'
+// CVE-2026-71290（CRITICAL，TLS 主机名校验缺陷）/ CVE-2026-64607（MEDIUM，连接泄漏）：
+// Nacos client 经 Boot BOM 解析 httpclient5 5.5.2，修复于 5.6.4（httpcore5 5.4.3 兼容）。
+ext['httpclient5.version'] = '5.6.4'
 
 group = 'org.nexus'
 version = '2.78.1'
