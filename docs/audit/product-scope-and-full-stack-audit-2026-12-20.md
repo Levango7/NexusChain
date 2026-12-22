@@ -1563,6 +1563,17 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
   Stripe/Adyen/微信/支付宝 PSP，不能证明任何 provider 服务端按 key 去重；真实
   provider 幂等仍需其自有沙箱/合同。
 
+### 9.70 第六十八批：全部最新修改后 gateway 单测/集成双全量回归（2026-12-22）
+
+- 执行 `:nexus-gateway:test :nexus-gateway:integrationTest` 完整套件：
+  - 单元：**357 suites / 3174 tests / 0 failures / 0 errors / 0 skipped**
+  - 集成：**16 suites / 107 tests / 0 failures / 0 errors / 0 skipped**
+  - BUILD SUCCESSFUL（约 6.5 分钟，含最新退款幂等键修复、Chain/Consortium
+    审批键测试、旧退款 H2 迁移演练、V125 schema、Ledger posting 启用态 IT）。
+- 当前证据基线更新为以上数字；本地已实现且测试覆盖了所有能在无商务资源条件下
+  落地的代码/迁移/演练项。provider 自有沙箱、真实生产数据排空、真实部署窗口仍
+  作为明确未实测边界，不宣称生产可用。
+
 ## 10. 本轮收尾时仍存在的发布阻断（不能说“已经全部解决”）
 
 以下不是遗漏的小修，而是仍需要架构/数据模型决策或跨服务改造；本批不能把它们标成完成：
