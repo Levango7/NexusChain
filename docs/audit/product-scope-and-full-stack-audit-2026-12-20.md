@@ -1444,8 +1444,21 @@ REFUNDED（`DefaultRefundApprovalService.java:126-148,239-264`），第二笔永
   `status=firing` 的 webhook（含 `generatorURL` 指向 Prometheus 规则图、labels、
   annotations、fingerprint），证明规则求值→告警管理→通知接收整链在本机跑通。
 - 本次使用临时本地规则，不是仓库生产 `PrometheusRule` 在真实集群的加载；真实
-  Alertmanager 路由/外部 receiver 凭据/值班接收仍需部署配置。冒烟方法补充至
+   Alertmanager 路由/外部 receiver 凭据/值班接收仍需部署配置。冒烟方法补充至
   `docs/runbooks/alerts.md`。
+
+### 9.61 第五十九批：退款 Ledger posting 启用态真实 JPA/H2 集成测试（2026-12-22）
+
+- 新增 `RefundLedgerPostingH2IT`（`@Tag("integration")`）：使用 H2 执行生产
+  V18+V120（clearing）+ V119+V124（refund）DDL、`ddl-auto=validate`，真实仓储
+  保存 SETTLED clearing 与 SUCCEEDED refund；反射把 `RefundLedgerPostingService.enabled`
+  设为 true 后调用 `postIfPossible`：
+  - 真实写入 `clr_it:REFUND:rf_it:REV` 两条复式分录；
+  - `MERCHANT:7` 余额从 5000 降为 3000；
+  - 数据库 ORM 回读 `ledger_posting_state=POSTED`，pending 查询不再返回该退款；
+  - 二次调用返回 false，余额不变（幂等）。
+- **验证**：`RefundLedgerPostingH2IT` **1/1**，BUILD SUCCESSFUL。默认开关仍为
+  false，未改生产默认；启用仍需财务签字与 9.48/9.47 的前置确认。
 
 ## 10. 本轮收尾时仍存在的发布阻断（不能说“已经全部解决”）
 
