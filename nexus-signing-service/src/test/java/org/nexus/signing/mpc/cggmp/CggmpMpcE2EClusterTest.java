@@ -26,6 +26,7 @@ import org.nexus.signing.mpc.MpcParticipant;
 import org.nexus.signing.mpc.MpcSignatureAggregator;
 import org.nexus.signing.mpc.MpcSigner;
 import org.nexus.signing.mpc.MpcWallet;
+import org.nexus.signing.mpc.coldwallet.TransferStatus;
 import org.nexus.signing.mpc.ThresholdPolicy;
 import org.nexus.signing.mpc.persistence.MpcKeyShareStore;
 import org.nexus.signing.mpc.persistence.MpcSessionRepository;
@@ -896,16 +897,16 @@ public class CggmpMpcE2EClusterTest {
             String transferSid = service.initMultiSigTransfer(walletId,
                     fromAddress, toAddress, amount, asset, requestId, online);
             assertNotNull(transferSid, "受理应返回转账会话 ID");
-            assertEquals(ColdWalletMultiSigService.TransferStatus.PENDING,
+            assertEquals(TransferStatus.PENDING,
                     service.getSessionStatus(transferSid), "受理后应为 PENDING");
 
             service.participantSign(transferSid);   // 真实 CGGMP21 2-of-3：引擎内产出 r||s
-            assertEquals(ColdWalletMultiSigService.TransferStatus.SIGNING,
+            assertEquals(TransferStatus.SIGNING,
                     service.getSessionStatus(transferSid), "签名后应进入 SIGNING（AGGREGATING）");
 
             String txHash = service.aggregateAndBroadcast(transferSid);
             assertEquals(expectedTxHash, txHash, "应返回节点接口的链上哈希");
-            assertEquals(ColdWalletMultiSigService.TransferStatus.COMPLETED,
+            assertEquals(TransferStatus.COMPLETED,
                     service.getSessionStatus(transferSid), "广播后应 COMPLETED");
             assertNull(service.getFailureReason(transferSid), "成功路径不应有失败原因");
 

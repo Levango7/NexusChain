@@ -8,7 +8,8 @@ plugins {
 // 11.0.25。ext['tomcat.version'] 是 io.spring.dependency-management 插件的
 // 官方 BOM 属性覆盖机制（根 build.gradle 的 resolutionStrategy force 对
 // Spring Boot BOM 无效，已实测）。
-ext['tomcat.version'] = '11.0.25'
+// CVE-2026-118028（CRITICAL，RewriteValve 规则匹配不停止）：修于 11.0.29。
+ext['tomcat.version'] = '11.0.29'
 
 // CVE-2026-53914（CRITICAL，CVSS 9.8）：kotlin-stdlib / -jdk7 / -jdk8 由**传递依赖**引入
 // （本模块经 web3j→okhttp 一类路径），首次依赖图扫描（run 36803239132）实测 2.2.21 命中，

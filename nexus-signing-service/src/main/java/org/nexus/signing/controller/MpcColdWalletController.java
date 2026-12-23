@@ -8,6 +8,7 @@ import org.nexus.signing.mpc.MpcParticipant;
 import org.nexus.signing.mpc.DefaultMpcService;
 import org.nexus.signing.mpc.MpcWallet;
 import org.nexus.signing.mpc.cggmp.CggmpMpcCryptoEngine;
+import org.nexus.signing.mpc.coldwallet.TransferStatus;
 import org.nexus.signing.mpc.persistence.MpcWalletRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -25,6 +26,7 @@ import org.springframework.web.bind.annotation.RestController;
 import jakarta.annotation.PostConstruct;
 
 import java.math.BigDecimal;
+import java.security.Principal;
 import java.time.LocalDateTime;
 import java.util.HashMap;
 import java.util.List;
@@ -81,6 +83,9 @@ public class MpcColdWalletController {
     private static final int BIZ_UNAVAILABLE = 5030;
     /** requestId 上限（与 V8 表 mpc_transfer_request.request_id 列宽一致）。 */
     private static final int REQUEST_ID_MAX_LENGTH = 128;
+
+    /** 取消原因上限（库列 1024，留余量给前缀/时间戳等附加文本）。 */
+    private static final int CANCEL_REASON_MAX_LENGTH = 512;
 
     /** 编排实现（{@code MpcService} 接口只有 3 个遗留 stub；DKG 编排方法在其实现类上）。 */
     private final DefaultMpcService mpcService;
@@ -300,6 +305,10 @@ public class MpcColdWalletController {
                                       String requestId) {
     }
 
+    /** 取消转账请求体：原因必填（写进库，供审计）。 */
+    public record CancelTransferRequest(String reason) {
+    }
+
     /**
      * 受理一笔冷钱包多签转账（不签名，仅登记会话并做审批/白名单校验）。
      *
@@ -372,11 +381,43 @@ public class MpcColdWalletController {
         return ok(data);
     }
 
+    /**
+     * 取消一笔未完成的转账（SIGNER + 原因必填）。
+     *
+     * <p>语义：COMPLETED 拒绝（资金已出）；FAILED/EXPIRED/CANCELLED 幂等空操作；
+     * 只有 PENDING/SIGNING 会真正写入 CANCELLED。取消不释放 requestId——
+     * 同一 requestId 再发起仍会回放原会话，调用方需换新的业务幂等键。</p>
+     */
+    @PreAuthorize("hasRole('" + SecurityRoles.SIGNER + "')")
+    @PostMapping("/cold-wallet/transfers/{sessionId}/cancel")
+    public Map<String, Object> cancelTransfer(@PathVariable String sessionId,
+                                              @RequestBody CancelTransferRequest request,
+                                              Principal principal) {
+        if (request == null) {
+            throw new IllegalArgumentException("request body is required");
+        }
+        String reason = request.reason() == null ? null : request.reason().trim();
+        if (reason == null || reason.isEmpty()) {
+            throw new IllegalArgumentException("reason is required");
+        }
+        if (reason.length() > CANCEL_REASON_MAX_LENGTH) {
+            throw new IllegalArgumentException(
+                    "reason must be at most " + CANCEL_REASON_MAX_LENGTH
+                            + " characters (got " + reason.length() + ")");
+        }
+        String operator = principal == null ? "unknown" : principal.getName();
+        coldWalletService.cancel(sessionId, reason, operator);
+        Map<String, Object> data = new HashMap<>();
+        data.put("sessionId", sessionId);
+        data.put("status", String.valueOf(coldWalletService.getSessionStatus(sessionId)));
+        return ok(data);
+    }
+
     /** 查询转账状态（含失败原因与链上哈希）。 */
     @PreAuthorize("hasRole('" + SecurityRoles.READ + "')")
     @GetMapping("/cold-wallet/transfers/{sessionId}")
     public ResponseEntity<Map<String, Object>> getTransfer(@PathVariable String sessionId) {
-        ColdWalletMultiSigService.TransferStatus status =
+        TransferStatus status =
                 coldWalletService.getSessionStatus(sessionId);
         if (status == null) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND)
