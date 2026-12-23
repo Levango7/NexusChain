@@ -5,7 +5,10 @@ import org.nexus.gateway.approval.SigningOutcome;
 import org.nexus.gateway.approval.SigningTransfers;
 import org.nexus.gateway.client.ConsortiumRpcClient;
 import org.nexus.gateway.config.GatewayConfig;
+import org.nexus.gateway.orchestration.model.OrchPaymentStatus;
+import org.nexus.gateway.orchestration.model.OrchestratedPayment;
 import org.nexus.gateway.orchestration.connector.*;
+import org.nexus.gateway.orchestration.repository.OrchestratedPaymentRepository;
 import org.nexus.gateway.orchestration.settlement.ConsortiumFinalityPolicy;
 import org.nexus.gateway.orchestration.settlement.FinalityPolicy;
 import org.nexus.gateway.orchestration.settlement.FinalityService;
@@ -42,18 +45,16 @@ import java.util.concurrent.ConcurrentHashMap;
  * （Feign 调用 nexus-wallet-service）。The gateway only polls confirmation via
  * the consortium RPC client.</p>
  *
- * <p>Price oracle integration: when an {@link OraclePriceAdapter} is available,
- * the fiat amount from the payment request is converted to the on-chain token
- * amount via the oracle price. If the oracle is absent or the conversion fails,
- * the original request amount is used — preserving the legacy behaviour and not
- * breaking existing tests.</p>
+ * <p>Price oracle integration: non-NEX amounts must be converted through an
+ * {@link OraclePriceAdapter}; if conversion is unavailable or fails, the
+ * connector refuses the payment instead of treating e.g. 100 USD as 100 NEX.</p>
  *
  * <p>Phase 1 任务 #55：原注入 {@code ExchangeWalletClient} 兼容委托层，改为直接
  * 注入 {@link SigningServiceFeignClient}（签名类操作）+ {@link WalletMgmtFeignClient}
  * （地址类操作），通过 Nacos 服务发现 + OpenFeign 声明式调用独立部署的微服务。</p>
  */
 @Component
-public class ConsortiumConnector implements PaymentConnector {
+public class ConsortiumConnector implements PaymentConnector, RefundStatusQuery, KeyedRefundConnector {
 
     private static final Logger log = LoggerFactory.getLogger(ConsortiumConnector.class);
 
@@ -81,10 +82,16 @@ public class ConsortiumConnector implements PaymentConnector {
 
     /** 大额签名审批执行服务；未装配时退化为直接签名（2001 将 fail-closed）。 */
     private SigningApprovalExecutionService approvalExecutionService;
+    private OrchestratedPaymentRepository paymentRepository;
 
     @Autowired(required = false)
     public void setApprovalExecutionService(SigningApprovalExecutionService approvalExecutionService) {
         this.approvalExecutionService = approvalExecutionService;
+    }
+
+    @Autowired(required = false)
+    public void setPaymentRepository(OrchestratedPaymentRepository paymentRepository) {
+        this.paymentRepository = paymentRepository;
     }
 
     /**
@@ -140,11 +147,12 @@ public class ConsortiumConnector implements PaymentConnector {
                 return ConnectorPaymentResult.fail("invalid payee address: " + request.getPayeeAddress());
             }
 
-            // Resolve the on-chain token amount: when a PriceOracle is available and the
-            // request currency is a fiat (not the native NEX), convert fiat -> chain token
-            // via the oracle price. Falls back to the raw request amount when the oracle
-            // is absent, the currency is already the chain token, or conversion fails.
+            // Fiat -> NEX conversion must succeed; never treat 100 USD as 100 NEX.
             BigDecimal settlementAmount = resolveChainAmount(request);
+            if (settlementAmount == null) {
+                return ConnectorPaymentResult.fail("cannot convert " + request.getCurrency()
+                        + " to NEX: price oracle unavailable or conversion failed");
+            }
 
             String connectorId = "consortium_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
             // 业务请求标识优先用编排支付 ID，保证同一笔支付重试时复用同一审批请求
@@ -199,30 +207,35 @@ public class ConsortiumConnector implements PaymentConnector {
      * 解析链上币结算金额。
      *
      * <p>当 {@link OraclePriceAdapter} 可用且请求币种非链上本币（NEX）时，
-     * 用法币金额÷oracle 价格换算链上币金额；否则回退到请求原始金额。</p>
+     * 用法币金额÷oracle 价格换算链上币金额；oracle 缺失/失败返回 null，调用方 fail-closed。</p>
      *
      * @param request 支付请求
-     * @return 链上币结算金额（始终非 null）
+     * @return 链上币结算金额；无法换算时为 null
      */
     private BigDecimal resolveChainAmount(ConnectorPaymentRequest request) {
         BigDecimal fiatAmount = BigDecimal.valueOf(request.getAmount());
         String currency = request.getCurrency();
-        // 链上本币无需换算；仅当币种非 NEX 且 oracle 可用时尝试换算
-        if (oraclePriceAdapter != null && currency != null && !currency.isBlank()
-                && !"NEX".equalsIgnoreCase(currency)) {
+        if (currency == null || currency.isBlank() || "NEX".equalsIgnoreCase(currency)) {
+            return fiatAmount;
+        }
+        if (oraclePriceAdapter != null) {
             BigDecimal converted = oraclePriceAdapter.convertToChainAmount(fiatAmount, "NEX");
             if (converted != null && converted.compareTo(BigDecimal.ZERO) > 0) {
                 log.info("Fiat->chain amount converted via oracle (consortium): fiat={} {} -> chain={} NEX",
                         fiatAmount, currency, converted);
                 return converted;
             }
-            log.debug("Oracle conversion unavailable, falling back to raw amount: {} {}", fiatAmount, currency);
         }
-        return fiatAmount;
+        log.warn("Oracle conversion unavailable for {} {}; refusing to submit raw fiat amount as NEX",
+                fiatAmount, currency);
+        return null;
     }
 
     @Override
     public PaymentStatus queryPayment(String connectorPaymentId) {
+        if (!pendingPayments.containsKey(connectorPaymentId)) {
+            hydrateFromPersistentPayment(connectorPaymentId);
+        }
         PaymentStatus cached = pendingPayments.get(connectorPaymentId);
         if (cached == null) return PaymentStatus.FAILED;
         if (cached != PaymentStatus.PROCESSING) return cached;
@@ -295,10 +308,71 @@ public class ConsortiumConnector implements PaymentConnector {
      */
     private SigningOutcome advanceApproval(String connectorPaymentId) {
         String requestKey = approvalRequestKeys.get(connectorPaymentId);
+        if (requestKey == null) {
+            hydrateFromPersistentPayment(connectorPaymentId);
+            requestKey = approvalRequestKeys.get(connectorPaymentId);
+        }
         if (requestKey == null || approvalExecutionService == null) {
             return null;
         }
         return approvalExecutionService.refresh(requestKey);
+    }
+
+    /**
+     * Rebuild connector-local state from the durable orchestrated payment row
+     * after a restart or on a different replica. Mirrors ChainConnector's
+     * hydration so consortium approvals are not lost with in-memory maps.
+     */
+    private void hydrateFromPersistentPayment(String connectorPaymentId) {
+        if (paymentRepository == null || connectorPaymentId == null) {
+            return;
+        }
+        try {
+            OrchestratedPayment payment = paymentRepository
+                    .findFirstByConnectorPaymentIdOrderByCreatedAtDesc(connectorPaymentId)
+                    .orElse(null);
+            if (payment == null) {
+                return;
+            }
+            pendingPayments.putIfAbsent(connectorPaymentId, mapPersistedStatus(payment.getStatus()));
+            if (payment.getTransactionHash() != null && !payment.getTransactionHash().isBlank()) {
+                txHashMap.putIfAbsent(connectorPaymentId, payment.getTransactionHash());
+            }
+            String payeeHash = WalletUtils.addressToPubkeyHash(payment.getPayeeAddress());
+            if (payeeHash != null) {
+                payeeHashMap.putIfAbsent(connectorPaymentId, payeeHash);
+            }
+            if (payment.getPayerAddress() != null) {
+                String payerHash = WalletUtils.addressToPubkeyHash(payment.getPayerAddress());
+                if (payerHash != null) {
+                    payerHashMap.putIfAbsent(connectorPaymentId, payerHash);
+                }
+            }
+            if (payment.getId() != null) {
+                approvalRequestKeys.putIfAbsent(connectorPaymentId,
+                        SigningTransfers.requestKey("CONSORTIUM", payment.getId(), connectorPaymentId));
+            }
+            log.info("Rehydrated consortium connector state from persistent payment: connectorId={}, paymentId={}",
+                    connectorPaymentId, payment.getId());
+        } catch (RuntimeException e) {
+            log.warn("Failed to rehydrate consortium connector state for {}: {}",
+                    connectorPaymentId, e.getMessage());
+        }
+    }
+
+    private PaymentStatus mapPersistedStatus(OrchPaymentStatus status) {
+        if (status == null) {
+            return PaymentStatus.PROCESSING;
+        }
+        return switch (status) {
+            case CREATED -> PaymentStatus.CREATED;
+            case PROCESSING -> PaymentStatus.PROCESSING;
+            case SUCCEEDED -> PaymentStatus.SUCCEEDED;
+            case FAILED -> PaymentStatus.FAILED;
+            case EXPIRED -> PaymentStatus.EXPIRED;
+            case CANCELLED -> PaymentStatus.CANCELLED;
+            case REFUNDED -> PaymentStatus.REFUNDED;
+        };
     }
 
     /**
@@ -360,6 +434,98 @@ public class ConsortiumConnector implements PaymentConnector {
             return ConnectorRefundResult.fail("exchange-wallet refund signing failed: " + outcome.error());
         } catch (RuntimeException e) {
             return ConnectorRefundResult.fail("Consortium refund failed: " + e.getMessage());
+        }
+    }
+
+    /**
+     * Keyed partial refund for consortium: the durable orchestrated refund id
+     * becomes the signing approval business id and connector refund id, so
+     * multiple partial refunds cannot collide with the full-refund key.
+     */
+    @Override
+    public ConnectorRefundResult refundWithKey(String connectorPaymentId, long amount,
+                                               String refundRequestId) {
+        try {
+            String platformPubkey = gatewayConfig.getExchangeWallet().getPlatformPubkey();
+            if (platformPubkey == null || platformPubkey.isBlank()) {
+                return ConnectorRefundResult.fail("exchange-wallet platform pubkey not configured");
+            }
+            String refundDirection = System.getProperty("nexus.refund.direction", "payer");
+            String targetHash = "payee".equalsIgnoreCase(refundDirection)
+                    ? payeeHashMap.get(connectorPaymentId)
+                    : payerHashMap.get(connectorPaymentId);
+            if (targetHash == null && !"payee".equalsIgnoreCase(refundDirection)) {
+                targetHash = payeeHashMap.get(connectorPaymentId);
+            }
+            if (targetHash == null) {
+                return ConnectorRefundResult.fail("original payment not found: " + connectorPaymentId);
+            }
+            String refundId = "consortium_refund_" + refundRequestId;
+            SigningOutcome outcome = SigningTransfers.signOrAwait(approvalExecutionService,
+                    signingServiceClient,
+                    SigningTransfers.requestKey("CONSORTIUM_REFUND", refundRequestId, refundId),
+                    "CONSORTIUM_REFUND", platformPubkey, targetHash, BigDecimal.valueOf(amount), "NEX");
+            if (outcome.isExecuted()) {
+                return ConnectorRefundResult.ok(refundId);
+            }
+            if (outcome.isAwaiting() || outcome.requiresManualVerification()) {
+                return ConnectorRefundResult.pending(refundId, outcome.approvalId());
+            }
+            return ConnectorRefundResult.fail("exchange-wallet refund signing failed: " + outcome.error());
+        } catch (RuntimeException e) {
+            return ConnectorRefundResult.fail("Consortium refund failed: " + e.getMessage());
+        }
+    }
+
+    @Override
+    public ConnectorRefundResult queryRefund(String connectorPaymentId, long amount) {
+        String refundId = "consortium_refund_" + connectorPaymentId;
+        if (approvalExecutionService == null) {
+            return ConnectorRefundResult.pending(refundId, null);
+        }
+        String requestKey = SigningTransfers.requestKey("CONSORTIUM_REFUND",
+                connectorPaymentId + ":" + amount, refundId);
+        return refreshRefund(connectorPaymentId, refundId, requestKey, true);
+    }
+
+    @Override
+    public ConnectorRefundResult queryRefundWithKey(String connectorPaymentId, long amount,
+                                                    String refundRequestId) {
+        String refundId = "consortium_refund_" + refundRequestId;
+        if (approvalExecutionService == null) {
+            return ConnectorRefundResult.pending(refundId, null);
+        }
+        String requestKey = SigningTransfers.requestKey("CONSORTIUM_REFUND", refundRequestId, refundId);
+        return refreshRefund(connectorPaymentId, refundId, requestKey, false);
+    }
+
+    private ConnectorRefundResult refreshRefund(String connectorPaymentId, String refundId,
+                                                String requestKey, boolean fullRefund) {
+        try {
+            SigningOutcome outcome = approvalExecutionService.refresh(requestKey);
+            if (outcome == null) {
+                return ConnectorRefundResult.pending(refundId, null);
+            }
+            if (outcome.isExecuted()) {
+                if (fullRefund) {
+                    pendingPayments.put(connectorPaymentId, PaymentStatus.REFUNDED);
+                }
+                return ConnectorRefundResult.ok(refundId);
+            }
+            if (outcome.isAwaiting() || outcome.requiresManualVerification()) {
+                return ConnectorRefundResult.pending(refundId, outcome.approvalId());
+            }
+            if (outcome.isFailed()) {
+                if (outcome.error() != null && outcome.error().contains("approval execution link not found")) {
+                    return ConnectorRefundResult.pending(refundId, null);
+                }
+                return ConnectorRefundResult.fail(outcome.error() != null ? outcome.error()
+                        : "consortium refund failed");
+            }
+            return ConnectorRefundResult.pending(refundId, outcome.approvalId());
+        } catch (RuntimeException e) {
+            log.warn("Consortium refund status query failed for {}: {}", connectorPaymentId, e.getMessage());
+            return ConnectorRefundResult.pending(refundId, null);
         }
     }
 

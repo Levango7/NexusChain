@@ -3,6 +3,8 @@ package org.nexus.apigateway.filter;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.cloud.gateway.filter.GatewayFilterChain;
+import org.springframework.data.redis.core.ReactiveStringRedisTemplate;
+import org.springframework.data.redis.core.ReactiveValueOperations;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import org.springframework.mock.web.server.MockServerWebExchange;
 import reactor.core.publisher.Mono;
@@ -12,6 +14,7 @@ import javax.crypto.spec.SecretKeySpec;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -105,6 +108,47 @@ class AuthenticationFilterTest {
         var ex = exchange(MockServerHttpRequest.options("/api/v1/payments"));
         filter.filter(ex, chain()).block();
         assertNotEquals(org.springframework.http.HttpStatus.UNAUTHORIZED, ex.getResponse().getStatusCode());
+    }
+
+    @Test
+    void publicProviderCallbacksAndPayerQrPaths_skipEdgeAuth() {
+        for (String path : new String[]{
+                "/api/v1/callbacks/wechat",
+                "/api/v1/callbacks/alipay",
+                "/api/v1/qr/parse",
+                "/api/v1/qr/pay",
+                "/api/v1/checkout/order",
+                "/api/v1/webhooks/chain-events"
+        }) {
+            var ex = exchange(MockServerHttpRequest.post(path));
+            filter.filter(ex, chain()).block();
+            assertNotEquals(org.springframework.http.HttpStatus.UNAUTHORIZED, ex.getResponse().getStatusCode(),
+                    path + " 应由下游签名/令牌校验，不应在边缘被 API Key 拦成 401");
+        }
+    }
+
+    @Test
+    void merchantQrGenerateStillRequiresEdgeAuth() {
+        var ex = exchange(MockServerHttpRequest.post("/api/v1/qr/generate"));
+        runFilter(ex);
+        assertEquals(org.springframework.http.HttpStatus.UNAUTHORIZED, ex.getResponse().getStatusCode());
+    }
+
+    @Test
+    void gatewayManagedPathsCanDelegateAuthToDownstream_otherRoutesStillProtected() throws Exception {
+        setField(filter, "delegatedPrefixesConfig",
+                "/api/v1/payments,/api/v1/orders,/api/v1/refunds,/api/v1/merchants,/api/v2");
+
+        var delegated = exchange(MockServerHttpRequest.post("/api/v1/payments"));
+        filter.filter(delegated, chain()).block();
+        assertNotEquals(org.springframework.http.HttpStatus.UNAUTHORIZED, delegated.getResponse().getStatusCode(),
+                "gateway-managed merchant path must not be rejected by a second incompatible HMAC check");
+
+        var protectedWallet = exchange(MockServerHttpRequest.get("/api/v1/wallet/withdrawal/queue"));
+        filter.filter(protectedWallet, chain()).block();
+        assertEquals(org.springframework.http.HttpStatus.UNAUTHORIZED,
+                protectedWallet.getResponse().getStatusCode(),
+                "routes outside the delegated list still require edge authentication");
     }
 
     // === 新头 X-NexusChain-* ===
@@ -259,6 +303,65 @@ class AuthenticationFilterTest {
                 .header(AuthenticationFilter.HEADER_SIGNATURE, sig2));
         runFilter(ex2);
         assertNotEquals(org.springframework.http.HttpStatus.UNAUTHORIZED, ex2.getResponse().getStatusCode());
+    }
+
+    @Test
+    void redisNonceStore_usesSetNxAcrossReplicasAndRejectsReplay() throws Exception {
+        ReactiveStringRedisTemplate redis = mock(ReactiveStringRedisTemplate.class);
+        @SuppressWarnings("unchecked")
+        ReactiveValueOperations<String, String> ops = mock(ReactiveValueOperations.class);
+        when(redis.opsForValue()).thenReturn(ops);
+        when(ops.setIfAbsent(anyString(), eq("1"), any(Duration.class)))
+                .thenReturn(Mono.just(true), Mono.just(false));
+        filter.setRedisTemplate(redis);
+
+        long now = System.currentTimeMillis();
+        String ts = String.valueOf(now);
+        String nonce = "nonce-redis-1";
+        String sig = hmacHex(payload(ts, nonce, "GET", "/api/v1/payments", ""));
+        var ex1 = exchange(MockServerHttpRequest.get("/api/v1/payments")
+                .header(AuthenticationFilter.HEADER_API_KEY, VALID_KEY)
+                .header(AuthenticationFilter.HEADER_TIMESTAMP, ts)
+                .header(AuthenticationFilter.HEADER_NONCE, nonce)
+                .header(AuthenticationFilter.HEADER_SIGNATURE, sig));
+        runFilter(ex1);
+        assertNotEquals(org.springframework.http.HttpStatus.UNAUTHORIZED,
+                ex1.getResponse().getStatusCode(), "first SET NX wins");
+
+        var ex2 = exchange(MockServerHttpRequest.get("/api/v1/payments")
+                .header(AuthenticationFilter.HEADER_API_KEY, VALID_KEY)
+                .header(AuthenticationFilter.HEADER_TIMESTAMP, ts)
+                .header(AuthenticationFilter.HEADER_NONCE, nonce)
+                .header(AuthenticationFilter.HEADER_SIGNATURE, sig));
+        runFilter(ex2);
+        assertEquals(org.springframework.http.HttpStatus.UNAUTHORIZED,
+                ex2.getResponse().getStatusCode(), "second SET NX sees replay");
+        verify(ops, times(2)).setIfAbsent(eq("nexus:apigateway:nonce:" + nonce),
+                eq("1"), any(Duration.class));
+    }
+
+    @Test
+    void redisNonceStoreFailureIsFailClosed() throws Exception {
+        ReactiveStringRedisTemplate redis = mock(ReactiveStringRedisTemplate.class);
+        @SuppressWarnings("unchecked")
+        ReactiveValueOperations<String, String> ops = mock(ReactiveValueOperations.class);
+        when(redis.opsForValue()).thenReturn(ops);
+        when(ops.setIfAbsent(anyString(), eq("1"), any(Duration.class)))
+                .thenReturn(Mono.error(new RuntimeException("redis down")));
+        filter.setRedisTemplate(redis);
+
+        long now = System.currentTimeMillis();
+        String ts = String.valueOf(now);
+        String nonce = "nonce-redis-down";
+        String sig = hmacHex(payload(ts, nonce, "GET", "/api/v1/payments", ""));
+        var ex = exchange(MockServerHttpRequest.get("/api/v1/payments")
+                .header(AuthenticationFilter.HEADER_API_KEY, VALID_KEY)
+                .header(AuthenticationFilter.HEADER_TIMESTAMP, ts)
+                .header(AuthenticationFilter.HEADER_NONCE, nonce)
+                .header(AuthenticationFilter.HEADER_SIGNATURE, sig));
+        runFilter(ex);
+        assertEquals(org.springframework.http.HttpStatus.UNAUTHORIZED,
+                ex.getResponse().getStatusCode(), "Redis failure must reject, not use local memory");
     }
 
     // === 旧头 X-Nexus-* 兼容期 ===

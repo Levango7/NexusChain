@@ -12,12 +12,17 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { NexusChainRpcClient } from "./rpc.js";
 import { HeadBroadcaster, type HeadEvent } from "./headStream.js";
+import { proxyGatewayGet } from "./gatewayProxy.js";
 
 export interface CreateAppOptions {
   /** nexus-core JSON-RPC 地址；未传时读 NEXUS_RPC_URL，默认 localhost:19585/rpc。 */
   rpcUrl?: string;
   /** 前端构建产物目录（可选；存在 index.html 时启用静态托管 + SPA 兜底）。 */
   frontendDir?: string;
+  /** Merchant console gateway upstream (server-side only). */
+  gatewayUrl?: string;
+  /** Shared HMAC key used by the BFF to sign gateway reads. */
+  gatewaySigningSecret?: string;
 }
 
 export function createApp(options: CreateAppOptions = {}) {
@@ -27,6 +32,9 @@ export function createApp(options: CreateAppOptions = {}) {
       ? resolve(process.env.FRONTEND_DIR)
       : resolve(dirname(fileURLToPath(import.meta.url)), "../../frontend/dist");
   const RPC_URL = options.rpcUrl ?? process.env.NEXUS_RPC_URL ?? "http://localhost:19585/rpc";
+  const GATEWAY_URL = options.gatewayUrl ?? process.env.NEXUS_GATEWAY_URL ?? "http://localhost:8080";
+  const GATEWAY_SIGNING_SECRET =
+    options.gatewaySigningSecret ?? process.env.NEXUS_REQUEST_SIGNING_SECRET ?? "";
   const rpcClient = new NexusChainRpcClient(RPC_URL);
   const app = express();
 
@@ -176,6 +184,17 @@ export function createApp(options: CreateAppOptions = {}) {
       res.status(500).json({ error: "获取跨链交易失败" });
     }
   });
+
+  // ---- Merchant console: same-origin BFF proxies (allowlisted, no open proxy) ----
+  const gatewayProxyOptions = { gatewayUrl: GATEWAY_URL, signingSecret: GATEWAY_SIGNING_SECRET };
+  app.get("/api/merchant/payments", (req, res) =>
+    void proxyGatewayGet(req, res, "/api/v1/payments", gatewayProxyOptions));
+  app.get("/api/merchant/connectors", (req, res) =>
+    void proxyGatewayGet(req, res, "/api/v1/payments/connectors", gatewayProxyOptions));
+  app.get("/api/merchant/routing-rules", (req, res) =>
+    void proxyGatewayGet(req, res, "/api/v1/payments/routing-rules", gatewayProxyOptions));
+  app.get("/api/merchant/fund-dashboard", (req, res) =>
+    void proxyGatewayGet(req, res, "/api/v1/fund-dashboard", gatewayProxyOptions));
 
   app.get("/health", (_req: Request, res: Response) => {
     res.json({ status: "ok", timestamp: Date.now() });

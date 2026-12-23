@@ -61,6 +61,17 @@ public interface MerchantService {
     Optional<Merchant> findByApiKey(String apiKey);
 
     /**
+     * Verify a merchant API key/secret pair. Used by trusted first-party
+     * consoles (through the Explorer BFF) before the BFF signs the gateway
+     * request with its server-side request-signing key.
+     *
+     * @param apiKey public API key
+     * @param secret plaintext API secret (compared against the stored SHA-256 hash)
+     * @return true only for an active key whose secret hash matches
+     */
+    boolean verifyApiSecret(String apiKey, String secret);
+
+    /**
      * Look up a merchant by ID.
      *
      * @param merchantId merchant ID

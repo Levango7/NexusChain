@@ -3,6 +3,7 @@ package org.nexus.gateway.orchestration.connectors;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.nexus.gateway.orchestration.connector.ConnectorHealth;
 import org.nexus.gateway.orchestration.connector.ConnectorPaymentRequest;
 import org.nexus.gateway.orchestration.connector.ConnectorPaymentResult;
@@ -375,6 +376,32 @@ class AlipayConnectorTest {
     }
 
     @Test
+    @DisplayName("real refund：全额退款也发送稳定 out_request_no")
+    @SuppressWarnings("unchecked")
+    void real_refund_includesStableOutRequestNo() throws Exception {
+        AlipayConnector c = newConnector();
+        setRealMode(c);
+        RestTemplate rt = injectRestTemplate(c);
+        ArgumentCaptor<HttpEntity> req = ArgumentCaptor.forClass(HttpEntity.class);
+        when(rt.postForEntity(anyString(), req.capture(), eq(Map.class)))
+                .thenReturn(new ResponseEntity<>(
+                        Map.of("fund_change", "Y"), HttpStatus.OK));
+
+        ConnectorRefundResult first = c.refund("t1", 1000L);
+        ConnectorRefundResult retry = c.refund("t1", 1000L);
+
+        assertTrue(first.isSuccess());
+        assertTrue(retry.isSuccess());
+        String body = String.valueOf(req.getAllValues().get(0).getBody());
+        assertTrue(body.contains("out_request_no"));
+        java.util.regex.Matcher matcher = java.util.regex.Pattern
+                .compile("out_request_no%22%3A%22([^%]+)%22").matcher(body);
+        assertTrue(matcher.find());
+        assertTrue(String.valueOf(req.getAllValues().get(1).getBody())
+                .contains("out_request_no%22%3A%22" + matcher.group(1) + "%22"));
+    }
+
+    @Test
     @DisplayName("real refund：fund_change=N → fail")
     void real_refund_fundChangeN() throws Exception {
         AlipayConnector c = newConnector();
@@ -412,5 +439,75 @@ class AlipayConnectorTest {
         boolean closed = c.closePayment(created.getConnectorPaymentId());
         assertTrue(closed);
         assertEquals(PaymentStatus.CANCELLED, c.queryPayment(created.getConnectorPaymentId()));
+    }
+
+    @Test
+    @DisplayName("real create：解析 alipay_trade_precreate_response 嵌套响应，并以 out_trade_no 供后续查询")
+    void real_create_unwrapsNestedResponseAndKeepsOutTradeNo() throws Exception {
+        AlipayConnector c = newConnector();
+        setRealMode(c);
+        RestTemplate rt = injectRestTemplate(c);
+        when(rt.postForEntity(anyString(), any(HttpEntity.class), eq(Map.class)))
+                .thenReturn(new ResponseEntity<>(Map.of(
+                        "alipay_trade_precreate_response", Map.of(
+                                "code", "10000",
+                                "msg", "Success",
+                                "out_trade_no", "pay_1",
+                                "qr_code", "https://qr.alipay.com/bax-real"),
+                        "sign", "ignored"), HttpStatus.OK));
+
+        ConnectorPaymentResult result = c.createPayment(sampleRequest());
+
+        assertTrue(result.isSuccess());
+        assertEquals(PaymentStatus.PROCESSING, result.getStatus());
+        assertEquals("pay_1", result.getConnectorPaymentId());
+        assertEquals("https://qr.alipay.com/bax-real", result.getRedirectUrl());
+    }
+
+    @Test
+    @DisplayName("real query/refund：解析嵌套响应，业务 code!=10000 时 fail-closed")
+    void real_nestedQueryAndRefundResponses() throws Exception {
+        AlipayConnector c = newConnector();
+        setRealMode(c);
+        RestTemplate rt = injectRestTemplate(c);
+        when(rt.postForEntity(anyString(), any(HttpEntity.class), eq(Map.class)))
+                .thenReturn(new ResponseEntity<>(Map.of(
+                        "alipay_trade_query_response", Map.of(
+                                "code", "10000", "trade_status", "TRADE_SUCCESS")), HttpStatus.OK))
+                .thenReturn(new ResponseEntity<>(Map.of(
+                        "alipay_trade_refund_response", Map.of(
+                                "code", "10000", "fund_change", "Y")), HttpStatus.OK))
+                .thenReturn(new ResponseEntity<>(Map.of(
+                        "alipay_trade_refund_response", Map.of(
+                                "code", "40004", "sub_code", "ACQ.TRADE_NOT_EXIST",
+                                "sub_msg", "trade not exist")), HttpStatus.OK));
+
+        assertEquals(PaymentStatus.SUCCEEDED, c.queryPayment("t1"));
+        assertTrue(c.refund("t1", 1000L).isSuccess());
+        ConnectorRefundResult rejected = c.refund("t1", 1000L);
+        assertFalse(rejected.isSuccess());
+        assertTrue(rejected.getErrorMessage().contains("40004"));
+    }
+
+    @Test
+    @DisplayName("real refundWithKey：部分退款携带 out_request_no，refundId 绑定退款请求")
+    @SuppressWarnings("unchecked")
+    void real_refundWithKeyIncludesOutRequestNo() throws Exception {
+        AlipayConnector c = newConnector();
+        setRealMode(c);
+        RestTemplate rt = injectRestTemplate(c);
+        ArgumentCaptor<HttpEntity> req = ArgumentCaptor.forClass(HttpEntity.class);
+        when(rt.postForEntity(anyString(), req.capture(), eq(Map.class)))
+                .thenReturn(new ResponseEntity<>(Map.of(
+                        "alipay_trade_refund_response", Map.of(
+                                "code", "10000", "fund_change", "Y")), HttpStatus.OK));
+
+        ConnectorRefundResult result = c.refundWithKey("t1", 3000L, "rf_partial_1");
+
+        assertTrue(result.isSuccess());
+        assertEquals("alipay_refund_rf_partial_1", result.getRefundId());
+        String body = String.valueOf(req.getValue().getBody());
+        assertTrue(body.contains("out_request_no"));
+        assertTrue(body.contains("rf_partial_1"));
     }
 }

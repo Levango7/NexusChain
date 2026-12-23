@@ -80,12 +80,29 @@ class FundDashboardServiceTest {
 
         Map<String, Object> overview = fundDashboardService.getFundOverview(100L);
 
-        assertEquals(new BigDecimal("1000"), overview.get("balance"));
-        assertEquals(new BigDecimal("200"), overview.get("frozen"));
-        assertEquals(new BigDecimal("500"), overview.get("reserve"));
-        assertEquals(new BigDecimal("1700"), overview.get("totalAssets"));
+        assertEquals("1000", overview.get("balance"));
+        assertEquals("200", overview.get("frozen"));
+        assertEquals("500", overview.get("reserve"));
+        assertEquals("1700", overview.get("totalAssets"));
         assertEquals("ACTIVE", overview.get("balanceStatus"));
         assertEquals("WARNING", overview.get("alertFlag"));
+    }
+
+    @Test
+    @DisplayName("getFundOverview: 金额以字符串返回，保留 >2^53 与小数精度")
+    void getFundOverview_preservesDecimalPrecisionAsStrings() {
+        balanceAccount.setBalance(new BigDecimal("9007199254740993.1234"));
+        when(accountRepository.findByMerchantIdAndAccountType(100L, AccountType.BALANCE))
+                .thenReturn(Optional.of(balanceAccount));
+        when(accountRepository.findByMerchantIdAndAccountType(100L, AccountType.FROZEN))
+                .thenReturn(Optional.of(frozenAccount));
+        when(accountRepository.findByMerchantIdAndAccountType(100L, AccountType.RESERVE))
+                .thenReturn(Optional.of(reserveAccount));
+
+        Map<String, Object> overview = fundDashboardService.getFundOverview(100L);
+
+        assertEquals("9007199254740993.1234", overview.get("balance"));
+        assertEquals("9007199254741693.1234", overview.get("totalAssets"));
     }
 
     // ==================== 2. 流水趋势 — 7 日 dailySummary ====================
@@ -117,17 +134,17 @@ class FundDashboardServiceTest {
         // 最后一天是今天，包含两条交易
         Map<String, Object> todayData = trend.get(6);
         assertEquals(today.toString(), todayData.get("date"));
-        assertEquals(new BigDecimal("100"), todayData.get("totalCredit"));
-        assertEquals(new BigDecimal("50"), todayData.get("totalDebit"));
-        assertEquals(new BigDecimal("50"), todayData.get("netFlow"));
+        assertEquals("100", todayData.get("totalCredit"));
+        assertEquals("50", todayData.get("totalDebit"));
+        assertEquals("50", todayData.get("netFlow"));
         assertEquals(1, todayData.get("creditCount"));
         assertEquals(1, todayData.get("debitCount"));
 
         // 其他天应该为零值
         Map<String, Object> firstDay = trend.get(0);
-        assertEquals(new BigDecimal("0"), firstDay.get("totalCredit"));
-        assertEquals(new BigDecimal("0"), firstDay.get("totalDebit"));
-        assertEquals(new BigDecimal("0"), firstDay.get("netFlow"));
+        assertEquals("0", firstDay.get("totalCredit"));
+        assertEquals("0", firstDay.get("totalDebit"));
+        assertEquals("0", firstDay.get("netFlow"));
         assertEquals(0, firstDay.get("creditCount"));
         assertEquals(0, firstDay.get("debitCount"));
     }
@@ -170,9 +187,9 @@ class FundDashboardServiceTest {
         assertEquals("AT001", first.get("txNo"));
         assertEquals("DEPOSIT", first.get("operationType"));
         assertEquals("CREDIT", first.get("direction"));
-        assertEquals(new BigDecimal("100"), first.get("amount"));
-        assertEquals(new BigDecimal("0"), first.get("balanceBefore"));
-        assertEquals(new BigDecimal("100"), first.get("balanceAfter"));
+        assertEquals("100", first.get("amount"));
+        assertEquals("0", first.get("balanceBefore"));
+        assertEquals("100", first.get("balanceAfter"));
         assertEquals("ORDER-001", first.get("reference"));
 
         Map<String, Object> second = result.get(1);
@@ -233,7 +250,7 @@ class FundDashboardServiceTest {
         Map<String, Object> secondAnomaly = anomalies.get(1);
         assertEquals("AT-RF-002", secondAnomaly.get("txNo"));
         assertEquals("REFUND", secondAnomaly.get("operationType"));
-        assertEquals(new BigDecimal("-1000"), secondAnomaly.get("balanceAfter"));
+        assertEquals("-1000", secondAnomaly.get("balanceAfter"));
     }
 
     // ==================== 5. 缓存机制 — 30 秒缓存命中 ====================
@@ -298,10 +315,10 @@ class FundDashboardServiceTest {
         // 资金概览全部为零值
         @SuppressWarnings("unchecked")
         Map<String, Object> fundOverview = (Map<String, Object>) dashboard.get("fundOverview");
-        assertEquals(BigDecimal.ZERO, fundOverview.get("balance"));
-        assertEquals(BigDecimal.ZERO, fundOverview.get("frozen"));
-        assertEquals(BigDecimal.ZERO, fundOverview.get("reserve"));
-        assertEquals(BigDecimal.ZERO, fundOverview.get("totalAssets"));
+        assertEquals("0", fundOverview.get("balance"));
+        assertEquals("0", fundOverview.get("frozen"));
+        assertEquals("0", fundOverview.get("reserve"));
+        assertEquals("0", fundOverview.get("totalAssets"));
         assertEquals("NOT_CREATED", fundOverview.get("balanceStatus"));
         assertNull(fundOverview.get("alertFlag"));
 
@@ -310,9 +327,9 @@ class FundDashboardServiceTest {
         List<Map<String, Object>> trend = (List<Map<String, Object>>) dashboard.get("transactionTrend");
         assertEquals(7, trend.size());
         for (Map<String, Object> dayData : trend) {
-            assertEquals(new BigDecimal("0"), dayData.get("totalCredit"));
-            assertEquals(new BigDecimal("0"), dayData.get("totalDebit"));
-            assertEquals(new BigDecimal("0"), dayData.get("netFlow"));
+            assertEquals("0", dayData.get("totalCredit"));
+            assertEquals("0", dayData.get("totalDebit"));
+            assertEquals("0", dayData.get("netFlow"));
             assertEquals(0, dayData.get("creditCount"));
             assertEquals(0, dayData.get("debitCount"));
         }

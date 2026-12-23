@@ -471,4 +471,60 @@ kubectl exec -n monitoring alertmanager-kube-prometheus-stack-alertmanager-0 \
 3. Slack webhook 本身（curl 发 webhook 看 Slack 是否真有该频道）
 4. Alertmanager 日志（`kubectl logs` 看发送失败原因）
 
+## 支付/退款恢复告警（nexuschain.recovery）
 
+`nexus-gateway` 的 `RecoveryMetrics`（默认每 60s 刷新）注册了以下 Micrometer Gauge，
+`deploy/k8s/50-prometheus-rules.yaml` 的 `nexuschain.recovery` 组会通过现有
+Alertmanager 路由发出告警：
+
+| 告警 | 指标 | 条件/时长 | 级别 |
+|---|---|---|---|
+| `RecoveryRefundPendingApproval` | `nexus_recovery_refund_pending_approval` | `> 0`，15m | warning |
+| `RecoveryRefundPendingConfirmation` | `nexus_recovery_refund_pending_confirmation` | `> 0`，15m | warning |
+| `RecoveryCompletionOutboxFailed` | `nexus_recovery_completion_outbox_failed` | `> 0`，5m | critical |
+| `RecoveryClearingProcessing` | `nexus_recovery_clearing_processing` | `> 0`，15m | warning |
+
+补充：`nexus_recovery_refund_ledger_pending` 统计 SUCCEEDED 且
+`ledger_posting_state` 仍为 NULL 的退款。它只在
+`nexus.refund-ledger.enabled=true` 时代表待记账/卡住；默认关闭时历史成功退款也会
+计入，**不配置 PrometheusRule**，仅用于面板/排障。
+
+排查顺序：
+
+1. 先确认 `/actuator/prometheus` 中对应 Gauge 存在且在变化。刷新失败会保留旧值并记
+   WARN，所以旧值持续触发时要同时查 gateway 日志，不能只看指标归零判断已恢复。
+2. 退款 pending：`GET /api/v1/recovery-admin/refunds/pending`，确认审批链接 / 渠道
+   查询推进器；必要时用 `POST /api/v1/recovery-admin/refunds/{refundId}/resolve`
+   （`confirmed=true` + `reason`，可带外部 `connectorRefundId` 证据）。不要重复发起退款。
+3. Outbox FAILED：`GET /api/v1/recovery-admin/outbox/completion/failed`，按响应中的
+   `eventType` 区分 `PAYMENT_COMPLETED` 与 `PAYMENT_WEBHOOK_<STATUS>`；修复下游后
+   `POST /api/v1/recovery-admin/outbox/completion/{id}/replay`（`confirmed=true` + `reason`）。
+   重放是 at-least-once。
+4. 清分 PROCESSING：`GET /api/v1/recovery-admin/clearing/processing` 看
+   `ledgerBooked` / `reversalExists`，有分录的用
+   `POST /api/v1/recovery-admin/clearing/{orderId}/resolve`（先确认链上事实）；不要
+   手工重复记账。
+
+数据库 `alert_rules` 中的 V122/V123 默认规则与这里的 Prometheus 规则是同一信号的
+两个通道；AlertEngine 的 Webhook notifier 需要显式启用
+（`nexus.alert.webhook.enabled=true` + `nexus.alert.webhook.url`）。如果接收端
+要求鉴权，可选配置 `nexus.alert.webhook.bearer-token`，notifier 会发送
+`Authorization: Bearer <token>`；留空保持旧的未认证 webhook 契约。外部路由
+凭据与值班接收人必须在部署环境中配置，仓库默认不包含真实 webhook/Slack/PagerDuty 凭据。
+
+## 本地 Alertmanager 冒烟（不依赖外部凭据）
+
+本地验证过 Alertmanager v0.28.1 + 临时 webhook receiver（127.0.0.1:19096）：
+`route.receiver=webhook-test`，`webhook_configs.url=http://127.0.0.1:19096/hook`，
+`send_resolved: true`。`POST /api/v2/alerts` 发送 `NexusLocalAlertmanagerSmoke`
+后，receiver 收到 `status=firing`；再发送带 `endsAt` 的同一告警后收到
+`status=resolved`。这只验证了 Alertmanager 本身的路由/通知格式，不代表仓库的
+`PrometheusRule` 已在真实 Prometheus/Alertmanager 集群加载，也不包含真实
+Slack/PagerDuty/SMTP 凭据；真实 receiver/值班接收仍需部署配置。
+
+进一步本地整链冒烟（2026-12-22）：Prometheus v3.15.1（evaluation_interval 2s，
+临时规则 `absent(nexus_local_never_exists_metric)` 生成
+`NexusLocalPrometheusSmoke`）→ Alertmanager v0.28.1 → receiver；Prometheus
+`/api/v1/alerts` 返回 firing，receiver 实际收到带 `generatorURL` 的 firing
+webhook。仍是本地临时规则，不代表仓库 `PrometheusRule` 已加载到真实集群，也不
+替代真实 receiver 凭据/值班配置。

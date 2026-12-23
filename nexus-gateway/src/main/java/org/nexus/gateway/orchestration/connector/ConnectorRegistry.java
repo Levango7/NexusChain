@@ -47,7 +47,9 @@ public class ConnectorRegistry {
     public List<PaymentConnector> getActiveForCurrency(String currency) {
         return connectors.values().stream()
                 .filter(PaymentConnector::isActive)
-                .filter(c -> c.supportedCurrencies().isEmpty() || c.supportedCurrencies().contains(currency))
+                .filter(c -> c.supportedCurrencies().isEmpty()
+                        || (currency != null && c.supportedCurrencies().stream()
+                                .anyMatch(s -> s.equalsIgnoreCase(currency))))
                 .toList();
     }
 

@@ -13,6 +13,9 @@ NexusChain 区块链浏览器 — 查询 NexusChain（NEX）链上数据的区�
 | 跨链交易追踪 | `/crosschain` | 已接入（含状态筛选；数据源为 core 跨链交易 RPC） |
 | 节点状态 | 首页页头 | 已接入（chainId / 最新高度 / 最新哈希） |
 | 支付编排控制台 | `/orchestration` | 需商户 API 凭证（走 gateway 认证接口，配置见 `/settings`） |
+| 商户资金看板 | `/fund` | 直连 gateway 的 fund-dashboard（需商户 API Key） |
+| 提现审批台 | `/wallet/approvals` | 直连 wallet-service（需运维签发的 JWT，页面内配置连接） |
+| 设置 | `/settings` | API 凭证、主题（凭证保存在当前浏览器） |
 
 **历史状态提醒**：合约页与跨链页直到 2026-10-12 才存在 —— 此前后端端点
 （`GET /api/contracts`、`GET /api/crosschain`）一直可用、README 也一直宣称支持，
@@ -36,7 +39,7 @@ nexus-explorer/
 ├── Dockerfile            # 单容器镜像（构建上下文 = repo 根，见下「部署」）
 ├── frontend/             # React 前端
 │   └── src/
-│       ├── App.tsx       # 路由表（9 条路由）
+│       ├── App.tsx       # 路由表（12 条 Route，含 404 兜底）
 │       ├── pages/        # 页面（含 ContractsPage / ContractPage / CrossChainPage）
 │       ├── api/client.ts # BFF 客户端（每端点声明必需字段，缺失即报契约错误）
 │       └── types/        # 与后端逐字对齐的数据模型（字段来源写在注释里）
@@ -67,9 +70,24 @@ npm run dev --workspace @nexus/explorer-frontend
 ### 单容器（推荐）
 
 前端产物与 BFF 由**同一个进程**提供：`/` 出页面，`/api/**` 出数据。
-同源带来两个实际好处 —— 前端 API 基址编译期留空（相对路径），**无需任何跨源配置**；
+链浏览数据面（区块/交易/地址/合约/跨链）由此**同源**提供：
+前端 API 基址编译期留空（相对路径），**无需任何跨源配置**；
 BrowserRouter 的深链（`/crosschain`、`/contracts/NEX…`）由 BFF 的 SPA 兜底回落
 `index.html`，刷新子页面不会 404。
+
+**商户/审批控制台（2026-12-20 起）**：`/orchestration`、`/fund`、`/wallet/approvals`
+统一经 Explorer BFF 同源代理，浏览器不再直连内部 gateway/wallet-service：
+
+- 商户 API Key + Secret 由 BFF 调用 gateway 的 `POST /api/v1/auth/merchant/verify`
+  校验；随后 BFF 用服务端 `NEXUS_REQUEST_SIGNING_SECRET` 对**允许列表内**的只读 gateway
+  端点代签，再转发 API Key。浏览器不持有网关共享密钥，也不需要 gateway CORS。
+- wallet 请求由 BFF 转发到固定 `NEXUS_WALLET_URL`（默认同源 `/api/wallet`），只放行
+  `/api/v1/wallet/**` 且原样携带运维 JWT；浏览器无需 wallet-service CORS。
+- 当前 gateway 代理仅覆盖控制台只读端点（payments / connectors / routing-rules /
+  fund-dashboard）；写操作与审批执行仍走各自服务，后续新增必须显式加 route，不存在
+  “任意 URL 转发”的开放代理。
+- 服务端必须配置与 gateway 相同的 `NEXUS_REQUEST_SIGNING_SECRET`；缺失时商户路由
+  返回 503（fail-closed），不会回退到浏览器签名或假成功。
 
 ```bash
 # 构建（构建上下文必须是 repo 根目录）
@@ -78,6 +96,9 @@ docker build -f nexus-explorer/Dockerfile -t nexus-explorer:local .
 # 运行（NEXUS_RPC_URL 指向真实的 core 节点；默认 localhost:19585 在容器内指向自身）
 docker run --rm -p 3001:3000 \
   -e NEXUS_RPC_URL=http://nexus-core:19585/rpc \
+  -e NEXUS_GATEWAY_URL=http://nexus-gateway:8080 \
+  -e NEXUS_WALLET_URL=http://nexus-wallet-service:8083 \
+  -e NEXUS_REQUEST_SIGNING_SECRET="<与 gateway 相同的密钥>" \
   nexus-explorer:local
 ```
 
@@ -87,9 +108,9 @@ docker run --rm -p 3001:3000 \
 镜像由发布链构建并推送 GHCR（`release.yml` / `ci.yml` 的 `nexus-explorer` 条目），
 与其他服务同标签口径（`vX.Y.Z` / `latest` / `:sha`）。
 
-**未做（诚实声明）**：K8s/Helm 部署形态尚未提供 —— `deploy/helm/charts/` 里没有
-explorer 子 chart，`deploy/k8s/` 也没有对应静态清单（两者必须同步落地，
-否则 `k8s-sync-check` 会判定双路径漂移）。当前容器化路径 = compose。
+**K8s/Helm**：仓库已提供 `deploy/helm/charts/nexus-explorer/` 子 chart 与
+`deploy/k8s/28-explorer.yml` 静态清单，并纳入 `k8s-sync-check` 双路径校验；
+compose 仍是本地演示路径。
 
 ### 配置项
 
@@ -100,6 +121,9 @@ explorer 子 chart，`deploy/k8s/` 也没有对应静态清单（两者必须同
 | `NEXUS_RPC_TOKEN` | 空 | core 启用 `nexus.localonly` 或 incubate RPC 鉴权时，经 secret 注入对应 `token` 请求头；prod 必填、不得写入源码或镜像 |
 | `FRONTEND_DIR` | `<repo>/frontend/dist` | 前端产物目录；不存在则**只提供 API**（不阻断启动） |
 | `CORS_ALLOWED_ORIGINS` | `http://localhost:5173` | 逗号分隔白名单；同源部署下前端走相对路径，无需放行自身 |
+| `NEXUS_GATEWAY_URL` | `http://localhost:8080` | BFF 调用的 gateway 内部地址（容器/compose 用服务名） |
+| `NEXUS_WALLET_URL` | `http://localhost:8083` | BFF 调用的 wallet-service 内部地址；浏览器不直连 |
+| `NEXUS_REQUEST_SIGNING_SECRET` | 空 | **必填**；与 gateway 相同的请求签名共享密钥，缺失时商户路由 503 |
 | `VITE_API_BASE` | 空（同源相对 `/api`） | **构建期**变量；仅在 BFF 与前端确实跨源部署时显式设置 |
 
 ## 许可证

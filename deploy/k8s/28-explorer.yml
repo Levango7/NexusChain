@@ -61,6 +61,18 @@ spec:
           env:
             - name: NEXUS_RPC_URL
               value: "http://nexus-core:19585/rpc"
+            # 商户/审批控制台的同源 BFF 代理：浏览器不直连内部服务。
+            - name: NEXUS_GATEWAY_URL
+              value: "http://nexus-gateway:8080"
+            - name: NEXUS_WALLET_URL
+              value: "http://nexus-wallet-service:8083"
+            # 与 gateway 相同的请求签名密钥；缺失时商户路由 503（链浏览仍可用）。
+            - name: NEXUS_REQUEST_SIGNING_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: nexus-secrets
+                  key: NEXUS_REQUEST_SIGNING_SECRET
+                  optional: true
             # 同源托管（BFF 同时提供页面与 /api/**）：无需 CORS 白名单。
             # 仅当把前端拆到独立域名时才需要 CORS_ALLOWED_ORIGINS（逗号分隔）。
           volumeMounts:

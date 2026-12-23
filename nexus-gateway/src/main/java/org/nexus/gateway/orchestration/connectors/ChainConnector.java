@@ -11,6 +11,9 @@ import org.nexus.gateway.orchestration.settlement.FinalityPolicy;
 import org.nexus.gateway.orchestration.settlement.FinalityService;
 import org.nexus.gateway.model.FinalityStatus;
 import org.nexus.gateway.model.SubmissionStatus;
+import org.nexus.gateway.orchestration.model.OrchPaymentStatus;
+import org.nexus.gateway.orchestration.model.OrchestratedPayment;
+import org.nexus.gateway.orchestration.repository.OrchestratedPaymentRepository;
 import org.nexus.sdk.client.feign.SigningServiceFeignClient;
 import org.nexus.sdk.client.feign.WalletMgmtFeignClient;
 import org.nexus.sdk.wallet.WalletUtils;
@@ -45,15 +48,15 @@ import java.util.concurrent.ConcurrentHashMap;
  * (nexus-oracle assembled into the container), the fiat amount from the payment
  * request is converted to the on-chain token amount via the oracle price
  * ({@code chainAmount = fiatAmount / oraclePrice}). If the oracle is absent or
- * the conversion fails, the original request amount is used — preserving the
- * legacy behavior and not breaking existing tests.</p>
+ * the conversion fails, the connector refuses a non-NEX payment; a fiat amount
+ * is never silently submitted as the same numeric amount of NEX.</p>
  *
  * <p>Phase 1 任务 #55：原注入 {@code ExchangeWalletClient} 兼容委托层，改为直接
  * 注入 {@link SigningServiceFeignClient}（签名类操作）+ {@link WalletMgmtFeignClient}
  * （地址类操作），通过 Nacos 服务发现 + OpenFeign 声明式调用独立部署的微服务。</p>
  */
 @Component
-public class ChainConnector implements PaymentConnector {
+public class ChainConnector implements PaymentConnector, RefundStatusQuery, KeyedRefundConnector {
 
     private static final Logger log = LoggerFactory.getLogger(ChainConnector.class);
 
@@ -81,6 +84,19 @@ public class ChainConnector implements PaymentConnector {
     private final Map<String, String> payerHashMap = new ConcurrentHashMap<>();
     /** 审批执行链接的 requestKey per connectorPaymentId（待审批时用于状态轮询推进）。 */
     private final Map<String, String> approvalRequestKeys = new ConcurrentHashMap<>();
+
+    /**
+     * Durable fallback for the in-memory maps above. A real chain payment already
+     * has its connectorPaymentId/txHash/addresses on orchestrated_payments; after
+     * a restart or on another replica we can rehydrate from that row instead of
+     * returning FAILED for an actually-broadcast transfer.
+     */
+    private OrchestratedPaymentRepository paymentRepository;
+
+    @Autowired(required = false)
+    public void setPaymentRepository(OrchestratedPaymentRepository paymentRepository) {
+        this.paymentRepository = paymentRepository;
+    }
 
     /** 大额签名审批执行服务；未装配时退化为直接签名（2001 将 fail-closed）。 */
     private SigningApprovalExecutionService approvalExecutionService;
@@ -161,11 +177,12 @@ public class ChainConnector implements PaymentConnector {
                 return ConnectorPaymentResult.fail("invalid payee address: " + request.getPayeeAddress());
             }
 
-            // Resolve the on-chain token amount: when a PriceOracle is available and the
-            // request currency is a fiat (not the native NEX), convert fiat -> chain token
-            // via the oracle price. Falls back to the raw request amount when the oracle
-            // is absent, the currency is already the chain token, or conversion fails.
+            // Fiat -> NEX conversion must succeed; never treat 100 USD as 100 NEX.
             BigDecimal settlementAmount = resolveChainAmount(request);
+            if (settlementAmount == null) {
+                return ConnectorPaymentResult.fail("cannot convert " + request.getCurrency()
+                        + " to NEX: price oracle unavailable or conversion failed");
+            }
 
             String connectorId = "chain_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
             // 业务请求标识优先用编排支付 ID，保证同一笔支付重试时复用同一审批请求
@@ -228,31 +245,37 @@ public class ChainConnector implements PaymentConnector {
     /**
      * 解析链上币结算金额。
      *
-     * <p>当 {@link OraclePriceAdapter} 可用且请求币种非链上本币（NEX）时，
-     * 用法币金额÷oracle 价格换算链上币金额；否则回退到请求原始金额。
+     * <p>链上本币（NEX）直接使用原金额。其他币种必须由 oracle 给出正数换算结果；
+     * oracle 缺失、异常或返回非正数时返回 {@code null}，调用方 fail-closed，
+     * 绝不能把法币数值当作等额 NEX 签名转账。
      *
      * @param request 支付请求
-     * @return 链上币结算金额（始终非 null）
+     * @return 链上币结算金额；无法换算时为 null
      */
     private BigDecimal resolveChainAmount(ConnectorPaymentRequest request) {
         BigDecimal fiatAmount = BigDecimal.valueOf(request.getAmount());
         String currency = request.getCurrency();
-        // 链上本币无需换算；仅当币种非 NEX 且 oracle 可用时尝试换算
-        if (oraclePriceAdapter != null && currency != null && !currency.isBlank()
-                && !"NEX".equalsIgnoreCase(currency)) {
+        if (currency == null || currency.isBlank() || "NEX".equalsIgnoreCase(currency)) {
+            return fiatAmount;
+        }
+        if (oraclePriceAdapter != null) {
             BigDecimal converted = oraclePriceAdapter.convertToChainAmount(fiatAmount, "NEX");
             if (converted != null && converted.compareTo(BigDecimal.ZERO) > 0) {
                 log.info("Fiat->chain amount converted via oracle: fiat={} {} -> chain={} NEX",
                         fiatAmount, currency, converted);
                 return converted;
             }
-            log.debug("Oracle conversion unavailable, falling back to raw amount: {} {}", fiatAmount, currency);
         }
-        return fiatAmount;
+        log.warn("Oracle conversion unavailable for {} {}; refusing to submit raw fiat amount as NEX",
+                fiatAmount, currency);
+        return null;
     }
 
     @Override
     public PaymentStatus queryPayment(String connectorPaymentId) {
+        if (!pendingPayments.containsKey(connectorPaymentId)) {
+            hydrateFromPersistentPayment(connectorPaymentId);
+        }
         PaymentStatus cached = pendingPayments.get(connectorPaymentId);
         if (cached == null) return PaymentStatus.FAILED;
         if (cached != PaymentStatus.PROCESSING) return cached;
@@ -325,10 +348,72 @@ public class ChainConnector implements PaymentConnector {
      */
     private SigningOutcome advanceApproval(String connectorPaymentId) {
         String requestKey = approvalRequestKeys.get(connectorPaymentId);
+        if (requestKey == null) {
+            hydrateFromPersistentPayment(connectorPaymentId);
+            requestKey = approvalRequestKeys.get(connectorPaymentId);
+        }
         if (requestKey == null || approvalExecutionService == null) {
             return null;
         }
         return approvalExecutionService.refresh(requestKey);
+    }
+
+    /**
+     * Rebuild connector-local state from the durable orchestrated payment row.
+     * Called only when a map misses (cold replica / restart); normal hot-path
+     * polling is unchanged. The approval request key is derived with the same
+     * deterministic formula used at creation.
+     */
+    private void hydrateFromPersistentPayment(String connectorPaymentId) {
+        if (paymentRepository == null || connectorPaymentId == null) {
+            return;
+        }
+        try {
+            OrchestratedPayment payment = paymentRepository
+                    .findFirstByConnectorPaymentIdOrderByCreatedAtDesc(connectorPaymentId)
+                    .orElse(null);
+            if (payment == null) {
+                return;
+            }
+            pendingPayments.putIfAbsent(connectorPaymentId, mapPersistedStatus(payment.getStatus()));
+            if (payment.getTransactionHash() != null && !payment.getTransactionHash().isBlank()) {
+                txHashMap.putIfAbsent(connectorPaymentId, payment.getTransactionHash());
+            }
+            String payeeHash = WalletUtils.addressToPubkeyHash(payment.getPayeeAddress());
+            if (payeeHash != null) {
+                payeeHashMap.putIfAbsent(connectorPaymentId, payeeHash);
+            }
+            if (payment.getPayerAddress() != null) {
+                String payerHash = WalletUtils.addressToPubkeyHash(payment.getPayerAddress());
+                if (payerHash != null) {
+                    payerHashMap.putIfAbsent(connectorPaymentId, payerHash);
+                }
+            }
+            if (payment.getId() != null) {
+                approvalRequestKeys.putIfAbsent(connectorPaymentId,
+                        SigningTransfers.requestKey("CHAIN", payment.getId(), connectorPaymentId));
+            }
+            log.info("Rehydrated chain connector state from persistent payment: connectorId={}, paymentId={}",
+                    connectorPaymentId, payment.getId());
+        } catch (RuntimeException e) {
+            log.warn("Failed to rehydrate chain connector state for {}: {}",
+                    connectorPaymentId, e.getMessage());
+        }
+    }
+
+    private PaymentStatus mapPersistedStatus(OrchPaymentStatus status) {
+        if (status == null) {
+            return PaymentStatus.PROCESSING;
+        }
+        return switch (status) {
+            case CREATED -> PaymentStatus.CREATED;
+            case PROCESSING -> PaymentStatus.PROCESSING;
+            case SUCCEEDED -> PaymentStatus.SUCCEEDED;
+            case FAILED -> PaymentStatus.FAILED;
+            case EXPIRED -> PaymentStatus.EXPIRED;
+            case CANCELLED -> PaymentStatus.CANCELLED;
+            case REFUNDED -> PaymentStatus.REFUNDED;
+        };
     }
 
     /**
@@ -354,6 +439,9 @@ public class ChainConnector implements PaymentConnector {
             String platformPubkey = gatewayConfig.getExchangeWallet().getPlatformPubkey();
             if (platformPubkey == null || platformPubkey.isBlank()) {
                 return ConnectorRefundResult.fail("exchange-wallet platform pubkey not configured");
+            }
+            if (!payeeHashMap.containsKey(connectorPaymentId) && !payerHashMap.containsKey(connectorPaymentId)) {
+                hydrateFromPersistentPayment(connectorPaymentId);
             }
             // Refund direction policy（#18 已确认默认：优先原付款人，未知则退给收款人）。
             // 产品可经 nexus.refund.direction=payee 覆盖为"固定退收款人"；两者未知时失败。
@@ -389,6 +477,122 @@ public class ChainConnector implements PaymentConnector {
             return ConnectorRefundResult.fail("exchange-wallet refund signing failed: " + outcome.error());
         } catch (RuntimeException e) {
             return ConnectorRefundResult.fail("Chain refund failed: " + e.getMessage());
+        }
+    }
+
+    /**
+     * Advance a chain refund waiting for signing approval (or one whose execution
+     * result was unverified). Uses the same signing-approval refresh as payments;
+     * only a confirmed EXECUTED outcome returns ok. Awaiting/manual/unavailable
+     * outcomes stay pending and are never marked failed.
+     */
+    @Override
+    public ConnectorRefundResult queryRefund(String connectorPaymentId, long amount) {
+        String refundId = "chain_refund_" + connectorPaymentId;
+        if (approvalExecutionService == null) {
+            return ConnectorRefundResult.pending(refundId, null);
+        }
+        String requestKey = SigningTransfers.requestKey(
+                "CHAIN_REFUND", connectorPaymentId + ":" + amount, refundId);
+        try {
+            SigningOutcome outcome = approvalExecutionService.refresh(requestKey);
+            if (outcome == null) {
+                return ConnectorRefundResult.pending(refundId, null);
+            }
+            if (outcome.isExecuted()) {
+                pendingPayments.put(connectorPaymentId, PaymentStatus.REFUNDED);
+                return ConnectorRefundResult.ok(refundId);
+            }
+            if (outcome.isAwaiting() || outcome.requiresManualVerification()) {
+                return ConnectorRefundResult.pending(refundId, outcome.approvalId());
+            }
+            if (outcome.isFailed()) {
+                if (outcome.error() != null && outcome.error().contains("approval execution link not found")) {
+                    // Do not close a pre-existing pending refund merely because a
+                    // replica lost the approval link; it requires operator reconciliation.
+                    return ConnectorRefundResult.pending(refundId, null);
+                }
+                return ConnectorRefundResult.fail(outcome.error() != null ? outcome.error() : "chain refund failed");
+            }
+            return ConnectorRefundResult.pending(refundId, outcome.approvalId());
+        } catch (RuntimeException e) {
+            log.warn("Chain refund status query failed for {}: {}", connectorPaymentId, e.getMessage());
+            return ConnectorRefundResult.pending(refundId, null);
+        }
+    }
+
+    /**
+     * Keyed partial refund: the durable orchestrated refund id is both the
+     * connector refund id and the signing-approval business key. Multiple
+     * partial refunds for the same payment therefore have distinct request keys.
+     * A partial success never flips the connector's whole-payment cache.
+     */
+    @Override
+    public ConnectorRefundResult refundWithKey(String connectorPaymentId, long amount,
+                                               String refundRequestId) {
+        try {
+            String platformPubkey = gatewayConfig.getExchangeWallet().getPlatformPubkey();
+            if (platformPubkey == null || platformPubkey.isBlank()) {
+                return ConnectorRefundResult.fail("exchange-wallet platform pubkey not configured");
+            }
+            if (!payeeHashMap.containsKey(connectorPaymentId) && !payerHashMap.containsKey(connectorPaymentId)) {
+                hydrateFromPersistentPayment(connectorPaymentId);
+            }
+            String refundDirection = System.getProperty("nexus.refund.direction", "payer");
+            String targetHash = "payee".equalsIgnoreCase(refundDirection)
+                    ? payeeHashMap.get(connectorPaymentId)
+                    : payerHashMap.get(connectorPaymentId);
+            if (targetHash == null && !"payee".equalsIgnoreCase(refundDirection)) {
+                targetHash = payeeHashMap.get(connectorPaymentId);
+            }
+            if (targetHash == null) {
+                return ConnectorRefundResult.fail("original payment not found: " + connectorPaymentId);
+            }
+            String refundId = "chain_refund_" + refundRequestId;
+            SigningOutcome outcome = submitTransfer(
+                    SigningTransfers.requestKey("CHAIN_REFUND", refundRequestId, refundId),
+                    "CHAIN_REFUND", platformPubkey, targetHash, BigDecimal.valueOf(amount));
+            if (outcome.isExecuted()) {
+                return ConnectorRefundResult.ok(refundId);
+            }
+            if (outcome.isAwaiting() || outcome.requiresManualVerification()) {
+                return ConnectorRefundResult.pending(refundId, outcome.approvalId());
+            }
+            return ConnectorRefundResult.fail("exchange-wallet refund signing failed: " + outcome.error());
+        } catch (RuntimeException e) {
+            return ConnectorRefundResult.fail("Chain refund failed: " + e.getMessage());
+        }
+    }
+
+    @Override
+    public ConnectorRefundResult queryRefundWithKey(String connectorPaymentId, long amount,
+                                                    String refundRequestId) {
+        String refundId = "chain_refund_" + refundRequestId;
+        if (approvalExecutionService == null) {
+            return ConnectorRefundResult.pending(refundId, null);
+        }
+        String requestKey = SigningTransfers.requestKey("CHAIN_REFUND", refundRequestId, refundId);
+        try {
+            SigningOutcome outcome = approvalExecutionService.refresh(requestKey);
+            if (outcome == null) {
+                return ConnectorRefundResult.pending(refundId, null);
+            }
+            if (outcome.isExecuted()) {
+                return ConnectorRefundResult.ok(refundId);
+            }
+            if (outcome.isAwaiting() || outcome.requiresManualVerification()) {
+                return ConnectorRefundResult.pending(refundId, outcome.approvalId());
+            }
+            if (outcome.isFailed()) {
+                if (outcome.error() != null && outcome.error().contains("approval execution link not found")) {
+                    return ConnectorRefundResult.pending(refundId, null);
+                }
+                return ConnectorRefundResult.fail(outcome.error() != null ? outcome.error() : "chain refund failed");
+            }
+            return ConnectorRefundResult.pending(refundId, outcome.approvalId());
+        } catch (RuntimeException e) {
+            log.warn("Chain partial refund status query failed for {}: {}", connectorPaymentId, e.getMessage());
+            return ConnectorRefundResult.pending(refundId, null);
         }
     }
 

@@ -78,6 +78,18 @@ spec:
             # core RPC 地址：留空按命名空间推导（跨 ns / 独立部署时显式指定 rpcUrl）
             - name: NEXUS_RPC_URL
               value: {{ .Values.rpcUrl | default (printf "http://nexus-core.%s.svc.cluster.local:19585/rpc" (.Values.global.namespace | default "nexus")) | quote }}
+            - name: NEXUS_GATEWAY_URL
+              value: {{ .Values.gatewayUrl | default (printf "http://nexus-gateway.%s.svc.cluster.local:8080" (.Values.global.namespace | default "nexus")) | quote }}
+            - name: NEXUS_WALLET_URL
+              value: {{ .Values.walletUrl | default (printf "http://nexus-wallet-service.%s.svc.cluster.local:8083" (.Values.global.namespace | default "nexus")) | quote }}
+            {{- if .Values.gatewaySigningSecretName }}
+            - name: NEXUS_REQUEST_SIGNING_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.gatewaySigningSecretName | quote }}
+                  key: {{ .Values.gatewaySigningSecretKey | default "NEXUS_REQUEST_SIGNING_SECRET" | quote }}
+                  optional: {{ .Values.gatewaySigningSecretOptional | default true }}
+            {{- end }}
             - name: PORT
               value: {{ .Values.service.targetPort | quote }}
             {{- if .Values.corsAllowedOrigins }}

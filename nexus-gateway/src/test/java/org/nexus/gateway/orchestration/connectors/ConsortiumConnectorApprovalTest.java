@@ -13,11 +13,15 @@ import org.nexus.gateway.orchestration.connector.ConnectorPaymentRequest;
 import org.nexus.gateway.orchestration.connector.ConnectorPaymentResult;
 import org.nexus.gateway.orchestration.connector.ConnectorRefundResult;
 import org.nexus.gateway.orchestration.connector.PaymentStatus;
+import org.nexus.gateway.orchestration.model.OrchPaymentStatus;
+import org.nexus.gateway.orchestration.model.OrchestratedPayment;
+import org.nexus.gateway.orchestration.repository.OrchestratedPaymentRepository;
 import org.nexus.sdk.client.feign.SigningServiceFeignClient;
 import org.nexus.sdk.client.feign.WalletMgmtFeignClient;
 import org.nexus.sdk.wallet.WalletUtils;
 
 import java.math.BigDecimal;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -165,5 +169,83 @@ class ConsortiumConnectorApprovalTest {
             assertTrue(result.isSuccess());
             assertEquals("0xDirectConsortium", result.getTransactionHash());
         }
+    }
+
+    @Test
+    @DisplayName("refund query: 全额退款待审批可由 refresh 推进为成功")
+    void refundQuery_advancesAwaitingFullRefund() {
+        try (MockedStatic<WalletUtils> walletUtils = Mockito.mockStatic(WalletUtils.class)) {
+            stubAwaiting(walletUtils);
+            ConsortiumConnector connector = connectorWithApproval();
+            String connectorId = connector.createPayment(request()).getConnectorPaymentId();
+            String refundKey = "execution:CONSORTIUM_REFUND:" + connectorId + ":200";
+            when(approvalService.signOrAwait(eq(refundKey), eq("CONSORTIUM_REFUND"),
+                    eq("platformPk"), eq("payerHash"), eq(new BigDecimal("200")), eq("NEX")))
+                    .thenReturn(awaiting());
+            assertTrue(connector.refund(connectorId, 200L).isPending());
+
+            when(approvalService.refresh(refundKey)).thenReturn(executed("0xRefundTx"));
+            ConnectorRefundResult result = connector.queryRefund(connectorId, 200L);
+
+            assertTrue(result.isSuccess());
+            assertEquals("consortium_refund_" + connectorId, result.getRefundId());
+            assertEquals(PaymentStatus.REFUNDED, connector.queryPayment(connectorId));
+        }
+    }
+
+    @Test
+    @DisplayName("keyed partial refund: 使用 refundRequestId 独立审批键并可由 refresh 收口")
+    void keyedPartialRefund_usesRefundRequestIdAndQueries() {
+        try (MockedStatic<WalletUtils> walletUtils = Mockito.mockStatic(WalletUtils.class)) {
+            stubAwaiting(walletUtils);
+            ConsortiumConnector connector = connectorWithApproval();
+            String connectorId = connector.createPayment(request()).getConnectorPaymentId();
+            String refundKey = "execution:CONSORTIUM_REFUND:rf_partial_1";
+            when(approvalService.signOrAwait(eq(refundKey), eq("CONSORTIUM_REFUND"),
+                    eq("platformPk"), eq("payerHash"), eq(new BigDecimal("1000")), eq("NEX")))
+                    .thenReturn(awaiting());
+
+            ConnectorRefundResult awaiting = connector.refundWithKey(connectorId, 1000L, "rf_partial_1");
+            assertTrue(awaiting.isPending());
+            assertEquals("consortium_refund_rf_partial_1", awaiting.getRefundId());
+
+            when(approvalService.refresh(refundKey)).thenReturn(executed("0xPartialRefundTx"));
+            ConnectorRefundResult executed = connector.queryRefundWithKey(
+                    connectorId, 1000L, "rf_partial_1");
+            assertTrue(executed.isSuccess());
+            assertEquals("consortium_refund_rf_partial_1", executed.getRefundId());
+        }
+    }
+
+    @Test
+    @DisplayName("hydration: 新实例从持久化 payment 重建审批键并推进 queryPayment")
+    void hydrateApprovalLinkFromPersistentPayment() {
+        GatewayConfig cfg = mock(GatewayConfig.class);
+        GatewayConfig.ExchangeWalletConfig ew = mock(GatewayConfig.ExchangeWalletConfig.class);
+        when(cfg.getExchangeWallet()).thenReturn(ew);
+        when(ew.getPlatformPubkey()).thenReturn("platformPk");
+        OrchestratedPaymentRepository payments = mock(OrchestratedPaymentRepository.class);
+        OrchestratedPayment payment = new OrchestratedPayment();
+        payment.setId("pay_c");
+        payment.setConnectorPaymentId("consortium_1");
+        payment.setStatus(OrchPaymentStatus.PROCESSING);
+        payment.setPayerAddress("0xPayer");
+        payment.setPayeeAddress("0xPayee");
+        when(payments.findFirstByConnectorPaymentIdOrderByCreatedAtDesc("consortium_1"))
+                .thenReturn(Optional.of(payment));
+        ConsortiumConnector connector = new ConsortiumConnector(rpc, signing, walletMgmt, cfg);
+        connector.setApprovalExecutionService(approvalService);
+        connector.setPaymentRepository(payments);
+        when(approvalService.refresh("execution:CONSORTIUM:pay_c"))
+                .thenReturn(executed("0xCachedTx"));
+        when(rpc.isTransactionConfirmed("0xCachedTx")).thenReturn(true);
+
+        try (MockedStatic<WalletUtils> walletUtils = Mockito.mockStatic(WalletUtils.class)) {
+            walletUtils.when(() -> WalletUtils.addressToPubkeyHash("0xPayer")).thenReturn("payerHash");
+            walletUtils.when(() -> WalletUtils.addressToPubkeyHash("0xPayee")).thenReturn("payeeHash");
+
+            assertEquals(PaymentStatus.SUCCEEDED, connector.queryPayment("consortium_1"));
+        }
+        verify(approvalService).refresh("execution:CONSORTIUM:pay_c");
     }
 }

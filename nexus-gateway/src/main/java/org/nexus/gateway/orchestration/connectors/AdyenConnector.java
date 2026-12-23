@@ -89,6 +89,9 @@ public class AdyenConnector implements PaymentConnector {
             HttpHeaders headers = new HttpHeaders();
             headers.set("X-API-Key", apiKey);
             headers.setContentType(MediaType.APPLICATION_JSON);
+            if (request.getPaymentId() != null && !request.getPaymentId().isBlank()) {
+                headers.set("Idempotency-Key", request.getPaymentId());
+            }
 
             String json = String.format(
                 "{\"amount\":{\"value\":%d,\"currency\":\"%s\"},\"reference\":\"%s\",\"merchantAccount\":\"%s\"}",
@@ -132,6 +135,8 @@ public class AdyenConnector implements PaymentConnector {
             HttpHeaders headers = new HttpHeaders();
             headers.set("X-API-Key", apiKey);
             headers.setContentType(MediaType.APPLICATION_JSON);
+            // Full refunds only; stable key makes an orchestrator retry replay-safe.
+            headers.set("Idempotency-Key", "refund:" + connectorPaymentId + ":" + amount);
             String json = String.format(
                 "{\"amount\":{\"value\":%d,\"currency\":\"NEX\"},\"merchantAccount\":\"%s\"}", amount, merchantAccount);
             HttpEntity<String> entity = new HttpEntity<>(json, headers);

@@ -307,6 +307,15 @@ public class OrderV2Controller {
                                           @RequestBody RefundRequest request,
                                           HttpServletRequest httpRequest) {
         requireOrderOwnership(id, httpRequest);
+        // 与 v1 PaymentController.refund 对齐：缺金额/0/负数在进入支付服务前
+        // 直接 400；否则 null 会变成 500，非正数会先落退款单/改状态再依赖下游拒绝。
+        if (request.getAmount() == null || request.getAmount().signum() <= 0) {
+            Map<String, Object> details = new HashMap<>();
+            details.put("field", "amount");
+            return ResponseEntity.badRequest()
+                    .body(V2ErrorResponse.of(V2ErrorCode.BAD_REQUEST.getCode(),
+                            "refund amount must be positive", details));
+        }
         try {
             var refund = paymentService.refund(id, request.getAmount(), request.getReason());
             return ResponseEntity.status(HttpStatus.CREATED).body(refund);

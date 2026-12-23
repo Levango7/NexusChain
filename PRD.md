@@ -1,5 +1,12 @@
 # NexusChain Payment Orchestration - MVP PRD
 
+> **历史文档状态（2026-12-20 复核）**：这是最初的 MVP 需求草案，不是当前产品范围或
+> 交付状态的单一真源。当前产品范围见 [docs/product/scope.md](docs/product/scope.md)，
+> 商业路径/资产边界与最新模块成熟度以 [README.md](README.md) 为准，交付形态以
+> [docs/product/delivery-form-decision.md](docs/product/delivery-form-decision.md) §7 为准。
+> 下文“Delivered/待实现”、商业目标与功能清单含明显过期内容（例如 GG20 已退役、
+> connectors 写端点已实现、real-L1 仍未完成），引用前必须按当前代码与 README 重新核对。
+
 ## Table of Contents
 
 - [1. Product Summary](#1-product-summary)

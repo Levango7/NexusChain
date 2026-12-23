@@ -270,6 +270,8 @@ components:
           type: integer
           format: int64
           minimum: 1
+          deprecated: true
+          description: 兼容旧客户端的可选字段；服务端忽略该值，以认证 API Key 所属商户为准。
         amount:
           type: number
           minimum: 1
@@ -288,7 +290,7 @@ components:
         idempotencyKey:
           type: string
           nullable: true
-      required: [merchantId, amount, notifyUrl]
+      required: [amount, notifyUrl]
 
     BatchPaymentRequest:
       type: object

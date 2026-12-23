@@ -11,7 +11,10 @@ import org.nexus.gateway.orchestration.model.OrchestratedPayment;
 import org.nexus.gateway.orchestration.routing.RoutingEngine;
 import org.nexus.gateway.orchestration.routing.RoutingRule;
 import org.nexus.gateway.orchestration.service.OrchestrationService;
+import org.nexus.gateway.orchestration.refund.OrchestratedRefund;
+import org.nexus.gateway.orchestration.refund.OrchestratedRefundService;
 import org.nexus.gateway.security.MerchantOwnershipGuard;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.data.domain.Page;
 import org.springframework.http.HttpStatus;
@@ -53,6 +56,7 @@ public class PaymentOrchestrationController {
      * 用于 wechat/alipay 类型的动态注册（http_psp 类型仍走原有逻辑以保持兼容）。
      */
     private final ConnectorConfigService connectorConfigService;
+    private OrchestratedRefundService refundService;
 
     public PaymentOrchestrationController(OrchestrationService orchestrationService,
                                           ConnectorRegistry connectorRegistry,
@@ -66,6 +70,11 @@ public class PaymentOrchestrationController {
         this.ownershipGuard = ownershipGuard;
         this.pspTargetPolicy = pspTargetPolicy;
         this.connectorConfigService = connectorConfigService;
+    }
+
+    @Autowired(required = false)
+    public void setRefundService(OrchestratedRefundService refundService) {
+        this.refundService = refundService;
     }
 
     // === Payment CRUD ===
@@ -160,11 +169,68 @@ requestId = requireMaxLength("request_id", requestId, 128);
     public ResponseEntity<Map<String, Object>> refreshStatus(@PathVariable String id,
                                                                HttpServletRequest httpRequest) {
         Long callerMerchantId = ownershipGuard.requireMerchantId(httpRequest);
+        // 先做只读归属校验，再触发 connector 查询、状态落库和 webhook。
+        // 原顺序在 refreshStatus 之后才 requireOwned，导致其它商户可凭已知 id
+        // 触发他人支付的刷新副作用（即使最后返回 403）。
+        OrchestratedPayment existing = orchestrationService.getPayment(id);
+        if (existing == null) return ResponseEntity.notFound().build();
+        ownershipGuard.requireOwned(callerMerchantId, existing.getMerchantId(),
+                "orchestrated_payment", null);
         OrchestratedPayment payment = orchestrationService.refreshStatus(id);
         if (payment == null) return ResponseEntity.notFound().build();
+        return ResponseEntity.ok(toResponse(payment));
+    }
+
+    /**
+     * Durable full or partial refund of a SUCCEEDED orchestrated payment. The
+     * request_id makes the POST retry-safe; cumulative refunds cannot exceed the
+     * payment amount. Partial refunds require a KeyedRefundConnector and unique
+     * per-refund idempotency; the payment stays SUCCEEDED until fully refunded.
+     * Connector pending approval returns 202 and leaves it SUCCEEDED until reconciled.
+     */
+    @PostMapping("/{id}/refund")
+    public ResponseEntity<Map<String, Object>> refund(@PathVariable String id,
+                                                      @RequestBody Map<String, Object> body,
+                                                      HttpServletRequest httpRequest) {
+        if (refundService == null) {
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                    .body(Map.of("error", "refund service unavailable"));
+        }
+        Long callerMerchantId = ownershipGuard.requireMerchantId(httpRequest);
+        String requestId = body.get("request_id") == null ? null : String.valueOf(body.get("request_id"));
+        if (requestId == null || requestId.isBlank()) {
+            return ResponseEntity.badRequest().body(Map.of("error", "request_id is required"));
+        }
+        if (requestId.length() > 128) {
+            return ResponseEntity.badRequest().body(Map.of("error", "request_id must not exceed 128 characters"));
+        }
+        Long amount = parseAmount(body.get("amount"));
+        if (amount == null) {
+            return ResponseEntity.badRequest()
+                    .body(Map.of("error", "amount must be a positive integer within limit"));
+        }
+        OrchestratedPayment payment = orchestrationService.getPayment(id);
+        if (payment == null) {
+            return ResponseEntity.notFound().build();
+        }
         ownershipGuard.requireOwned(callerMerchantId, payment.getMerchantId(),
                 "orchestrated_payment", null);
-        return ResponseEntity.ok(toResponse(payment));
+        try {
+            OrchestratedRefund refund = refundService.refund(callerMerchantId, id, amount, requestId);
+            Map<String, Object> response = toRefundResponse(refund);
+            if (OrchestratedRefund.STATUS_SUCCEEDED.equals(refund.getStatus())) {
+                return ResponseEntity.ok(response);
+            }
+            if (OrchestratedRefund.STATUS_FAILED.equals(refund.getStatus())) {
+                return ResponseEntity.status(HttpStatus.CONFLICT).body(response);
+            }
+            return ResponseEntity.status(HttpStatus.ACCEPTED).body(response);
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(Map.of("error", String.valueOf(e.getMessage())));
+        } catch (IllegalStateException e) {
+            return ResponseEntity.status(HttpStatus.CONFLICT)
+                    .body(Map.of("error", String.valueOf(e.getMessage())));
+        }
     }
 
     // === Connector Management ===
@@ -455,6 +521,23 @@ requestId = requireMaxLength("request_id", requestId, 128);
         m.put("created_at", p.getCreatedAt() != null ? p.getCreatedAt().toString() : null);
         m.put("confirmed_at", p.getConfirmedAt() != null ? p.getConfirmedAt().toString() : null);
         m.put("expires_at", p.getExpiresAt() != null ? p.getExpiresAt().toString() : null);
+        return m;
+    }
+
+    private Map<String, Object> toRefundResponse(OrchestratedRefund refund) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("id", refund.getId());
+        m.put("payment_id", refund.getPaymentId());
+        m.put("request_id", refund.getRequestId());
+        m.put("amount", refund.getAmount());
+        m.put("currency", refund.getCurrency());
+        m.put("status", refund.getStatus());
+        m.put("connector", refund.getConnectorId());
+        m.put("connector_refund_id", refund.getConnectorRefundId());
+        m.put("approval_id", refund.getApprovalId());
+        m.put("error_message", refund.getErrorMessage());
+        m.put("created_at", refund.getCreatedAt() != null ? refund.getCreatedAt().toString() : null);
+        m.put("updated_at", refund.getUpdatedAt() != null ? refund.getUpdatedAt().toString() : null);
         return m;
     }
 }

@@ -11,6 +11,7 @@ import org.nexus.gateway.security.MerchantOwnershipException;
 import org.nexus.gateway.security.MerchantOwnershipGuard;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
@@ -53,6 +54,15 @@ public class RefundController {
     private final OrderService orderService;
     private final MerchantOwnershipGuard ownershipGuard;
 
+    /**
+     * Operationally disable the legacy PaymentOrder refund API after clients
+     * migrate to POST /api/v1/payments/{id}/refund. Default true preserves
+     * existing deployments and tests; set nexus.legacy-refund.enabled=false to
+     * make all legacy endpoints return 410 with a replacement pointer.
+     */
+    @Value("${nexus.legacy-refund.enabled:true}")
+    private boolean legacyRefundEnabled = true;
+
     public RefundController(RefundApprovalService refundApprovalService,
                             OrderService orderService,
                             MerchantOwnershipGuard ownershipGuard) {
@@ -78,6 +88,9 @@ public class RefundController {
     @PostMapping
     public ResponseEntity<?> requestRefund(@RequestBody Map<String, Object> body,
                                            HttpServletRequest request) {
+        if (!legacyRefundEnabled) {
+            return legacyDisabledResponse();
+        }
         // P0-4：目标订单必须属于认证商户
         Long callerMerchantId = ownershipGuard.requireMerchantId(request);
         Long orderId = resolveOrderId(body);
@@ -93,7 +106,7 @@ public class RefundController {
 
         log.info("Refund request: orderId={}, amount={}, reason={}", orderId, amount, reason);
         RefundRequest created = refundApprovalService.requestRefund(orderId, amount, reason);
-        return ResponseEntity.status(HttpStatus.CREATED).body(created);
+        return legacyDeprecated(ResponseEntity.status(HttpStatus.CREATED), created);
     }
 
     /**
@@ -117,6 +130,9 @@ public class RefundController {
     @PostMapping("/approve")
     public ResponseEntity<?> approveRefund(@RequestBody Map<String, Object> body,
                                            HttpServletRequest request) {
+        if (!legacyRefundEnabled) {
+            return legacyDisabledResponse();
+        }
         Long refundId = parseLongId(body.get("refundId"));
         if (refundId == null) {
             return ResponseEntity.badRequest().body(Map.of("error", "refundId is required and must be valid"));
@@ -145,7 +161,7 @@ public class RefundController {
             log.info("Refund reject: refundId={}, approver={}, reason={}", refundId, approver, reason);
             result = refundApprovalService.rejectRefund(refundId, approver, reason);
         }
-        return ResponseEntity.ok(result);
+        return legacyDeprecated(ResponseEntity.ok(), result);
     }
 
     /**
@@ -156,8 +172,11 @@ public class RefundController {
      */
     @Operation(summary = "执行已审批的退款")
     @PostMapping("/{id}/execute")
-    public ResponseEntity<RefundRequest> executeRefund(@PathVariable Long id,
-                                                       HttpServletRequest request) {
+    public ResponseEntity<?> executeRefund(@PathVariable Long id,
+                                           HttpServletRequest request) {
+        if (!legacyRefundEnabled) {
+            return legacyDisabledResponse();
+        }
         // P0-4：退款单必须属于认证商户（fail-closed）；R1：管理员通道跳过该守卫
         if (!isAdminCaller()) {
             Long callerMerchantId = ownershipGuard.requireMerchantId(request);
@@ -165,10 +184,27 @@ public class RefundController {
         }
         log.info("Refund execute: refundId={}", id);
         RefundRequest result = refundApprovalService.executeRefund(id);
-        return ResponseEntity.ok(result);
+        return legacyDeprecated(ResponseEntity.ok(), result);
     }
 
     // --- 内部工具方法 ---
+
+    private ResponseEntity<Map<String, String>> legacyDisabledResponse() {
+        return legacyDeprecated(ResponseEntity.status(HttpStatus.GONE), Map.of(
+                "error", "legacy refund API is deprecated and disabled; use POST /api/v1/payments/{id}/refund",
+                "replacement", "/api/v1/payments/{id}/refund"));
+    }
+
+    /**
+     * RFC 8594-style deprecation guidance on every legacy success/410 response.
+     * Headers are advisory and do not change legacy status codes or bodies.
+     */
+    private static <T> ResponseEntity<T> legacyDeprecated(ResponseEntity.BodyBuilder builder, T body) {
+        return builder
+                .header("Deprecation", "true")
+                .header("Link", "</api/v1/payments/{id}/refund>; rel=\"successor-version\"")
+                .body(body);
+    }
 
     /** 管理员角色名（JwtAuthenticationFilter 以 ROLE_ 前缀填入 authorities）。 */
     private static final String ROLE_ADMIN = "ROLE_ADMIN";

@@ -59,6 +59,13 @@ public interface WithdrawalRequestRepository extends JpaRepository<WithdrawalReq
     List<WithdrawalRequestEntity> findByStatusOrderByCreatedAtDesc(WithdrawalRequest.WithdrawalStatus status);
 
     /**
+     * Actionable queue for the console: pending approvals, approved-but-not-executed
+     * and in-flight requests (the latter visible but not re-executable).
+     */
+    List<WithdrawalRequestEntity> findByStatusInOrderByCreatedAtDesc(
+            Collection<WithdrawalRequest.WithdrawalStatus> statuses);
+
+    /**
      * 按状态、创建时间正序分页查询（DB 侧下推 LIMIT/OFFSET）。
      *
      * <p>异常只读报告专用：最旧优先，避免 UNVERIFIED 积压时最老、最可能被遗忘的
