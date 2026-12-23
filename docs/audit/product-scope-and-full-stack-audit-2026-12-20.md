@@ -1770,7 +1770,8 @@ gateway/signing 相同的 `JWT_SECRET`，否则审批会话验签恒失败。
 
 - `:nexus-gateway:test` 359 suites / 3191 tests，`:nexus-wallet-service:test` 54 / 493，
   `:nexus-settlement:test` 40 / 351，`:nexus-api-gateway:test` 3 / 35：全部 0 失败。
-- `:nexus-gateway:integrationTest` 结果见提交说明与 CI。
+- `:nexus-gateway:integrationTest` 16 suites / 107 tests，0 失败。
+- Explorer BFF TypeScript 类型检查通过；后端 vitest 78 通过 / 1 个 SSE 用例在并行负载下 5s 超时（单独重跑 3/3 通过，属计时抖动）。
 - `helm lint` / `helm template`（nexus-explorer 子 chart）通过；`docker compose config` dev 通过，
   prod 仅因缺少必填密钥变量而拒绝渲染（fail-closed 设计）。
 - MySQL 8 + Flyway V115→V125 本轮**未重跑**（本机 Docker/MySQL 守护进程不可用）；迁移文件与
