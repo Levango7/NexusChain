@@ -208,6 +208,9 @@ services:
       - '127.0.0.1:8083:8083'
     environment:
       - SPRING_PROFILES_ACTIVE=dev
+      # 与 gateway/signing 共享的 dev JWT 密钥：BFF 用同一把密钥签发 10 分钟审批会话，
+      # 缺失时 wallet 侧每进程随机密钥 ⇒ 会话验签恒失败（审批控制台不可用）。
+      - JWT_SECRET=${NEX_DEV_JWT_SECRET:-nexus-dev-only-jwt-secret-0123456789abcdef}
       - NEX_NACOS_SERVER=nexus-nacos:8848
       # 10a 收尾（2026-09-14）：Nacos 3.x 鉴权凭证（gRPC 注册通道）
       - NEX_NACOS_USERNAME=${NACOS_ADMIN_USER:-nacos}
@@ -282,8 +285,11 @@ services:
       - CORS_ALLOWED_ORIGINS=http://localhost:5173
       # 商户/审批控制台走同源 BFF：浏览器不直连 gateway/wallet-service，也不需要 CORS。
       - NEXUS_GATEWAY_URL=http://nexus-gateway:8080
-      - NEXUS_WALLET_URL=http://nexus-wallet-service:8083
+      - WALLET_SERVICE_URL=http://nexus-wallet-service:8083
       - NEXUS_REQUEST_SIGNING_SECRET=${NEXUS_REQUEST_SIGNING_SECRET:-nexus-dev-only-request-signing-secret-0123456789}
+      - WALLET_SERVICE_JWT=${WALLET_SERVICE_JWT:-}
+      - WALLET_OPERATOR_TOKEN=${WALLET_OPERATOR_TOKEN:-nexus-dev-operator-token}
+      - WALLET_JWT_SECRET=${WALLET_JWT_SECRET:-${NEX_DEV_JWT_SECRET:-nexus-dev-only-jwt-secret-0123456789abcdef}}
     depends_on:
       nexus-core:
         condition: service_healthy

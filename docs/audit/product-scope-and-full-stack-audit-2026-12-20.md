@@ -1,4 +1,4 @@
-# NexusChain 产品范围与全栈审计（2026-12-20）
+﻿# NexusChain 产品范围与全栈审计（2026-12-20）
 
 > 基线：`origin/master` @ `59fdb6fd`（审计起始为 `7b1ee888`，随后只快进 1 个文档提交）。
 > 工作树：`F:\Nexus\nc-wt-deepseek-product-audit`，分支 `fix/product-audit-20261220`。
@@ -1697,6 +1697,10 @@ v0.28.1 的 firing/resolved webhook 与 Prometheus 3.15.1→Alertmanager→webho
    `@PreAuthorize` 仍是授权边界）；仍未解决：批准动作无独立理由输入、未统一登录验签；
    APPROVER/OPERATOR 服务端角色仍互斥（ADMIN 不自动拥有）；后端执行 EXECUTING 重试
    仍拒绝（安全），需运维走恢复任务。
+
+   > **2026-12-23 合并修订**：本条描述的前端方案已被 master 的 FE-017 模型取代——
+   > 浏览器不再解析 JWT roles，也不再保留写操作面板；wallet 写操作改由 BFF
+   > 审批会话（`POST /api/wallet/session`，10 分钟）服务端代签。详见 §11。
 9. **发布/供应链仍有边界（§5 残留）**：release.yml 已加 `release-preflight`
    （tag 必须来自 master、tag==版本、版本检查、核心四模块单测）再 build/push，但尚未
    在 GitHub runner 实跑；不含全量 CI 门禁；交付脚本已对显式请求的 jar/镜像缺项 exit 3，
@@ -1706,3 +1710,73 @@ v0.28.1 的 firing/resolved webhook 与 Prometheus 3.15.1→Alertmanager→webho
 因此结论仍然是：**本轮把控制台、真实回调入口、状态/清分/幂等/路由/审批以及完成事件
 Outbox 的核心错误语义改对了，并有回归证明；但在完成上述剩余发布阻断前，不应开启
 真实资金结算或宣称生产可用。**
+
+---
+
+## 11. 2026-12-23 与 master 合并后的口径修订（FE-017 收敛）
+
+本节记录把 73 个提交合入 master（`46de4396`）时发生的语义裁决，用于消除前文与主干实现的冲突。
+前文按时间顺序保留，凡与本节冲突处，以本节为准。
+
+### 11.1 钱包/审批控制台：采用 master 的 FE-017 模型
+
+master 的 `a171dabf`（prod 对齐回归批 #746 → master #923）与 `9e31098d`（manual payout admin page #949）
+已独立重写同一块，且方向更严格：
+
+| 维度 | 本分支原实现 | master（合并后采用） |
+|---|---|---|
+| 浏览器访问 wallet | 表单填 baseUrl + 运维 JWT，直连或经通用代理 | 同源 `/api/wallet/*`，JWT 由 BFF 服务端注入 |
+| 写操作（approve/reject/execute） | 前端按未验签 JWT roles 显隐，直接 POST | BFF 在统一登录（BE-016）前一律 403 `WALLET_APPROVAL_REQUIRES_USER_IDENTITY`；经 10 分钟审批会话服务端代签 |
+| 人工核对 | 无 | `GET /withdrawal/unverified` + `POST /withdrawal/reconcile`（ADMIN，executed 需 txHash / note） |
+| 异常语义 | 单一状态异常 | `WithdrawalNotFoundException`(404) / `WithdrawalStateException`(409) |
+
+因此 **`083c6d13`（执行前二次确认 Modal）与 `cdecc8c6`（按 JWT roles 显隐）两个提交被判定为
+superseded，未进入合并结果**；`nexus-explorer/frontend/src/api/wallet.ts`、
+`WithdrawalApprovalsPage.tsx` 及其测试整体保留 master 版本。§10 第 8 条据此失效。
+
+### 11.2 保留的分支增量
+
+- `87cbadaf` 的**后端**动作队列：`WithdrawalApprovalService.listActionable()` +
+  `WithdrawalRequestRepository.findByStatusInOrderByCreatedAtDesc(...)` +
+  `GET /api/v1/wallet/withdrawal/queue`（APPROVER/OPERATOR 只读）。它解决“批准后条目从
+  `/pending` 消失、UI 找不到执行入口”的问题，与 master 的只读队列不冲突。
+- `e95a7da7` 的 **Explorer BFF 商户只读代理**：`gatewayProxy.ts` 校验商户 API Key/Secret 后，
+  用服务端 `NEXUS_REQUEST_SIGNING_SECRET` 代签 allowlist 内的 4 个只读端点。其中重复挂载的
+  `/api/wallet` 通用代理与 `proxyWallet()` 已删除——它会抢在 master 的 `/api/wallet/session`
+  之前捕获请求，并使浏览器 JWT 直通，属安全回退。
+- 前端 `client.ts` 的商户代理映射与 `clientMerchantProxy.test.ts`（写操作 400 fail-closed）。
+
+### 11.3 配置合并且修正的键名
+
+合并时发现分支注入的 `NEXUS_WALLET_URL` 与 master BFF 实际读取的 `WALLET_SERVICE_URL` 不一致
+（会静默退回 `localhost:8083`）。已在 `docker-compose.yml`、`docker-compose.prod.yml`、
+`deploy/k8s/28-explorer.yml`、`deploy/helm/charts/nexus-explorer/` 与 README 统一改名，并补齐
+BFF 所需的 `WALLET_SERVICE_JWT` / `WALLET_OPERATOR_TOKEN` / `WALLET_JWT_SECRET`（缺省为空，
+对应路由 501/503 fail-closed，不影响链浏览）。dev compose 同时给 wallet-service 注入与
+gateway/signing 相同的 `JWT_SECRET`，否则审批会话验签恒失败。
+
+### 11.4 其它合并事实
+
+- Flyway：master 最大 `V115`，本分支 `V116`–`V125`，版本号直接衔接，无重号；10 个迁移文件与
+  分支 tip 逐字节相同（`git diff fix/product-audit-20261220 HEAD -- db/migration` 为空）。
+- `docker-compose.prod.yml` 与 `nexus-gateway/application.yml` 取两边并集：master 的 prod 加固键
+  （`NEX_MASTER_KEY`、平台公钥、`WALLET_KEYSTORE_*`、`onboarding.settlement-address`、
+  `allow-simulated-execution` 等）全部保留，本分支的 `NEXUS_REPLAY_STORE=redis` 与
+  `nexus.refund-ledger.*` 追加。
+- 删除死代码 `nexus-explorer/frontend/src/utils/walletRoles.ts`（解析未验签 JWT，已无引用，
+  保留会诱导后续误用）。
+
+### 11.5 合并后已重跑的验证
+
+- `:nexus-gateway:test` 359 suites / 3191 tests，`:nexus-wallet-service:test` 54 / 493，
+  `:nexus-settlement:test` 40 / 351，`:nexus-api-gateway:test` 3 / 35：全部 0 失败。
+- `:nexus-gateway:integrationTest` 结果见提交说明与 CI。
+- `helm lint` / `helm template`（nexus-explorer 子 chart）通过；`docker compose config` dev 通过，
+  prod 仅因缺少必填密钥变量而拒绝渲染（fail-closed 设计）。
+- MySQL 8 + Flyway V115→V125 本轮**未重跑**（本机 Docker/MySQL 守护进程不可用）；迁移文件与
+  已在该环境验证过的分支 tip 完全一致，故沿用其结论，但仍应在 CI/部署窗口补跑一次。
+
+### 11.6 未因合并改变的事实
+
+合入 ≠ 生产可用。§10 的发布阻断清单（真实渠道幂等验证、财务签署启用退款账本、旧退款真实排空、
+生产部署与容量验证等）全部仍然有效。

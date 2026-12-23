@@ -81,8 +81,10 @@ BrowserRouter 的深链（`/crosschain`、`/contracts/NEX…`）由 BFF 的 SPA 
 - 商户 API Key + Secret 由 BFF 调用 gateway 的 `POST /api/v1/auth/merchant/verify`
   校验；随后 BFF 用服务端 `NEXUS_REQUEST_SIGNING_SECRET` 对**允许列表内**的只读 gateway
   端点代签，再转发 API Key。浏览器不持有网关共享密钥，也不需要 gateway CORS。
-- wallet 请求由 BFF 转发到固定 `NEXUS_WALLET_URL`（默认同源 `/api/wallet`），只放行
-  `/api/v1/wallet/**` 且原样携带运维 JWT；浏览器无需 wallet-service CORS。
+- wallet 请求由 BFF 转发到固定 `WALLET_SERVICE_URL`（默认同源 `/api/wallet`），按
+  `walletProxy.ts` 的只读/写/管理员三类路由白名单处理：只读用 `WALLET_SERVICE_JWT`
+  服务身份，写操作必须先 `POST /api/wallet/session` 用 `WALLET_OPERATOR_TOKEN` 换取
+  10 分钟审批会话，BFF 再用 `WALLET_JWT_SECRET` 代签；浏览器不持有任何运维 JWT。
 - 当前 gateway 代理仅覆盖控制台只读端点（payments / connectors / routing-rules /
   fund-dashboard）；写操作与审批执行仍走各自服务，后续新增必须显式加 route，不存在
   “任意 URL 转发”的开放代理。
@@ -97,7 +99,7 @@ docker build -f nexus-explorer/Dockerfile -t nexus-explorer:local .
 docker run --rm -p 3001:3000 \
   -e NEXUS_RPC_URL=http://nexus-core:19585/rpc \
   -e NEXUS_GATEWAY_URL=http://nexus-gateway:8080 \
-  -e NEXUS_WALLET_URL=http://nexus-wallet-service:8083 \
+  -e WALLET_SERVICE_URL=http://nexus-wallet-service:8083 \
   -e NEXUS_REQUEST_SIGNING_SECRET="<与 gateway 相同的密钥>" \
   nexus-explorer:local
 ```
@@ -122,7 +124,10 @@ compose 仍是本地演示路径。
 | `FRONTEND_DIR` | `<repo>/frontend/dist` | 前端产物目录；不存在则**只提供 API**（不阻断启动） |
 | `CORS_ALLOWED_ORIGINS` | `http://localhost:5173` | 逗号分隔白名单；同源部署下前端走相对路径，无需放行自身 |
 | `NEXUS_GATEWAY_URL` | `http://localhost:8080` | BFF 调用的 gateway 内部地址（容器/compose 用服务名） |
-| `NEXUS_WALLET_URL` | `http://localhost:8083` | BFF 调用的 wallet-service 内部地址；浏览器不直连 |
+| `WALLET_SERVICE_URL` | `http://localhost:8083` | BFF 调用的 wallet-service 内部地址；浏览器不直连 |
+| `WALLET_SERVICE_JWT` | 空 | 只读 wallet 代理使用的服务身份 JWT；缺失时只读接口返回 501（fail-closed） |
+| `WALLET_OPERATOR_TOKEN` | dev 下 `nexus-dev-operator-token`，prod 为空 | 运维在受控终端持有的审批会话引导令牌；prod 必须显式注入 |
+| `WALLET_JWT_SECRET` | 回退 `JWT_SECRET` | 与 wallet-service 共享的 HS256 密钥，用于签发 10 分钟审批会话 |
 | `NEXUS_REQUEST_SIGNING_SECRET` | 空 | **必填**；与 gateway 相同的请求签名共享密钥，缺失时商户路由 503 |
 | `VITE_API_BASE` | 空（同源相对 `/api`） | **构建期**变量；仅在 BFF 与前端确实跨源部署时显式设置 |
 

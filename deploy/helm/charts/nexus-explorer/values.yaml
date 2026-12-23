@@ -40,6 +40,14 @@ gatewaySigningSecretName: nexus-secrets
 gatewaySigningSecretKey: NEXUS_REQUEST_SIGNING_SECRET
 gatewaySigningSecretOptional: true
 
+# -- wallet 代理所需的服务身份 JWT、审批会话引导令牌与共享 HS256 密钥。
+#    全部引用 nexus-secrets；Secret 里没有对应键时该路由 fail-closed（501/503），
+#    不影响链浏览。生产必须补齐 WALLET_OPERATOR_TOKEN（无默认值）。
+walletServiceSecretName: nexus-secrets
+walletServiceJwtKey: WALLET_SERVICE_JWT
+walletOperatorTokenKey: WALLET_OPERATOR_TOKEN
+walletJwtSecretKey: JWT_SECRET
+
 # -- CORS 白名单（逗号分隔）。同源托管部署（本 chart 口径：BFF 同时提供页面与
 #    /api/**）无需配置；仅当把前端拆到独立域名时才需要。
 corsAllowedOrigins: ""

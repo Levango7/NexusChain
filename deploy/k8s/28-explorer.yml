@@ -64,7 +64,7 @@ spec:
             # 商户/审批控制台的同源 BFF 代理：浏览器不直连内部服务。
             - name: NEXUS_GATEWAY_URL
               value: "http://nexus-gateway:8080"
-            - name: NEXUS_WALLET_URL
+            - name: WALLET_SERVICE_URL
               value: "http://nexus-wallet-service:8083"
             # 与 gateway 相同的请求签名密钥；缺失时商户路由 503（链浏览仍可用）。
             - name: NEXUS_REQUEST_SIGNING_SECRET
@@ -72,6 +72,26 @@ spec:
                 secretKeyRef:
                   name: nexus-secrets
                   key: NEXUS_REQUEST_SIGNING_SECRET
+                  optional: true
+            # wallet 代理：只读服务身份 + 审批会话引导令牌 + 共享 HS256 密钥。
+            # 键缺失时对应路由 fail-closed（501/503），链浏览不受影响。
+            - name: WALLET_SERVICE_JWT
+              valueFrom:
+                secretKeyRef:
+                  name: nexus-secrets
+                  key: WALLET_SERVICE_JWT
+                  optional: true
+            - name: WALLET_OPERATOR_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: nexus-secrets
+                  key: WALLET_OPERATOR_TOKEN
+                  optional: true
+            - name: WALLET_JWT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: nexus-secrets
+                  key: JWT_SECRET
                   optional: true
             # 同源托管（BFF 同时提供页面与 /api/**）：无需 CORS 白名单。
             # 仅当把前端拆到独立域名时才需要 CORS_ALLOWED_ORIGINS（逗号分隔）。

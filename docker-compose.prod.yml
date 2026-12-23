@@ -449,8 +449,13 @@ services:
       - NEXUS_RPC_TOKEN=${NEXUS_RPC_TOKEN:?prod 必需：由 core JWT 配置签发的 RPC JWT}
       # 商户/审批控制台经 Explorer BFF 同源代理，浏览器不需要跨源直达内部服务。
       - NEXUS_GATEWAY_URL=http://nexus-gateway:8080
-      - NEXUS_WALLET_URL=http://nexus-wallet-service:8083
+      - WALLET_SERVICE_URL=http://nexus-wallet-service:8083
       - NEXUS_REQUEST_SIGNING_SECRET=${NEXUS_REQUEST_SIGNING_SECRET:?prod 必需：与 nexus-gateway 相同的请求签名密钥}
+      # wallet 代理：只读服务身份 JWT / 审批会话引导令牌 / 共享 HS256 密钥。
+      # 缺省为空 ⇒ 对应路由 fail-closed（501/503），不会回退到浏览器直连。
+      - WALLET_SERVICE_JWT=${WALLET_SERVICE_JWT:-}
+      - WALLET_OPERATOR_TOKEN=${WALLET_OPERATOR_TOKEN:-}
+      - WALLET_JWT_SECRET=${WALLET_JWT_SECRET:-${JWT_SECRET:-}}
     depends_on:
       nexus-core:
         condition: service_healthy

@@ -80,7 +80,7 @@ spec:
               value: {{ .Values.rpcUrl | default (printf "http://nexus-core.%s.svc.cluster.local:19585/rpc" (.Values.global.namespace | default "nexus")) | quote }}
             - name: NEXUS_GATEWAY_URL
               value: {{ .Values.gatewayUrl | default (printf "http://nexus-gateway.%s.svc.cluster.local:8080" (.Values.global.namespace | default "nexus")) | quote }}
-            - name: NEXUS_WALLET_URL
+            - name: WALLET_SERVICE_URL
               value: {{ .Values.walletUrl | default (printf "http://nexus-wallet-service.%s.svc.cluster.local:8083" (.Values.global.namespace | default "nexus")) | quote }}
             {{- if .Values.gatewaySigningSecretName }}
             - name: NEXUS_REQUEST_SIGNING_SECRET
@@ -89,6 +89,27 @@ spec:
                   name: {{ .Values.gatewaySigningSecretName | quote }}
                   key: {{ .Values.gatewaySigningSecretKey | default "NEXUS_REQUEST_SIGNING_SECRET" | quote }}
                   optional: {{ .Values.gatewaySigningSecretOptional | default true }}
+            {{- end }}
+            {{- if .Values.walletServiceSecretName }}
+            # wallet 代理：只读服务身份 + 审批会话引导令牌（缺失时对应路由 501/503，链浏览不受影响）
+            - name: WALLET_SERVICE_JWT
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.walletServiceSecretName | quote }}
+                  key: {{ .Values.walletServiceJwtKey | default "WALLET_SERVICE_JWT" | quote }}
+                  optional: true
+            - name: WALLET_OPERATOR_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.walletServiceSecretName | quote }}
+                  key: {{ .Values.walletOperatorTokenKey | default "WALLET_OPERATOR_TOKEN" | quote }}
+                  optional: true
+            - name: WALLET_JWT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.walletServiceSecretName | quote }}
+                  key: {{ .Values.walletJwtSecretKey | default "JWT_SECRET" | quote }}
+                  optional: true
             {{- end }}
             - name: PORT
               value: {{ .Values.service.targetPort | quote }}
