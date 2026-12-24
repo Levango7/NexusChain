@@ -59,7 +59,7 @@ test("axe WCAG A/AA：全部公开页面零违规", async ({ page }) => {
 
 test("axe WCAG A/AA：资金、编排、提现保护页数据态零违规", async ({ page }) => {
   test.setTimeout(120_000);
-  await page.route("http://localhost:8080/**", async (route) => {
+  await page.route("**/api/merchant/**", async (route) => {
     const request = route.request();
     if (request.method() === "OPTIONS") {
       await route.fulfill({ status: 200, headers: CORS_HEADERS, body: "" });
@@ -67,7 +67,7 @@ test("axe WCAG A/AA：资金、编排、提现保护页数据态零违规", asyn
     }
     const url = new URL(request.url());
     let payload: unknown = {};
-    if (url.pathname === "/api/v1/fund-dashboard") {
+    if (url.pathname === "/api/merchant/fund-dashboard") {
       payload = {
         merchantId: 1,
         fundOverview: {
@@ -83,7 +83,7 @@ test("axe WCAG A/AA：资金、编排、提现保护页数据态零违规", asyn
         anomalyMonitor: { hasAlert: false, alertLevel: null, anomalyCount: 0, anomalies: [] },
         generatedAt: "2026-10-24T12:00:00",
       };
-    } else if (url.pathname === "/api/v1/payments" && url.search === "?limit=20") {
+    } else if (url.pathname === "/api/merchant/payments" && url.search === "?limit=20") {
       payload = {
         data: [
           {
@@ -96,7 +96,7 @@ test("axe WCAG A/AA：资金、编排、提现保护页数据态零违规", asyn
           },
         ],
       };
-    } else if (url.pathname === "/api/v1/payments/connectors") {
+    } else if (url.pathname === "/api/merchant/connectors") {
       payload = [
         {
           id: "connector-a11y",
@@ -107,7 +107,7 @@ test("axe WCAG A/AA：资金、编排、提现保护页数据态零违规", asyn
           currencies: ["NEX"],
         },
       ];
-    } else if (url.pathname === "/api/v1/payments/routing-rules") {
+    } else if (url.pathname === "/api/merchant/routing-rules") {
       payload = [
         {
           id: "rule-a11y",
