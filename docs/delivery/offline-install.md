@@ -190,8 +190,9 @@ bash scripts/acceptance-e2e.sh
 >
 > 实测结论（2026-12-18）：21 容器起栈，应用容器全部 `healthy`；`nc-task status` health 200；
 > 商户注册+验签 PASS；`acceptance-e2e` PASS=2 / FAIL=0 / SKIP=2（SKIP 为脚本在纯 compose 路径下跳过的 DB 直连步骤）。
-> **注意**：`NEX_SETTLEMENT_ENABLED` 缺省为 `true` 且需有效 `NEX_SETTLEMENT_PLATFORM_ADDRESS`，否则网关启动守卫 fail-closed；
-> 沙箱/无结算场景请在 `.env.prod` 显式写 `NEX_SETTLEMENT_ENABLED=false`。
+> **注意**：compose 里 `NEX_SETTLEMENT_ENABLED` 是 `${NEX_SETTLEMENT_ENABLED:?…}` 强制显式变量；
+> `prod-prepare` 自动生成的 `.env.prod` 默认写 `false`（纯交付/验收环境）。置 `true` 时必须配有效
+> `NEX_SETTLEMENT_PLATFORM_ADDRESS`，否则网关启动守卫 fail-closed。
 > `zk-groth16-service` 自 v5 起随包（`images.lock` 第 20 条），tar 路径可直接起 zk 链路。
 > **2026-12-19 复测**（`coldload-20261219`，v4 包 + 本次 image 引用修复后的 compose）：20/20 tar load OK；
 > gateway `/actuator/health` 200；`/actuator/prometheus` 无 token 401 / 错 token 401 / 正确 Bearer 200，
