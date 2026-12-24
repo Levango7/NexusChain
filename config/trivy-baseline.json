@@ -161,6 +161,16 @@
         "declared_dependency_fixed": ":nexus-gateway:dependencyInsight --dependency com.google.guava:guava --configuration runtimeClasspath → com.google.guava:guava:33.4.8-jre -> 33.7.2-jre (By constraint)，21.0/32.1.3-jre/33.3.1-android 请求全部解析到 33.7.2-jre；镜像 BOOT-INF/lib 内 guava-33.7.2-jre.jar 与 nacos-client-3.1.1.jar 并存",
         "upstream_max_version": "nacos-client 3.1.1 内嵌 guava 33.3.1-android；3.1.2 / 3.2.0 / 3.3.0(最新) 内嵌均为 33.5.0-android，全部低于修复版 33.7.2，升 nacos 也消不掉该 finding"
       }
+    },
+    {
+      "id": "CVE-2026-142242",
+      "package": "io.jsonwebtoken:jjwt-impl",
+      "scope": "app",
+      "reason": "JJWT <= 0.13.0 的 DefaultJwtParser 对压缩 JWE 解压无界（HIGH），上游 0.13.0 仍未修复，Trivy FixedVersion 为空；本仓所有生产解析入口只调用 parseSignedClaims（3 段 JWS），不接受或解密 JWE（5 段），压缩 JWE 解压路径不可达",
+      "fixable": "none",
+      "expires": "2027-03-25",
+      "addedAt": "2026-12-25",
+      "evidence": "2026-12-24 Trivy DB 更新 issue #966：io.jsonwebtoken:jjwt-impl 0.12.6，FixedVersion 为空；全仓 grep Jwts.parser() 均为 .parseSignedClaims(...)，无 parseEncryptedClaims / compressionCodec 调用"
     }
   ]
 }
