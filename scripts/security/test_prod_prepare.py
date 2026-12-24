@@ -113,6 +113,15 @@ class ProdPrepareTests(unittest.TestCase):
         ):
             self.assertNotIn(secret, self.config_stdout)
 
+    def test_env_prod_example_template_is_parseable_without_duplicate_keys(self) -> None:
+        # 客户机冷加载第一步把本模板 cp 成 .env.prod 再跑 prod-prepare.sh
+        # （docs/delivery/offline-install.md §4.2.1）；parse_env 遇重复键 fail-closed。
+        # #923 曾把 NEXUS_MPC_KEK 重复写进模板，导致该 SOP 步骤必失败（CI 其它用例走
+        # 全新输出文件路径，读不到「客户预先 cp 的模板」这份文件，所以没抓到）。
+        values = prod_prepare.parse_env(ROOT / ".env.prod.example")
+        required = prod_prepare.required_keys(ROOT / "docker-compose.prod.yml")
+        self.assertTrue(set(required).issubset(values), f"模板缺必填键：{sorted(set(required) - set(values))}")
+
     def test_nacos_auth_token_is_standard_base64(self) -> None:
         token = self.values["NACOS_AUTH_TOKEN"]
         self.assertRegex(token, r"^[A-Za-z0-9+/]+={0,2}$")
