@@ -162,8 +162,9 @@ cd delivery-bundle-<ver>
 # 1) 导入全部镜像（20 个 tar；busybox 是 zstd manifest，需 -f）
 for t in images/*.tar; do docker load -i "$t" || docker load -i "$t"; done
 
-# 2) 准备环境（首次：从模板复制并按需填值；prod-prepare 会生成 MPC 证书链/密钥）
-cp .env.prod.example .env.prod
+# 2) 准备环境（首次直接运行 prod-prepare：自动生成 .env.prod 的全部强制变量与
+#    MPC 证书链/密钥；不要先 cp .env.prod.example .env.prod——模板是空占位列，
+#    已存在的 .env.prod 会被 prod-prepare / prod-check 的 fail-closed 校验拒绝）
 bash scripts/prod-prepare.sh
 bash scripts/prod-check.sh
 
@@ -175,6 +176,18 @@ until curl -sf -m 5 http://127.0.0.1:8080/actuator/health >/dev/null; do sleep 5
 bash scripts/acceptance-e2e.sh
 ```
 
+> **平台热钱包前置（`.env.prod.example` 同名段已有说明）**：`compose up` 前必须在 `.env.prod` 填好
+> 同一把平台热钱包的 `WALLET_KEYSTORE_JSON` / `WALLET_KEYSTORE_PASSWORD` / `NEX_GATEWAY_PLATFORM_PUBKEY` /
+> `NEX_WALLET_PLATFORM_PUBKEY` / `NEX_GATEWAY_REFUND_PLATFORM_ADDRESS` / `NEX_WALLET_PLATFORM_ADDRESS`；
+> 否则 gateway 的 `OnChainExecutionModeGuard` 与 signing 的 keystore 守卫会 fail-closed 拒绝启动。
+> 仅 dev/staging 演练可用 `./gradlew :nexus-sdk:java:platformWalletEnv --generate --password-file <口令文件> --out-keystore <输出>`
+> 生成临时钱包（口令 8..20 字符；从源码树生成，交付包本身不带 gradle）；生产必须用持有方正式钱包。
+>
+> **2026-12-25 v6 包复测发现并已修**：signing 镜像缺预建 `/app/mpc-wal`（CrashLoop，Dockerfile 补齐）；
+> `.env.prod.example` 重复声明 `NEXUS_MPC_KEK`（prod-prepare fail-closed 拒绝，已去重）；
+> 交付包缺 `version.properties`（prod-prepare 报「缺少版本文件」，生成器已随包复制）；
+> compose 的 `nexus-api-gateway` 未映射 `NEX_API_KEYS`/`NEX_HMAC_SECRET`（占位符解析失败 CrashLoop，已补齐为强制变量，共 31 项）。
+>
 > 实测结论（2026-12-18）：21 容器起栈，应用容器全部 `healthy`；`nc-task status` health 200；
 > 商户注册+验签 PASS；`acceptance-e2e` PASS=2 / FAIL=0 / SKIP=2（SKIP 为脚本在纯 compose 路径下跳过的 DB 直连步骤）。
 > **注意**：`NEX_SETTLEMENT_ENABLED` 缺省为 `true` 且需有效 `NEX_SETTLEMENT_PLATFORM_ADDRESS`，否则网关启动守卫 fail-closed；

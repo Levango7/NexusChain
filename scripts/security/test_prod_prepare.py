@@ -93,7 +93,7 @@ class ProdPrepareTests(unittest.TestCase):
 
     def test_environment_generation_is_complete_and_secret_safe(self) -> None:
         required = prod_prepare.required_keys(ROOT / "docker-compose.prod.yml")
-        self.assertEqual(len(required), 29)
+        self.assertEqual(len(required), 31)
         self.assertTrue(all(self.values.get(key) for key in required))
         self.assertRegex(self.values["MPC_STORAGE_KEY"], r"^[0-9a-f]{64}$")
         self.assertNotEqual(int(self.values["MPC_STORAGE_KEY"], 16), 0)
@@ -145,6 +145,22 @@ class ProdPrepareTests(unittest.TestCase):
                 "NEX_ZIPKIN_ENDPOINT=http://zipkin:9411/api/v2/spans",
             ):
                 self.assertIn(endpoint, block, service)
+
+    def test_api_gateway_compose_injects_auth_keys(self) -> None:
+        compose = (ROOT / "docker-compose.prod.yml").read_text(encoding="utf-8")
+        api_gateway = re.search(
+            r"^  nexus-api-gateway:\n(.*?)(?=^  [a-zA-Z0-9_-]+:\n|\Z)",
+            compose,
+            re.MULTILINE | re.DOTALL,
+        ).group(1)
+        self.assertIn(
+            "NEX_API_KEYS=${NEX_API_KEYS:?prod 必需：api-gateway 商户 API Key 白名单（逗号分隔）}",
+            api_gateway,
+        )
+        self.assertIn(
+            "NEX_HMAC_SECRET=${NEX_HMAC_SECRET:?prod 必需：api-gateway 请求 HMAC 共享密钥}",
+            api_gateway,
+        )
 
     def test_bridge_flyway_fresh_compose_starts_from_zero(self) -> None:
         compose = (ROOT / "docker-compose.prod.yml").read_text(encoding="utf-8")
