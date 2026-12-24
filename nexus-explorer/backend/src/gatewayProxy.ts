@@ -48,17 +48,20 @@ async function verifyMerchantCredentials(
   if (cachedUntil !== undefined && cachedUntil > Date.now()) return "ok";
 
   try {
-    const res = await fetch(`${trimTrailingSlash(options.gatewayUrl)}/api/v1/auth/merchant/verify`, {
-      method: "POST",
-      redirect: "manual",
-      headers: {
-        Accept: "application/json",
-        "Content-Type": "application/json",
-        "X-NexusChain-ApiKey": apiKey,
+    const res = await fetch(
+      `${trimTrailingSlash(options.gatewayUrl)}/api/v1/auth/merchant/verify`,
+      {
+        method: "POST",
+        redirect: "manual",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+          "X-NexusChain-ApiKey": apiKey,
+        },
+        body: JSON.stringify({ apiSecret }),
+        signal: AbortSignal.timeout(VERIFY_TIMEOUT_MS),
       },
-      body: JSON.stringify({ apiSecret }),
-      signal: AbortSignal.timeout(VERIFY_TIMEOUT_MS),
-    });
+    );
     if (res.status === 204 || res.ok) {
       if (verifiedCredentialCache.size >= VERIFY_CACHE_MAX) verifiedCredentialCache.clear();
       verifiedCredentialCache.set(cacheKey, Date.now() + VERIFY_CACHE_TTL_MS);
@@ -152,12 +155,15 @@ export async function proxyGatewayGet(
   }
 
   try {
-    const upstream = await fetch(`${trimTrailingSlash(options.gatewayUrl)}${gatewayPath}${search}`, {
-      method: "GET",
-      headers,
-      redirect: "manual",
-      signal: AbortSignal.timeout(options.timeoutMs ?? DEFAULT_TIMEOUT_MS),
-    });
+    const upstream = await fetch(
+      `${trimTrailingSlash(options.gatewayUrl)}${gatewayPath}${search}`,
+      {
+        method: "GET",
+        headers,
+        redirect: "manual",
+        signal: AbortSignal.timeout(options.timeoutMs ?? DEFAULT_TIMEOUT_MS),
+      },
+    );
     const text = await upstream.text();
     if (!upstream.ok) {
       // Preserve the gateway's {code,message} envelope so the UI can show the

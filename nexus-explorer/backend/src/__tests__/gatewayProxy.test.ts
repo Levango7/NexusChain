@@ -41,7 +41,6 @@ async function listen(
 async function startBff(options: {
   gatewayUrl: string;
   gatewaySigningSecret: string;
-  walletUrl: string;
 }): Promise<{ url: string; close: () => Promise<void> }> {
   const app = createApp({ ...options, rpcUrl: "http://127.0.0.1:1/rpc" });
   const server = app.listen(0, "127.0.0.1");
@@ -71,7 +70,10 @@ function startGateway(): Promise<{ url: string; close: () => Promise<void>; seen
       }
       return;
     }
-    if (req.method === "GET" && (req.url?.startsWith("/api/v1/payments") || req.url === "/api/v1/fund-dashboard")) {
+    if (
+      req.method === "GET" &&
+      (req.url?.startsWith("/api/v1/payments") || req.url === "/api/v1/fund-dashboard")
+    ) {
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ path: req.url }));
       return;
@@ -86,7 +88,6 @@ test("BFF signs allowlisted gateway read with server key after verifying merchan
   const bff = await startBff({
     gatewayUrl: gateway.url,
     gatewaySigningSecret: SIGNING_SECRET,
-    walletUrl: "http://127.0.0.1:1",
   });
   try {
     const res = await fetch(`${bff.url}/api/merchant/payments?limit=20`, {
@@ -101,14 +102,18 @@ test("BFF signs allowlisted gateway read with server key after verifying merchan
     const dataRequest = gateway.seen.find((r) => r.url.startsWith("/api/v1/payments"));
     assert.ok(dataRequest, "gateway must receive the allowlisted data read");
     assert.equal(dataRequest.headers["x-nexuschain-apikey"], API_KEY);
-    assert.equal(dataRequest.headers["x-nexuschain-apisecret"], undefined,
-      "merchant secret must not be forwarded to the gateway data endpoint");
+    assert.equal(
+      dataRequest.headers["x-nexuschain-apisecret"],
+      undefined,
+      "merchant secret must not be forwarded to the gateway data endpoint",
+    );
     const ts = String(dataRequest.headers["x-nexuschain-timestamp"] ?? "");
     const nonce = String(dataRequest.headers["x-nexuschain-nonce"] ?? "");
     const signature = String(dataRequest.headers["x-nexuschain-signature"] ?? "");
     assert.match(ts, /^\d+$/);
     assert.ok(nonce.length >= 32);
-    const expected = "v2:" +
+    const expected =
+      "v2:" +
       createHmac("sha256", SIGNING_SECRET)
         .update(canonicalV2(ts, nonce, "GET", "/api/v1/payments", ""))
         .digest("hex");
@@ -124,7 +129,6 @@ test("BFF rejects invalid merchant credentials before calling a protected gatewa
   const bff = await startBff({
     gatewayUrl: gateway.url,
     gatewaySigningSecret: SIGNING_SECRET,
-    walletUrl: "http://127.0.0.1:1",
   });
   try {
     const res = await fetch(`${bff.url}/api/merchant/fund-dashboard`, {
@@ -134,7 +138,10 @@ test("BFF rejects invalid merchant credentials before calling a protected gatewa
       },
     });
     assert.equal(res.status, 401);
-    assert.equal(gateway.seen.some((r) => r.url === "/api/v1/fund-dashboard"), false);
+    assert.equal(
+      gateway.seen.some((r) => r.url === "/api/v1/fund-dashboard"),
+      false,
+    );
   } finally {
     await bff.close();
     await gateway.close();
@@ -145,7 +152,6 @@ test("BFF fails closed when the gateway signing key is not configured", async ()
   const bff = await startBff({
     gatewayUrl: "http://127.0.0.1:1",
     gatewaySigningSecret: "",
-    walletUrl: "http://127.0.0.1:1",
   });
   try {
     const res = await fetch(`${bff.url}/api/merchant/payments`, {
@@ -157,48 +163,10 @@ test("BFF fails closed when the gateway signing key is not configured", async ()
   }
 });
 
-test("BFF wallet proxy forwards only allowed wallet paths to the fixed upstream", async () => {
-  const wallet = await listen((req, res) => {
-    if (req.method === "GET" && req.url === "/api/v1/wallet/withdrawal/pending") {
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify([{ requestId: "w-1" }]));
-      return;
-    }
-    res.writeHead(404, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({ message: "not found" }));
-  });
-  const bff = await startBff({
-    gatewayUrl: "http://127.0.0.1:1",
-    gatewaySigningSecret: SIGNING_SECRET,
-    walletUrl: wallet.url,
-  });
-  try {
-    const ok = await fetch(`${bff.url}/api/wallet/api/v1/wallet/withdrawal/pending`, {
-      headers: { Authorization: "Bearer operator-jwt" },
-    });
-    assert.equal(ok.status, 200);
-    assert.deepEqual(await ok.json(), [{ requestId: "w-1" }]);
-    const forwarded = wallet.seen[0];
-    assert.equal(forwarded.url, "/api/v1/wallet/withdrawal/pending");
-    assert.equal(forwarded.headers.authorization, "Bearer operator-jwt");
-
-    const missingJwt = await fetch(`${bff.url}/api/wallet/api/v1/wallet/withdrawal/pending`);
-    assert.equal(missingJwt.status, 401);
-    const traversal = await fetch(`${bff.url}/api/wallet/api/v1/wallet/../admin`, {
-      headers: { Authorization: "Bearer operator-jwt" },
-    });
-    assert.equal(traversal.status, 404);
-  } finally {
-    await bff.close();
-    await wallet.close();
-  }
-});
-
 test("BFF does not expose an open gateway proxy", async () => {
   const bff = await startBff({
     gatewayUrl: "http://127.0.0.1:1",
     gatewaySigningSecret: SIGNING_SECRET,
-    walletUrl: "http://127.0.0.1:1",
   });
   try {
     const res = await fetch(`${bff.url}/api/merchant/anything-else`, {

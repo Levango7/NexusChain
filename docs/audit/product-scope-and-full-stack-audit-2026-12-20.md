@@ -1,4 +1,4 @@
-﻿# NexusChain 产品范围与全栈审计（2026-12-20）
+# NexusChain 产品范围与全栈审计（2026-12-20）
 
 > 基线：`origin/master` @ `59fdb6fd`（审计起始为 `7b1ee888`，随后只快进 1 个文档提交）。
 > 工作树：`F:\Nexus\nc-wt-deepseek-product-audit`，分支 `fix/product-audit-20261220`。
@@ -1743,7 +1743,8 @@ superseded，未进入合并结果**；`nexus-explorer/frontend/src/api/wallet.t
 - `e95a7da7` 的 **Explorer BFF 商户只读代理**：`gatewayProxy.ts` 校验商户 API Key/Secret 后，
   用服务端 `NEXUS_REQUEST_SIGNING_SECRET` 代签 allowlist 内的 4 个只读端点。其中重复挂载的
   `/api/wallet` 通用代理与 `proxyWallet()` 已删除——它会抢在 master 的 `/api/wallet/session`
-  之前捕获请求，并使浏览器 JWT 直通，属安全回退。
+  之前捕获请求，并使浏览器 JWT 直通，属安全回退。**首次合并时这 4 条路由只落在了
+  `app.ts` 的 `createApp()`（测试工厂），生产入口 `index.ts` 未挂载，见 §11.6（2026-12-25 修复）。**
 - 前端 `client.ts` 的商户代理映射与 `clientMerchantProxy.test.ts`（写操作 400 fail-closed）。
 
 ### 11.3 配置合并且修正的键名
@@ -1777,7 +1778,40 @@ gateway/signing 相同的 `JWT_SECRET`，否则审批会话验签恒失败。
 - MySQL 8 + Flyway V115→V125 本轮**未重跑**（本机 Docker/MySQL 守护进程不可用）；迁移文件与
   已在该环境验证过的分支 tip 完全一致，故沿用其结论，但仍应在 CI/部署窗口补跑一次。
 
-### 11.6 未因合并改变的事实
+### 11.6 2026-12-25 续作：生产 BFF 接线遗漏修复与补验
+
+上一轮（2026-12-23）在补前端测试 / MySQL 迁移验证时被连接错误打断；2026-12-25 续作完成如下
+核对、修复与补验（同一集成分支 `integrate/product-audit-20261220`）：
+
+1. **生产 BFF 的商户代理接线遗漏（真实缺陷，已修）**：`e95a7da7` 的 4 条
+   `/api/merchant/*` 只读路由首次合并时只进了 `nexus-explorer/backend/src/app.ts` 的
+   `createApp()`；但 master 的 `a171dabf` 已把生产入口改为 `src/index.ts` monolith，
+   并不调用 `createApp()`。所以生产 BFF 对 `/api/merchant/*` 返回 404，前端商户控制台
+   会全部失败——而 `gatewayProxy.test.ts` 只测 `createApp()`，掩盖了这一点。已按同一
+   allowlist 把 4 条路由挂进 `src/index.ts`（复用 `proxyGatewayGet`，读取
+   `NEXUS_GATEWAY_URL` / `NEXUS_REQUEST_SIGNING_SECRET`，缺密钥 503 fail-closed）。
+   同时删除 `gatewayProxy.test.ts` 里针对已删除的 `/api/wallet` 通用代理的过期断言
+   （它让 `tsx --test` 停在 12/13，`npm test` 第一步即退出）；新增
+   `backend/test/merchantProxy.http.test.ts` 对**生产** app 做 HTTP 接线验证（5 条）。
+2. **补验结果**：
+   - Explorer BFF：`npm test` 全绿——node:test 12/12；vitest 8 文件 84 passed / 2 skipped
+     （含新增 5 条）；`typecheck` / `lint` / `build` / `format:check` 均通过（顺带将
+     `app.ts` / `gatewayProxy.ts` / `gatewayProxy.test.ts` 用 Prettier 归一）。
+   - Explorer 前端：`npm install` 成功（其导致的 `package-lock.json` 无关清理已还原，未提交）；
+     `tsc && vite build` 通过（1876 modules）；`verify:build`、`verify:contrast`（70 组）通过；
+     `format:check` / `lint`（0 error，2 warning）通过；Vitest 与 `test:coverage`：
+     28 files / 228 tests 全过，覆盖率门槛通过（All files：Stmts 72.96 / Branch 69.39 /
+     Funcs 67.98 / Lines 75.31，阈值 63 / 57 / 63 / 66）。本机 Node 26 下默认 forks pool
+     会 worker 启动超时（28 个 unhandled errors），以 `--pool=threads --maxWorkers=1` 稳定跑完；
+     CI 的 `npm run test:coverage` 未改，仍是默认 pool。
+   - MySQL 8 + Flyway：在 WSL Docker 的 `mysql:8.0`（8.0.46）空库上对合并后的迁移文件
+     完整重跑：108 个迁移全部成功，到 V125，`flyway_schema_history` 108 行、最大 version 125、
+     `success=1`（验完已停容器）。
+3. **仍未闭合**：Playwright 真浏览器验收未跑；`promtool` 未重跑（本机无该二进制，规则文件与
+   上次 34 条全过版本逐字节相同）；真实渠道幂等、生产部署窗口、财务签字启用退款账本等
+   §10 外部阻断不变。**master 未动、集成分支未 push、未开 PR。**
+
+### 11.7 未因合并改变的事实
 
 合入 ≠ 生产可用。§10 的发布阻断清单（真实渠道幂等验证、财务签署启用退款账本、旧退款真实排空、
 生产部署与容量验证等）全部仍然有效。

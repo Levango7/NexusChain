@@ -32,7 +32,8 @@ export function createApp(options: CreateAppOptions = {}) {
       ? resolve(process.env.FRONTEND_DIR)
       : resolve(dirname(fileURLToPath(import.meta.url)), "../../frontend/dist");
   const RPC_URL = options.rpcUrl ?? process.env.NEXUS_RPC_URL ?? "http://localhost:19585/rpc";
-  const GATEWAY_URL = options.gatewayUrl ?? process.env.NEXUS_GATEWAY_URL ?? "http://localhost:8080";
+  const GATEWAY_URL =
+    options.gatewayUrl ?? process.env.NEXUS_GATEWAY_URL ?? "http://localhost:8080";
   const GATEWAY_SIGNING_SECRET =
     options.gatewaySigningSecret ?? process.env.NEXUS_REQUEST_SIGNING_SECRET ?? "";
   const rpcClient = new NexusChainRpcClient(RPC_URL);
@@ -187,14 +188,24 @@ export function createApp(options: CreateAppOptions = {}) {
 
   // ---- Merchant console: same-origin BFF proxies (allowlisted, no open proxy) ----
   const gatewayProxyOptions = { gatewayUrl: GATEWAY_URL, signingSecret: GATEWAY_SIGNING_SECRET };
-  app.get("/api/merchant/payments", (req, res) =>
-    void proxyGatewayGet(req, res, "/api/v1/payments", gatewayProxyOptions));
-  app.get("/api/merchant/connectors", (req, res) =>
-    void proxyGatewayGet(req, res, "/api/v1/payments/connectors", gatewayProxyOptions));
-  app.get("/api/merchant/routing-rules", (req, res) =>
-    void proxyGatewayGet(req, res, "/api/v1/payments/routing-rules", gatewayProxyOptions));
-  app.get("/api/merchant/fund-dashboard", (req, res) =>
-    void proxyGatewayGet(req, res, "/api/v1/fund-dashboard", gatewayProxyOptions));
+  app.get(
+    "/api/merchant/payments",
+    (req, res) => void proxyGatewayGet(req, res, "/api/v1/payments", gatewayProxyOptions),
+  );
+  app.get(
+    "/api/merchant/connectors",
+    (req, res) =>
+      void proxyGatewayGet(req, res, "/api/v1/payments/connectors", gatewayProxyOptions),
+  );
+  app.get(
+    "/api/merchant/routing-rules",
+    (req, res) =>
+      void proxyGatewayGet(req, res, "/api/v1/payments/routing-rules", gatewayProxyOptions),
+  );
+  app.get(
+    "/api/merchant/fund-dashboard",
+    (req, res) => void proxyGatewayGet(req, res, "/api/v1/fund-dashboard", gatewayProxyOptions),
+  );
 
   app.get("/health", (_req: Request, res: Response) => {
     res.json({ status: "ok", timestamp: Date.now() });
