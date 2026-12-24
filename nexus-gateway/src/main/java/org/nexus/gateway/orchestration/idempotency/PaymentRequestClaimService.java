@@ -135,7 +135,7 @@ public class PaymentRequestClaimService {
     @Scheduled(fixedDelayString = "${nexus.idempotency.claim-cleanup-interval-ms:600000}")
     @SchedulerLock(name = "paymentRequestClaimCleanup", lockAtMostFor = "PT2M", lockAtLeastFor = "PT10S")
     @Transactional
-    public int purgeExpiredOrphanClaims() {
+    public Integer purgeExpiredOrphanClaims() {
         LocalDateTime now = LocalDateTime.now();
         List<PaymentRequestClaim> expired = claimRepository
                 .findTop100ByExpiresAtBeforeOrderByIdAsc(now);

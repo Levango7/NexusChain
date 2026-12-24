@@ -2,6 +2,7 @@ package org.nexus.gateway.recovery;
 
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
+import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -49,6 +50,7 @@ public class RecoveryMetrics {
     }
 
     @Scheduled(fixedDelayString = "${nexus.recovery.metrics-interval-ms:60000}")
+    @SchedulerLock(name = "recoveryMetricsRefresh", lockAtMostFor = "PT2M", lockAtLeastFor = "PT10S")
     public void refresh() {
         try {
             RecoveryDiagnosticsService.Counts counts = diagnostics.counts();
