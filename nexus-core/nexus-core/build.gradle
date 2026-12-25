@@ -8,7 +8,8 @@ plugins {
 // 11.0.25。ext['tomcat.version'] 是 io.spring.dependency-management 插件的
 // 官方 BOM 属性覆盖机制（根 build.gradle 的 resolutionStrategy force 对
 // Spring Boot BOM 无效，已实测）。
-ext['tomcat.version'] = '11.0.25'
+// CVE-2026-118028（CRITICAL，RewriteValve 规则匹配不停止）：修于 11.0.29。
+ext['tomcat.version'] = '11.0.29'
 
 // CVE-2026-53914（CRITICAL，CVSS 9.8）：kotlin-stdlib / -jdk7 / -jdk8 由**传递依赖**引入
 // （本模块经 web3j→okhttp 一类路径），首次依赖图扫描（run 36803239132）实测 2.2.21 命中，
@@ -30,7 +31,7 @@ ext['kotlin.version'] = '2.4.20'
 // jackson 版本单源于根 build.gradle 的 ext.jacksonVersion，此处不写死数值以免漂移。
 dependencyManagement {
     imports {
-        mavenBom 'org.springframework.boot:spring-boot-dependencies:4.0.8'
+        mavenBom 'org.springframework.boot:spring-boot-dependencies:4.0.10'
     }
 }
 
@@ -333,14 +334,20 @@ javadoc {
 
 
 task copyDependencies(type: Copy) {
-    from configurations.runtimeClasspath.filter { !it.isDirectory() }
+    from { configurations.runtimeClasspath.filter { !it.isDirectory() } }
     destinationDir = file('build/libs/lib')
 }
 
 jar {
     manifest {
         attributes 'Main-Class': mainClassName
-        attributes 'Class-Path': '. ' + configurations.runtimeClasspath.collect { 'lib/' + it.getName() }.join(' ')
+    }
+    // Class-Path 必须在执行期才解析 runtimeClasspath：在配置期调用 collect 会让
+    // 任何 Gradle 调用（包括仅 compileJava / compileTestJava）都触发 nexus-core
+    // 全量运行时依赖解析；2026-12 多次 CI Build & Test 在
+    // `Configure project :nexus-core` 之后挂满 720s（rc=124）即此。
+    doFirst {
+        manifest.attributes 'Class-Path': '. ' + configurations.runtimeClasspath.collect { 'lib/' + it.getName() }.join(' ')
     }
     // 排除 Spring Boot 应用配置文件（2026-09-14 kind 演练实证修复）：
     // core 被 wallet/signing 等服务经 nexus-sdk:java 传递依赖为库，jar 根上的
@@ -361,7 +368,9 @@ task fatJar(type: Jar) {
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
     manifest {
         attributes 'Main-Class': mainClassName
-        attributes 'Class-Path': configurations.runtimeClasspath.collect { 'lib/' + it.getName() }.join(' ')
+    }
+    doFirst {
+        manifest.attributes 'Class-Path': configurations.runtimeClasspath.collect { 'lib/' + it.getName() }.join(' ')
     }
     from { configurations.runtimeClasspath.collect { it.isDirectory() ? it : zipTree(it) } }
     with jar

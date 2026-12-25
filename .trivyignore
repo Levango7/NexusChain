@@ -250,3 +250,16 @@ CVE-2026-84782
 #   阻断由 trivy-baseline-gate.py 用 .github/trivyignore-empty 扫出的独立报告判定，
 #   即：这里 ignore 了，门禁照样看得见它并打印 [SHADED]。
 CVE-2026-102554
+
+# ============================================================================
+# --- 2026-12-25 例外：JJWT 压缩 JWE 解压无界（CVE-2026-142242）---
+# JJWT <= 0.13.0 的 DefaultJwtParser 对高度可压缩的 JWE 解压无界，可致 OOM；
+# 上游最新 0.13.0 仍受影响，Trivy FixedVersion 为空（issue #966）。
+# 暴露面：本仓生产 JWT 解析入口（core/gateway/signing/wallet）全部只调用
+# Jwts.parser()...parseSignedClaims(token)，只接受 3 段 JWS；不调用
+# parseEncryptedClaims，不接受或解密 JWE（5 段），压缩 JWE 解压路径不可达。
+# 基线：config/trivy-baseline.json 的 (CVE-2026-142242, io.jsonwebtoken:jjwt-impl)
+# fixable=none，addedAt=2026-12-25，expires=2027-03-25（90 天窗口）。
+# 本 ignore 只作用于 SARIF / Security tab / 分诊展示；阻断由基线门禁独立判定。
+# 删除条件：上游发布修复版并升级 jjwt 后移除。
+CVE-2026-142242
