@@ -263,6 +263,17 @@ for f in .env.prod.example docker-compose.prod.yml prometheus.yml; do
   [ -f "$ROOT/$f" ] && cp "$ROOT/$f" "$OUT/$f" 2>/dev/null
 done
 
+# version.properties：scripts/prod_prepare.py 的 release_tag() 据此推导 NEX_IMAGE_TAG；
+# 包内缺它时 prod-prepare 报「缺少版本文件」（2026-12-25 v6 包冷加载实测暴露）。
+VERSION_PROPS="nexus-core/nexus-core/src/main/resources/version.properties"
+if [ -f "$ROOT/$VERSION_PROPS" ]; then
+  mkdir -p "$OUT/$(dirname "$VERSION_PROPS")" 2>/dev/null
+  cp "$ROOT/$VERSION_PROPS" "$OUT/$VERSION_PROPS" 2>/dev/null
+  echo "version.properties: 随包（prod-prepare 版本口径）"
+else
+  skip "$VERSION_PROPS 不存在 ⇒ prod-prepare 无法推导镜像 tag"
+fi
+
 # deploy/ 整目录：compose 的 bind mount 源（初始化 SQL / redis.conf / seata 配置等）。
 # 只复制存在且非空的文件；空目录记 SKIP，不冒充已交付。
 if [ -d "$ROOT/deploy" ]; then
