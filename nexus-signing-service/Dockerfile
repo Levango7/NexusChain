@@ -116,11 +116,14 @@ RUN find /workspace/nexus-signing-service/build/libs -name '*.jar' ! -name '*-pl
 # 目录不存在即启动失败（演练 CrashLoop 实证）。
 # /app/mpc-keyshares：EncryptedFileKeyShareStore 默认目录（keyshare.dir 默认
 # ./mpc-keyshares），KEK 配置后的目录创建 AccessDenied 实证（2026-09-14 演练）。
+# /app/mpc-wal：WriteAheadLog 默认目录（wal.dir 默认 ./mpc-wal，
+# WriteAheadLog.java:47），构造时目录不可创建即抛 IllegalStateException
+# "cannot create WAL dir"（2026-12-25 v6 交付包冷加载实证：缺目录 → 签名服务 CrashLoop）。
 # .keep 占位使空目录可被 COPY 携带。
 FROM busybox:1.36.1 AS dir-builder
-RUN mkdir -p /var/log/nexus /app/leveldb /app/mpc-keyshares && \
-    touch /var/log/nexus/.keep /app/leveldb/.keep /app/mpc-keyshares/.keep && \
-    chown -R 65532:65532 /var/log/nexus /app/leveldb /app/mpc-keyshares
+RUN mkdir -p /var/log/nexus /app/leveldb /app/mpc-keyshares /app/mpc-wal && \
+    touch /var/log/nexus/.keep /app/leveldb/.keep /app/mpc-keyshares/.keep /app/mpc-wal/.keep && \
+    chown -R 65532:65532 /var/log/nexus /app/leveldb /app/mpc-keyshares /app/mpc-wal
 
 # === Stage 2: runtime (distroless nonroot) ===
 # gcr.io/distroless/java17-debian13:nonroot 默认用户 nonroot (UID=65532)
@@ -133,6 +136,7 @@ COPY --from=builder /workspace/app.jar app.jar
 COPY --chown=nonroot:nonroot --from=dir-builder /var/log/nexus /var/log/nexus
 COPY --chown=nonroot:nonroot --from=dir-builder /app/leveldb /app/leveldb
 COPY --chown=nonroot:nonroot --from=dir-builder /app/mpc-keyshares /app/mpc-keyshares
+COPY --chown=nonroot:nonroot --from=dir-builder /app/mpc-wal /app/mpc-wal
 # busybox 静态二进制（~1.2MB，无动态依赖）：仅用于 compose healthcheck（wget）。
 # distroless 无 curl/wget/shell，注入单个静态 busybox 提供 wget 子命令，
 # 不引入 shell 与包管理器，保持最小攻击面（DAST 修复 2026-08-28）。
