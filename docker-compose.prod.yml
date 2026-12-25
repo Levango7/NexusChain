@@ -412,6 +412,11 @@ services:
       - NEX_REDIS_HOST=redis
       - NEX_REDIS_PORT=6379
       - NEX_REDIS_PASSWORD=${REDIS_PASSWORD:?prod 必需：api-gateway Redis 鉴权口令}
+      # API Gateway 鉴权（2026-12-25 冷加载修复）：application.yml 的
+      # nexus.api-gateway.auth.api-keys / hmac-secret 没有默认值（compose 路径无 Nacos
+      # 下发位）；此前未映射 → 占位符解析失败 CrashLoop。
+      - NEX_API_KEYS=${NEX_API_KEYS:?prod 必需：api-gateway 商户 API Key 白名单（逗号分隔）}
+      - NEX_HMAC_SECRET=${NEX_HMAC_SECRET:?prod 必需：api-gateway 请求 HMAC 共享密钥}
     depends_on:
       nexus-gateway:
         condition: service_healthy

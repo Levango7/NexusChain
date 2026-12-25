@@ -216,6 +216,8 @@ def generate_values(required: list[str], ttl_days: int, tag: str) -> dict[str, s
         "GRAFANA_ADMIN_USER": "nexus",
         "GRAFANA_ADMIN_PASSWORD": secrets.token_urlsafe(24),
         "NEXUS_METRICS_TOKEN": secrets.token_urlsafe(32),
+        "NEX_API_KEYS": secrets.token_urlsafe(24),
+        "NEX_HMAC_SECRET": secrets.token_urlsafe(32),
     }
     missing = [key for key in required if key not in generated]
     if missing:
