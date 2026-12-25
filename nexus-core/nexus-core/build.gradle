@@ -31,7 +31,7 @@ ext['kotlin.version'] = '2.4.20'
 // jackson 版本单源于根 build.gradle 的 ext.jacksonVersion，此处不写死数值以免漂移。
 dependencyManagement {
     imports {
-        mavenBom 'org.springframework.boot:spring-boot-dependencies:4.0.8'
+        mavenBom 'org.springframework.boot:spring-boot-dependencies:4.0.10'
     }
 }
 

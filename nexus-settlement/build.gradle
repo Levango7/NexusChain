@@ -1,7 +1,7 @@
 plugins {
     id 'java'
     id 'jacoco'
-    id 'org.springframework.boot' version '4.0.8'
+    id 'org.springframework.boot' version '4.0.10'
     id 'io.spring.dependency-management' version '1.1.4'
     // 2026-10-18 批次⑦：composite 模块 SpotBugs 接入（SAST 门禁此前对
     // includeBuild 模块空转）——共享配置见仓库根 gradle/composite-spotbugs.gradle。

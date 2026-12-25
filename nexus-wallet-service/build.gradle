@@ -27,7 +27,7 @@
 
 plugins {
     id 'java'
-    id 'org.springframework.boot' version '4.0.8'
+    id 'org.springframework.boot' version '4.0.10'
     id 'io.spring.dependency-management' version '1.1.4'
 }
 
@@ -118,7 +118,9 @@ dependencies {
     // (org.springframework.boot.autoconfigure.data.web)，Spring Boot 4.0 模块化后
     // 该类移走，导致 NoClassDefFoundError → Feign 客户端 bean 创建失败 → 上下文加载失败。
     // 升级到 Spring Cloud 2025.1.0（对应 Spring Boot 4.0.x，与 SCA 2025.1.0.0 配套）。
-    implementation platform('org.springframework.cloud:spring-cloud-dependencies:2025.1.0')
+    // CVE-2026-59284（HIGH）：Spring Cloud Commons/Context 5.0.0 受影响，修复版 5.0.3；
+    // Spring Cloud 2025.1.5 与 Spring Boot 4.0.10 对齐（commons/context 5.0.5）。
+    implementation platform('org.springframework.cloud:spring-cloud-dependencies:2025.1.5')
     // === Spring Cloud Alibaba BOM（管理 Nacos / Sentinel 版本） ===
     implementation platform('com.alibaba.cloud:spring-cloud-alibaba-dependencies:2025.1.0.0')
 
