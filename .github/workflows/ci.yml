@@ -107,6 +107,12 @@ jobs:
       - name: 代码卫生棘轮检查（新增 printStackTrace / System.out / 空 catch）
         run: python scripts/check-code-hygiene.py
 
+      # 跨线评估（2026-12-26）发现：check-prod-env.sh 此前只在人工 doctor.sh 里跑，
+      # 进 CI 前 compose :? 强制变量与 .env.prod.example 的漂移只能靠人肉发现。
+      # 挂到 required context `Code Hygiene (ratchet gate)`，落地当天即阻断。
+      - name: prod env 强制变量清单自检（.env.prod.example 覆盖 compose :?）
+        run: bash scripts/check-prod-env.sh
+
       # 打包一致性（2026-09-21 新增）
       # 背景：nexus-core 的 jar 任务排除了 application*.properties/yml
       # （为避免 core 作为库时污染下游服务的配置链），但其注释断言
@@ -156,13 +162,16 @@ jobs:
       # 事件接线门禁（2026-11-09 新增，PLAN-084 P1 report-only）
       # 背景：审计 A4/B8/B9 是「发布但无人消费」的孤儿事件；反向的死监听器同样是缺陷。
       # 本门禁在 nexus-gateway/src/main/java 上断言发布↔监听双向闭合（父类派发语义），
-      # 豁免账 config/event-wiring-exemptions.txt（理由必填）。先 --selftest 钉住解析器，
-      # 防「空判绿」。P1 只报告不阻断（continue-on-error），豁免账稳定后转 --strict。
+      # 豁免账 config/event-wiring-exemptions.txt（理由必填）。P1 只报告不阻断
+      # （continue-on-error），豁免账稳定后转 --strict。
+      # 解析器自测单独作为阻断步骤：非阻断门禁里再跑 selftest 的话，
+      # 解析器自身坏掉也不会让 PR 变红（空判绿），与「门禁先钉解析器」原则相反。
+      - name: 事件接线门禁解析器自测（阻断）
+        run: python scripts/check-event-wiring.py --selftest
+
       - name: 事件接线门禁（发布↔监听双向闭合，先报告后严判）
         continue-on-error: true
-        run: |
-          python scripts/check-event-wiring.py --selftest
-          python scripts/check-event-wiring.py
+        run: python scripts/check-event-wiring.py
 
       # ============================================================
       # 迁移版本号棘轮门禁（2026-10-18 新增）
@@ -748,16 +757,29 @@ jobs:
       # 短期项 #5（2026-09-17）：explorer 前端进入 CI 门禁。
       # 此前 10 个 vitest 测试文件（93 用例）没有任何 CI job 执行——
       # 前端回归零保护（审计发现）。此处与其余 Node job 同用 Node 26。
+      # 从 nexus-explorer 根安装 workspace 依赖，供前端与下方 BFF 共用。
       - name: Explorer Frontend tests (vitest)
-        working-directory: nexus-explorer/frontend
+        working-directory: nexus-explorer
         run: |
           npm ci --no-audit --no-fund
-          npm run test
+          npm run test --workspace @nexus/explorer-frontend
 
       # 短期项 #5 附带：explorer 前端 TS 类型检查（build 依赖 tsc）
       - name: Explorer Frontend type-check (tsc)
         working-directory: nexus-explorer/frontend
         run: npm run build
+
+      # 跨线评估（2026-12-26）实证：Explorer Frontend job 不是 required context，
+      # 而 BFF 真 HTTP 测试只在那里跑；#975 的 /api/merchant/* 只挂测试工厂
+      # createApp()、生产 index.ts 未挂时，required 路径没有任何 BFF 回归兜底。
+      # 挂到本来 required 的 Build & Test：落地当天即阻断生产入口 404 类回归，
+      # 无需改分支保护设置。
+      - name: Explorer BFF tests (production entry, real HTTP)
+        working-directory: nexus-explorer/backend
+        run: |
+          npm run typecheck
+          npm run lint
+          npm test
 
       # P2-C6: Rust 测试（mpc-engine）
       # 通过 dtolnay/rust-toolchain 安装 Rust 工具链，作为强制门禁。

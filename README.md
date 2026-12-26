@@ -1,6 +1,6 @@
 # NexusChain
 
-NexusChain 是一个**基于自研区块链的支付编排平台（Payment Orchestration Platform）**。它在自研结算链之上构建统一支付网关、跨链桥、交易所钱包与清结算/合规/分析中间服务层，面向中小电商与 SaaS 提供多渠道、多链的支付受理能力。
+NexusChain 是一个**私有化交付给持牌支付机构/有资质集团的自托管支付编排平台（Payment Orchestration Platform）**。它以统一 API 编排订单、收款、渠道路由、对账、清结算与退款；区块链（结算链、跨链桥、MPC 等）只提供结算与确认基础设施，不是产品目标。
 
 > **定位**：区块链是底层结算基础设施，不是产品本身。产品价值在于统一支付 API、启发式路由与清结算。
 >
@@ -71,7 +71,7 @@ bash scripts/prod-prepare.sh   # 生成 .env.prod、MPC mTLS 证书与生产 Par
 bash scripts/prod-check.sh     # 只读预检；Docker 可用时额外渲染 compose config
 ```
 
-- 覆盖 `docker-compose.prod.yml` 全部 **22 个强制变量**；已有合法 `.env.prod` 不覆盖。
+- 覆盖 `docker-compose.prod.yml` 全部 **31 个强制变量**（以 `bash scripts/check-prod-env.sh` 输出为准）；已有合法 `.env.prod` 不覆盖。
 - `NEXUS_RPC_TOKEN` 为 core 可验的 HS256 JWT，默认有效期 90 天；到期前 24 小时预检开始拒绝。
 - 生产 PartyConfig 不保存主钥明文，引擎从 `NEXUS_MPC_STORAGE_KEY` 读取；CA 私钥不挂载。
 - 三个 MPC 节点使用 `node-A/B/C`，签名服务使用独立 `client-signing` 证书，不共用节点私钥。
