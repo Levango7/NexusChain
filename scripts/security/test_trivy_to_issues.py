@@ -73,6 +73,54 @@ class TriageIssueCreationTest(unittest.TestCase):
         self.assertIn("CVE-2099-0001", existing[0]["body"])
 
 
+class ListExistingIssuesTest(unittest.TestCase):
+    def test_dedup_scope_keeps_open_and_closed_not_planned_only(self):
+        payload = [
+            {"number": 1, "title": "open", "body": "CVE-2099-0001", "state": "OPEN", "stateReason": None},
+            {"number": 2, "title": "not planned", "body": "CVE-2099-0002", "state": "CLOSED", "stateReason": "NOT_PLANNED"},
+            {"number": 3, "title": "completed", "body": "CVE-2099-0003", "state": "CLOSED", "stateReason": "COMPLETED"},
+            {"number": 4, "title": "duplicate", "body": "CVE-2099-0004", "state": "CLOSED", "stateReason": "DUPLICATE"},
+        ]
+        with mock.patch.object(
+            triage, "run_gh", return_value=(0, json.dumps(payload), "")
+        ) as run_gh:
+            issues = triage.list_existing_issues("example/repository", "upstream-watch")
+
+        self.assertEqual([issue["number"] for issue in issues], [1, 2])
+        argv = run_gh.call_args.args[0]
+        self.assertEqual(argv[argv.index("--state") + 1], "all")
+        self.assertEqual(argv[argv.index("--limit") + 1], "500")
+        self.assertIn("stateReason", argv[argv.index("--json") + 1])
+
+    def test_closed_not_planned_issue_deduplicates_next_scan(self):
+        existing = [{
+            "number": 42,
+            "title": "[Security/HIGH] CVE-2099-0005 — libfive",
+            "body": "tracked as closed as not planned",
+            "state": "CLOSED",
+            "stateReason": "NOT_PLANNED",
+        }]
+        with tempfile.TemporaryDirectory() as directory:
+            report_path = Path(directory) / "report.json"
+            report_path.write_text(json.dumps(_report("CVE-2099-0005", "libfive")), encoding="utf-8")
+            argv = [
+                "trivy-to-issues.py",
+                "--report", str(report_path),
+                "--repo", "example/repository",
+            ]
+            with (
+                mock.patch.object(sys, "argv", argv),
+                mock.patch.object(triage, "list_existing_issues", return_value=existing),
+                mock.patch.object(triage, "ensure_labels"),
+                mock.patch.object(triage, "create_issue") as create_issue,
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                result = triage.main()
+
+        self.assertEqual(result, 0)
+        create_issue.assert_not_called()
+
+
 def _baseline(*entries):
     return {"schemaVersion": 1, "entries": list(entries)}
 

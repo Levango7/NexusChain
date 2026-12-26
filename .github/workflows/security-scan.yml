@@ -453,7 +453,7 @@ jobs:
       - name: 单测 trivy-db-consistency（同源绿 / 异源红 / 缺腿红）
         run: python3 scripts/security/test_trivy_db_consistency.py
 
-      - name: 单测 trivy-to-issues（创建后记录形状 / 同轮 CVE 去重）
+      - name: 单测 trivy-to-issues（创建后记录形状 / 同轮 CVE 去重 / closed-as-NOT_PLANNED 去重）
         run: python3 scripts/security/test_trivy_to_issues.py
 
       - name: 单测 scan-image 准备（master 复用产物 / PR 构建 / 输入边界）
