@@ -127,7 +127,7 @@ test("资金看板：三张长表实际滚动后表头仍钉在各自容器顶�
     "Access-Control-Allow-Methods": "GET,OPTIONS",
     "Access-Control-Allow-Headers": "*",
   };
-  await page.route("http://localhost:8080/api/v1/fund-dashboard", async (route) => {
+  await page.route("**/api/merchant/fund-dashboard", async (route) => {
     if (route.request().method() === "OPTIONS") {
       await route.fulfill({ status: 200, headers: corsHeaders, body: "" });
       return;
@@ -193,7 +193,7 @@ test("支付编排：未配置时先引导，配置后支付/连接器/规则真
   await expect(page.getByText("需要商户认证 — 请在设置中配置 API Key")).toBeVisible();
   await expect(page.getByRole("link", { name: "前往设置" })).toHaveAttribute("href", "/settings");
 
-  await page.route("http://localhost:8080/**", async (route) => {
+  await page.route("**/api/merchant/**", async (route) => {
     const request = route.request();
     if (request.method() === "OPTIONS") {
       await route.fulfill({ status: 200, headers: CORS_HEADERS, body: "" });
@@ -202,7 +202,7 @@ test("支付编排：未配置时先引导，配置后支付/连接器/规则真
     const url = new URL(request.url());
     let payload: unknown = { message: "not found" };
     let status = 404;
-    if (url.pathname === "/api/v1/payments" && url.search === "?limit=20") {
+    if (url.pathname === "/api/merchant/payments" && url.search === "?limit=20") {
       status = 200;
       payload = {
         data: [
@@ -216,7 +216,7 @@ test("支付编排：未配置时先引导，配置后支付/连接器/规则真
           },
         ],
       };
-    } else if (url.pathname === "/api/v1/payments/connectors") {
+    } else if (url.pathname === "/api/merchant/connectors") {
       status = 200;
       payload = [
         {
@@ -228,7 +228,7 @@ test("支付编排：未配置时先引导，配置后支付/连接器/规则真
           currencies: ["NEX"],
         },
       ];
-    } else if (url.pathname === "/api/v1/payments/routing-rules") {
+    } else if (url.pathname === "/api/merchant/routing-rules") {
       status = 200;
       payload = [
         {
@@ -378,7 +378,7 @@ test("合约页：加载、空态、错误、重试四态都可辨且可恢复",
 
 test("支付编排：401 与 500 分别映射，旧数据不会残留", async ({ page }) => {
   let failureStatus = 401;
-  await page.route("http://localhost:8080/**", async (route) => {
+  await page.route("**/api/merchant/**", async (route) => {
     const request = route.request();
     if (request.method() === "OPTIONS") {
       await route.fulfill({ status: 200, headers: CORS_HEADERS, body: "" });

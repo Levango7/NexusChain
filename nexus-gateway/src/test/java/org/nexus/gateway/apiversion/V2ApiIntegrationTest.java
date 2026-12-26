@@ -1,6 +1,9 @@
 package org.nexus.gateway.apiversion;
 
 import org.junit.jupiter.api.*;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.nexus.gateway.OrderService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -43,12 +46,28 @@ class V2ApiIntegrationTest {
     @Autowired
     private MockMvc mockMvc;
 
+    @Autowired
+    private OrderService orderService;
+
+    @Autowired
+    private ObjectMapper objectMapper;
+
+    @Autowired
+    private org.nexus.gateway.orchestration.outbox.PaymentCompletionOutboxRepository completionOutboxRepository;
+
+    @Autowired
+    private org.nexus.gateway.orchestration.idempotency.PaymentRequestClaimRepository paymentRequestClaimRepository;
+
+    @Autowired
+    private org.nexus.gateway.orchestration.refund.OrchestratedRefundRepository orchestratedRefundRepository;
+
     // Spring Boot 4.0.8 升级修复：测试上下文未启用 tracing autoconfigure，
     // PaymentServiceImpl 等构造函数需要 Tracer bean，用 @MockitoBean 提供 mock。
     @MockitoBean
     private Tracer tracer;
 
     private static String apiKey;
+    private static String apiSecret;
     private static Long merchantId;
     private static Long order1Id;
     private static Long order2Id;
@@ -124,9 +143,11 @@ class V2ApiIntegrationTest {
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.apiKey").exists())
                 .andReturn();
-        apiKey = keyResult.getResponse().getContentAsString()
-                .replaceAll(".*\"apiKey\":\"([^\"]+)\".*", "$1");
+        JsonNode keyJson = objectMapper.readTree(keyResult.getResponse().getContentAsString());
+        apiKey = keyJson.get("apiKey").asText();
+        apiSecret = keyJson.get("secret").asText();
         assertNotNull(apiKey);
+        assertNotNull(apiSecret);
     }
 
     @Test
@@ -306,5 +327,150 @@ class V2ApiIntegrationTest {
                         .content("{\"merchantName\":\"V2PublicShop\",\"email\":\"v2pub@test.com\","
                                 + "\"settlementAddress\":\"1V2PubAddr000000000000000000000000000\"}"))
                 .andExpect(status().isCreated());
+    }
+
+    @Test
+    @Order(17)
+    @DisplayName("v2 批量创建支付 - merchantId 以认证上下文为准，忽略伪造值且允许省略")
+    void v2BatchCreatePaymentsDerivesMerchantFromApiKey() throws Exception {
+        long forgedMerchantId = merchantId + 900_000;
+        String body = "{\"payments\":["
+                + "{\"merchantId\":" + forgedMerchantId + ",\"amount\":10000,"
+                + "\"notifyUrl\":\"http://cb.test\"},"
+                + "{\"amount\":20000,\"notifyUrl\":\"http://cb.test\"}"
+                + "],\"onFailure\":\"ALL_OR_NOTHING\"}";
+
+        MvcResult result = mockMvc.perform(post("/api/v2/payments/batch")
+                        .with(SignedRequests.sandbox())
+                        .header("X-NexusChain-ApiKey", apiKey)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.succeeded.length()").value(2))
+                .andReturn();
+
+        JsonNode json = objectMapper.readTree(result.getResponse().getContentAsString());
+        for (JsonNode created : json.get("succeeded")) {
+            long orderId = created.get("id").asLong();
+            var order = orderService.findById(orderId).orElseThrow();
+            assertEquals(merchantId, order.getMerchantId(),
+                    "batch item must belong to the authenticated merchant, not the request body");
+            assertNotEquals(forgedMerchantId, order.getMerchantId());
+        }
+    }
+
+    @Test
+    @Order(18)
+    @DisplayName("v2 退款金额入参 - 缺失/0/负数 → 400，不进入退款服务")
+    void v2RefundRejectsMissingOrNonPositiveAmount() throws Exception {
+        for (String body : new String[]{
+                "{\"reason\":\"missing amount\"}",
+                "{\"amount\":0,\"reason\":\"zero\"}",
+                "{\"amount\":-1,\"reason\":\"negative\"}"
+        }) {
+            mockMvc.perform(post("/api/v2/orders/" + order1Id + "/refund")
+                            .with(SignedRequests.sandbox())
+                            .header("X-NexusChain-ApiKey", apiKey)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(body))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.error.code").value("BAD_REQUEST"))
+                    .andExpect(jsonPath("$.error.details.field").value("amount"));
+        }
+    }
+
+    @Test
+    @Order(19)
+    @DisplayName("BFF 凭据校验端点 - 正确 API key/secret → 204，错误 secret/缺 key → 401")
+    void merchantCredentialVerificationForBff() throws Exception {
+        mockMvc.perform(post("/api/v1/auth/merchant/verify")
+                        .header("X-NexusChain-ApiKey", apiKey)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"apiSecret\":\"" + apiSecret + "\"}"))
+                .andExpect(status().isNoContent());
+
+        mockMvc.perform(post("/api/v1/auth/merchant/verify")
+                        .header("X-NexusChain-ApiKey", apiKey)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"apiSecret\":\"wrong-secret\"}"))
+                .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(post("/api/v1/auth/merchant/verify")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"apiSecret\":\"" + apiSecret + "\"}"))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    @Order(20)
+    @DisplayName("支付完成 Outbox 表可持久化，重复入队被唯一键幂等忽略")
+    @org.springframework.transaction.annotation.Transactional
+    void paymentCompletionOutboxInsertIsIdempotent() {
+        String paymentId = "it_outbox_" + System.nanoTime();
+        java.time.LocalDateTime now = java.time.LocalDateTime.now();
+        int first = completionOutboxRepository.insertIgnore(paymentId, "PAYMENT_COMPLETED",
+                "{}", "SENT", now, now);
+        int second = completionOutboxRepository.insertIgnore(paymentId, "PAYMENT_COMPLETED",
+                "{}", "SENT", now, now);
+        var row = completionOutboxRepository.findByPaymentIdAndEventType(paymentId, "PAYMENT_COMPLETED");
+        assertTrue(row.isPresent());
+        assertEquals(1, first);
+        assertEquals(0, second);
+        completionOutboxRepository.deleteById(row.get().getId());
+    }
+
+    @Test
+    @Order(21)
+    @DisplayName("持久幂等占位表按商户+requestId 唯一，重复并发占位只有一个成功")
+    @org.springframework.transaction.annotation.Transactional
+    void paymentRequestClaimIsUniquePerMerchantAndRequest() {
+        String requestId = "it_claim_" + System.nanoTime();
+        java.time.LocalDateTime now = java.time.LocalDateTime.now();
+        int first = paymentRequestClaimRepository.insertIgnore(9001L, requestId,
+                "pay_it_claim", now, now.plusMinutes(20));
+        int second = paymentRequestClaimRepository.insertIgnore(9001L, requestId,
+                "pay_it_claim_loser", now, now.plusMinutes(20));
+        var row = paymentRequestClaimRepository.findByMerchantIdAndRequestId(9001L, requestId);
+        assertTrue(row.isPresent());
+        assertEquals("pay_it_claim", row.get().getPaymentId());
+        assertEquals(1, first);
+        assertEquals(0, second);
+        paymentRequestClaimRepository.deleteById(row.get().getId());
+    }
+
+    @Test
+    @Order(22)
+    @DisplayName("编排支付退款表可持久化，request_id 按商户唯一")
+    @org.springframework.transaction.annotation.Transactional
+    void orchestratedRefundPersistsAndRejectsDuplicateMerchantRequest() {
+        java.time.Instant now = java.time.Instant.now();
+        org.nexus.gateway.orchestration.refund.OrchestratedRefund refund =
+                new org.nexus.gateway.orchestration.refund.OrchestratedRefund();
+        refund.setId("rf_it_1");
+        refund.setMerchantId(9001L);
+        refund.setPaymentId("pay_it_1");
+        refund.setRequestId("it_refund_req");
+        refund.setAmount(5000L);
+        refund.setCurrency("USD");
+        refund.setStatus("PROCESSING");
+        refund.setConnectorId("wechat");
+        refund.setCreatedAt(now);
+        refund.setUpdatedAt(now);
+        orchestratedRefundRepository.saveAndFlush(refund);
+        assertTrue(orchestratedRefundRepository.findByMerchantIdAndRequestId(9001L, "it_refund_req").isPresent());
+        assertThrows(org.springframework.dao.DataIntegrityViolationException.class, () -> {
+            org.nexus.gateway.orchestration.refund.OrchestratedRefund duplicate =
+                    new org.nexus.gateway.orchestration.refund.OrchestratedRefund();
+            duplicate.setId("rf_it_2");
+            duplicate.setMerchantId(9001L);
+            duplicate.setPaymentId("pay_it_1");
+            duplicate.setRequestId("it_refund_req");
+            duplicate.setAmount(5000L);
+            duplicate.setCurrency("USD");
+            duplicate.setStatus("PROCESSING");
+            duplicate.setCreatedAt(now);
+            duplicate.setUpdatedAt(now);
+            orchestratedRefundRepository.saveAndFlush(duplicate);
+        });
     }
 }

@@ -122,6 +122,18 @@ public class GatewayConfig {
                         .filters(f -> f.stripPrefix(0))
                         .uri("lb://" + SVC_GATEWAY))
 
+                // 9.1 支付渠道回调：下游控制器按微信/支付宝签名验真，边缘层不增加 API Key。
+                .route("callbacks-route", r -> r
+                        .path("/api/v1/callbacks/**")
+                        .filters(f -> f.stripPrefix(0))
+                        .uri("lb://" + SVC_GATEWAY))
+
+                // 9.2 扫码支付：/parse 与 /pay 公开；/generate 与 /collect 仍由下游商户鉴权。
+                .route("qr-route", r -> r
+                        .path("/api/v1/qr/**")
+                        .filters(f -> f.stripPrefix(0))
+                        .uri("lb://" + SVC_GATEWAY))
+
                 // 10. V2 API：/api/v2/** → nexus-gateway
                 .route("v2-route", r -> r
                         .path("/api/v2/**")

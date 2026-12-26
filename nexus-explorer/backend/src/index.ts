@@ -33,6 +33,7 @@ import {
   safeEqual,
   signApproverJwt,
 } from "./walletProxy.js";
+import { proxyGatewayGet } from "./gatewayProxy.js";
 import { parseBlockHeight, parseListLimit } from "./params.js";
 import type { AddressResponseField } from "./contracts.js";
 
@@ -304,6 +305,33 @@ app.get("/api/events/head", (req: Request, res: Response) => {
     unsubscribe();
   });
 });
+
+// ---- 路由：商户控制台同源只读代理（BFF 服务端验商户密钥并代签） ----
+//
+// 浏览器不持有 gateway 的请求签名密钥；BFF 先向 gateway 验证商户
+// API Key/Secret 配对，再用服务端 NEXUS_REQUEST_SIGNING_SECRET 给固定
+// allowlist 内的只读端点代签。这里只挂固定路径，绝不接受浏览器传入的
+// 上游 URL（见 gatewayProxy.ts）。缺少签名密钥时 503 fail-closed。
+const GATEWAY_URL = (process.env.NEXUS_GATEWAY_URL ?? "http://localhost:8080").replace(/\/+$/, "");
+const GATEWAY_SIGNING_SECRET = process.env.NEXUS_REQUEST_SIGNING_SECRET ?? "";
+const gatewayProxyOptions = { gatewayUrl: GATEWAY_URL, signingSecret: GATEWAY_SIGNING_SECRET };
+app.get(
+  "/api/merchant/payments",
+  (req, res) => void proxyGatewayGet(req, res, "/api/v1/payments", gatewayProxyOptions),
+);
+app.get(
+  "/api/merchant/connectors",
+  (req, res) => void proxyGatewayGet(req, res, "/api/v1/payments/connectors", gatewayProxyOptions),
+);
+app.get(
+  "/api/merchant/routing-rules",
+  (req, res) =>
+    void proxyGatewayGet(req, res, "/api/v1/payments/routing-rules", gatewayProxyOptions),
+);
+app.get(
+  "/api/merchant/fund-dashboard",
+  (req, res) => void proxyGatewayGet(req, res, "/api/v1/fund-dashboard", gatewayProxyOptions),
+);
 
 // ---- 路由：托管钱包只读代理（FE-017） ----
 

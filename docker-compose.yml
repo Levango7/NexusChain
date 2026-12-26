@@ -39,6 +39,8 @@ services:
       - SPRING_PROFILES_ACTIVE=dev
       # dev 不做真实结算：显式关闭（启动守卫要求地址，缺地址会拒绝启动）。
       - NEX_SETTLEMENT_ENABLED=false
+      # 固定 dev 请求签名密钥，需与 nexus-explorer 同名变量一致；生产由外部密钥注入。
+      - NEXUS_REQUEST_SIGNING_SECRET=${NEXUS_REQUEST_SIGNING_SECRET:-nexus-dev-only-request-signing-secret-0123456789}
       # CI 审计修复（ZAP/DAST）：容器网络内 core 的地址是服务名 nexus-core，
       # 默认 http://localhost:19585 在容器内指向自身导致链 RPC 恒不可达
       - NEX_CHAIN_RPC_URL=http://nexus-core:19585
@@ -206,6 +208,9 @@ services:
       - '127.0.0.1:8083:8083'
     environment:
       - SPRING_PROFILES_ACTIVE=dev
+      # 与 gateway/signing 共享的 dev JWT 密钥：BFF 用同一把密钥签发 10 分钟审批会话，
+      # 缺失时 wallet 侧每进程随机密钥 ⇒ 会话验签恒失败（审批控制台不可用）。
+      - JWT_SECRET=${NEX_DEV_JWT_SECRET:-nexus-dev-only-jwt-secret-0123456789abcdef}
       - NEX_NACOS_SERVER=nexus-nacos:8848
       # 10a 收尾（2026-09-14）：Nacos 3.x 鉴权凭证（gRPC 注册通道）
       - NEX_NACOS_USERNAME=${NACOS_ADMIN_USER:-nacos}
@@ -278,6 +283,13 @@ services:
       - NEXUS_RPC_TOKEN=${NEXUS_RPC_TOKEN:-}
       # 同源托管下前端走相对路径 /api/**，无需 CORS；白名单仅保留 Vite dev server
       - CORS_ALLOWED_ORIGINS=http://localhost:5173
+      # 商户/审批控制台走同源 BFF：浏览器不直连 gateway/wallet-service，也不需要 CORS。
+      - NEXUS_GATEWAY_URL=http://nexus-gateway:8080
+      - WALLET_SERVICE_URL=http://nexus-wallet-service:8083
+      - NEXUS_REQUEST_SIGNING_SECRET=${NEXUS_REQUEST_SIGNING_SECRET:-nexus-dev-only-request-signing-secret-0123456789}
+      - WALLET_SERVICE_JWT=${WALLET_SERVICE_JWT:-}
+      - WALLET_OPERATOR_TOKEN=${WALLET_OPERATOR_TOKEN:-nexus-dev-operator-token}
+      - WALLET_JWT_SECRET=${WALLET_JWT_SECRET:-${NEX_DEV_JWT_SECRET:-nexus-dev-only-jwt-secret-0123456789abcdef}}
     depends_on:
       nexus-core:
         condition: service_healthy

@@ -280,6 +280,9 @@ mpc-engine:
 #    tag: 行）；资源低于 Java 栈（Node BFF 静态托管 + 只读链查询）。
 nexus-explorer:
   replicaCount: 3
+  gatewaySigningSecretName: nexus-secrets
+  gatewaySigningSecretKey: NEXUS_REQUEST_SIGNING_SECRET
+  gatewaySigningSecretOptional: true
   image:
     tag: v2.78.1
   resources:

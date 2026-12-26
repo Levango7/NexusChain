@@ -122,6 +122,18 @@ class DefaultRefundApprovalServiceTest {
     }
 
     @Test
+    void requestRefund_nonNexAssetRejectedBeforePendingRequest() {
+        paidOrder.setTokenSymbol("USDT");
+        when(paymentOrderRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(paidOrder));
+
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                () -> service.requestRefund(1L, new BigDecimal("100"), "wrong asset"));
+
+        assertTrue(ex.getMessage().contains("only supports NEX"));
+        verify(refundRequestRepository, never()).save(any());
+    }
+
+    @Test
     void requestRefund_ineligibleOrderThrows() {
         PaymentOrder pending = new PaymentOrder();
         pending.setId(2L);
@@ -290,6 +302,28 @@ class DefaultRefundApprovalServiceTest {
         assertNull(result.getChainTxHash());
         assertNotNull(result.getRejectionReason());
         assertTrue(result.getRejectionReason().contains("broadcast rejected"));
+    }
+
+    @Test
+    void executeRefund_nonNexAssetFailsClosedBeforeChannelCall() {
+        paidOrder.setTokenSymbol("USDT");
+        RefundRequest approved = newPendingRequest();
+        approved.setStatus(RefundRequest.RefundStatus.APPROVED);
+        when(refundRequestRepository.claimForExecution(eq(10L), any())).thenReturn(1);
+        when(refundRequestRepository.findById(10L)).thenReturn(Optional.of(approved));
+        when(refundRequestRepository.markFailed(eq(10L), any(), any()))
+                .thenAnswer(inv -> {
+                    approved.setStatus(RefundRequest.RefundStatus.FAILED);
+                    approved.setRejectionReason(inv.getArgument(1));
+                    return 1;
+                });
+        when(paymentOrderRepository.findById(1L)).thenReturn(Optional.of(paidOrder));
+
+        RefundRequest result = service.executeRefund(10L);
+
+        assertEquals(RefundRequest.RefundStatus.FAILED, result.getStatus());
+        assertTrue(result.getRejectionReason().contains("supports only NEX"));
+        verify(executionChannel, never()).execute(any());
     }
 
     @Test

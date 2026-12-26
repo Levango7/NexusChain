@@ -8,6 +8,7 @@ import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
 import java.util.List;
+import java.util.Optional;
 
 /**
  * 清算订单仓储（JPA，账务核心持久化）。
@@ -18,6 +19,8 @@ import java.util.List;
 @Repository
 public interface ClearingOrderRepository extends JpaRepository<ClearingOrder, String> {
 
+    Optional<ClearingOrder> findFirstByPaymentIdOrderByCreatedAtDesc(Long paymentId);
+
     /**
      * 按状态查询订单（drainStaging 取 PENDING 批次）。
      *
@@ -25,6 +28,14 @@ public interface ClearingOrderRepository extends JpaRepository<ClearingOrder, St
      * @return 该状态的订单列表
      */
     List<ClearingOrder> findByStatus(ClearingOrder.OrderStatus status);
+
+    long countByStatus(ClearingOrder.OrderStatus status);
+
+    /** Idempotency check for the durable completion event consumer. */
+    boolean existsByPaymentId(Long paymentId);
+
+    List<ClearingOrder> findByMerchantIdAndCreatedAtBetween(
+            String merchantId, java.time.Instant from, java.time.Instant to);
 
     /**
      * 按状态限量取单（供审批执行推进器扫描 {@code AWAITING} 结算使用，避免一次性拉全表）。
@@ -44,4 +55,15 @@ public interface ClearingOrderRepository extends JpaRepository<ClearingOrder, St
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT o FROM ClearingOrder o WHERE o.status = :status")
     List<ClearingOrder> findByStatusForUpdate(@Param("status") ClearingOrder.OrderStatus status);
+
+    /** Stale PROCESSING candidates for safe recovery; caller checks the ledger first. */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT o FROM ClearingOrder o WHERE o.status = :status AND o.claimedAt < :cutoff")
+    List<ClearingOrder> findStaleProcessingForUpdate(@Param("status") ClearingOrder.OrderStatus status,
+                                                     @Param("cutoff") java.time.Instant cutoff);
+
+    /** Lock one existing clearing order for an explicit manual resolution. */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT o FROM ClearingOrder o WHERE o.orderId = :orderId")
+    java.util.Optional<ClearingOrder> findByIdForUpdate(@Param("orderId") String orderId);
 }

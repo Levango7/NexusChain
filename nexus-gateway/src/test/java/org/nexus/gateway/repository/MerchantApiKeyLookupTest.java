@@ -64,4 +64,17 @@ class MerchantApiKeyLookupTest {
                 .extracting(Merchant::getId)
                 .isEqualTo(merchant.getId());
     }
+
+    @Test
+    void generatedApiKeySecretVerifiesAndRevocationInvalidatesIt() {
+        Merchant merchant = merchantService.register("secret-check-test", "secret@invalid", "0x0");
+        MerchantService.ApiKeyPair pair = merchantService.generateApiKey(merchant.getId());
+
+        assertThat(merchantService.verifyApiSecret(pair.getApiKey(), pair.getSecret())).isTrue();
+        assertThat(merchantService.verifyApiSecret(pair.getApiKey(), pair.getSecret() + "x")).isFalse();
+        assertThat(merchantService.verifyApiSecret("cpk_missing", pair.getSecret())).isFalse();
+
+        merchantService.revokeApiKey(merchant.getId(), pair.getApiKey());
+        assertThat(merchantService.verifyApiSecret(pair.getApiKey(), pair.getSecret())).isFalse();
+    }
 }

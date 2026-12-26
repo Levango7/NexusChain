@@ -11,6 +11,10 @@ import org.nexus.gateway.orchestration.connector.ConnectorRefundResult;
 import org.nexus.gateway.orchestration.connector.PaymentStatus;
 
 import java.lang.reflect.Field;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -70,6 +74,19 @@ class StripeConnectorWireMockTest {
         Field f = target.getClass().getDeclaredField(name);
         f.setAccessible(true);
         f.set(target, value);
+    }
+
+    private static Map<String, String> parseForm(String raw) {
+        Map<String, String> parsed = new LinkedHashMap<>();
+        if (raw == null || raw.isBlank()) return parsed;
+        for (String pair : raw.split("&")) {
+            String[] parts = pair.split("=", 2);
+            String key = URLDecoder.decode(parts[0], StandardCharsets.UTF_8);
+            String value = parts.length == 2
+                    ? URLDecoder.decode(parts[1], StandardCharsets.UTF_8) : "";
+            parsed.put(key, value);
+        }
+        return parsed;
     }
 
     private ConnectorPaymentRequest sampleRequest() {
@@ -137,6 +154,28 @@ class StripeConnectorWireMockTest {
         String body = req.get(0).getBodyAsString();
         assertTrue(body.contains("amount=5000"));
         assertTrue(body.contains("currency=usd"));
+    }
+
+    @Test
+    @DisplayName("real createPayment: description 中的 &/= 被编码，不能注入或覆盖 amount/currency")
+    void real_createPayment_encodesDescriptionAsSingleFormField() throws Exception {
+        stubFor(post(urlPathMatching("/v1/payment_intents"))
+                .willReturn(aResponse().withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("{\"id\":\"pi_encoded\",\"status\":\"succeeded\"}")));
+
+        StripeConnector c = newConnector("sk_test_abc", true);
+        ConnectorPaymentResult r = c.createPayment(new ConnectorPaymentRequest(
+                "pay_1", 5000L, "USD", "x&amount=1&currency=jpy"));
+
+        assertTrue(r.isSuccess());
+        var req = wireMock.findAll(postRequestedFor(urlPathMatching("/v1/payment_intents")));
+        assertEquals(1, req.size());
+        Map<String, String> parsed = parseForm(req.get(0).getBodyAsString());
+        assertEquals("5000", parsed.get("amount"));
+        assertEquals("usd", parsed.get("currency"));
+        assertEquals("x&amount=1&currency=jpy", parsed.get("description"));
+        assertEquals("true", parsed.get("automatic_capture"));
     }
 
     @Test

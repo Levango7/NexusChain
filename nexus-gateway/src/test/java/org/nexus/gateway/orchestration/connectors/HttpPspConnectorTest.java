@@ -2,7 +2,9 @@ package org.nexus.gateway.orchestration.connectors;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
+import org.mockito.ArgumentCaptor;
 import org.nexus.gateway.orchestration.connector.ConnectorHealth;
 import org.nexus.gateway.orchestration.connector.ConnectorPaymentRequest;
 import org.nexus.gateway.orchestration.connector.ConnectorPaymentResult;
@@ -20,6 +22,7 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -160,6 +163,22 @@ class HttpPspConnectorTest {
     }
 
     @Test
+    @DisplayName("real createPayment: Idempotency-Key 使用稳定 paymentId")
+    @SuppressWarnings("unchecked")
+    void real_createPayment_setsIdempotencyKey() {
+        RestTemplate rt = mock(RestTemplate.class);
+        ArgumentCaptor<HttpEntity> request = ArgumentCaptor.forClass(HttpEntity.class);
+        when(rt.postForEntity(anyString(), request.capture(), eq(Map.class)))
+                .thenReturn(new ResponseEntity<>(
+                        Map.of("id", "pay_idem", "status", "succeeded"), HttpStatus.OK));
+        HttpPspConnector c = realConnector(rt);
+
+        c.createPayment(sampleRequest());
+
+        assertEquals("pay_1", request.getValue().getHeaders().getFirst("Idempotency-Key"));
+    }
+
+    @Test
     @DisplayName("real createPayment: 返回 processing -> PROCESSING")
     void real_createPayment_processing() {
         RestTemplate rt = mock(RestTemplate.class);
@@ -245,6 +264,10 @@ class HttpPspConnectorTest {
         ConnectorRefundResult r = c.refund("pay_xyz", 1000L);
         assertTrue(r.isSuccess());
         assertEquals("re_123", r.getRefundId());
+        ArgumentCaptor<HttpEntity> captured = ArgumentCaptor.forClass(HttpEntity.class);
+        verify(rt).postForEntity(anyString(), captured.capture(), eq(Map.class));
+        assertEquals("refund:pay_xyz:1000",
+                captured.getValue().getHeaders().getFirst("Idempotency-Key"));
     }
 
     @Test

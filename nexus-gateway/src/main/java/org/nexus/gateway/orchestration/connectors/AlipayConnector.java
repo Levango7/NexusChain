@@ -44,7 +44,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * sandbox=true 时走 dry-run 模拟响应，响应格式与真实 API 一致（默认 false）。</p>
  */
 @Component
-public class AlipayConnector implements PaymentConnector {
+public class AlipayConnector implements PaymentConnector, KeyedRefundConnector {
 
     private static final Logger log = LoggerFactory.getLogger(AlipayConnector.class);
     /**
@@ -263,9 +263,18 @@ public class AlipayConnector implements PaymentConnector {
             ResponseEntity<Map> resp = restTemplate.postForEntity(apiBaseUrl, entity, Map.class);
 
             if (resp.getBody() != null) {
-                String qrCode = String.valueOf(resp.getBody().getOrDefault("qr_code", ""));
-                String tradeNo = String.valueOf(resp.getBody().getOrDefault("trade_no", "unknown"));
-                String tradeStatus = String.valueOf(resp.getBody().getOrDefault("trade_status", "WAIT_BUYER_PAY"));
+                Map<String, Object> payload = alipayResponsePayload(
+                        resp.getBody(), "alipay.trade.precreate");
+                if (!isAlipaySuccess(payload)) {
+                    return ConnectorPaymentResult.fail("Alipay precreate rejected: " + alipayError(payload));
+                }
+                String qrCode = String.valueOf(payload.getOrDefault("qr_code", ""));
+                // Query/refund APIs identify the order by out_trade_no. Real precreate
+                // responses do not always carry trade_no, and using trade_no as the
+                // out_trade_no parameter made every later query/refund fail.
+                String tradeNo = String.valueOf(payload.getOrDefault(
+                        "out_trade_no", request.getPaymentId()));
+                String tradeStatus = String.valueOf(payload.getOrDefault("trade_status", "WAIT_BUYER_PAY"));
                 PaymentStatus mapped = mapAlipayStatus(tradeStatus);
                 localState.put(tradeNo, mapped);
 
@@ -316,7 +325,13 @@ public class AlipayConnector implements PaymentConnector {
             ResponseEntity<Map> resp = restTemplate.postForEntity(apiBaseUrl, entity, Map.class);
 
             if (resp.getBody() != null) {
-                String tradeStatus = String.valueOf(resp.getBody().getOrDefault("trade_status", ""));
+                Map<String, Object> payload = alipayResponsePayload(
+                        resp.getBody(), "alipay.trade.query");
+                if (!isAlipaySuccess(payload)) {
+                    log.warn("[Alipay] 查询订单失败: out_trade_no={}, {}", connectorPaymentId, alipayError(payload));
+                    return localState.getOrDefault(connectorPaymentId, PaymentStatus.FAILED);
+                }
+                String tradeStatus = String.valueOf(payload.getOrDefault("trade_status", ""));
                 PaymentStatus mapped = mapAlipayStatus(tradeStatus);
                 localState.put(connectorPaymentId, mapped);
                 cleanupTerminalState(connectorPaymentId, mapped);
@@ -388,6 +403,12 @@ public class AlipayConnector implements PaymentConnector {
             // 退款 API：alipay.trade.refund
             Map<String, Object> bizContentMap = new LinkedHashMap<>();
             bizContentMap.put("out_trade_no", connectorPaymentId);
+            // Full refunds here previously omitted out_request_no, so a retry
+            // could become a second refund. Deterministic alphanumeric key,
+            // bounded to 39 chars, is accepted by alipay.trade.refund.
+            bizContentMap.put("out_request_no", "refund_"
+                    + UUID.nameUUIDFromBytes((connectorPaymentId + ":" + amount)
+                            .getBytes(StandardCharsets.UTF_8)).toString().replace("-", ""));
             bizContentMap.put("refund_amount", formatAmount(amount));
             String bizContent;
             try {
@@ -405,7 +426,12 @@ public class AlipayConnector implements PaymentConnector {
             ResponseEntity<Map> resp = restTemplate.postForEntity(apiBaseUrl, entity, Map.class);
 
             if (resp.getBody() != null) {
-                String fundChange = String.valueOf(resp.getBody().getOrDefault("fund_change", "Y"));
+                Map<String, Object> payload = alipayResponsePayload(
+                        resp.getBody(), "alipay.trade.refund");
+                if (!isAlipaySuccess(payload)) {
+                    return ConnectorRefundResult.fail("Alipay refund rejected: " + alipayError(payload));
+                }
+                String fundChange = String.valueOf(payload.getOrDefault("fund_change", "Y"));
                 if ("Y".equals(fundChange)) {
                     localState.put(connectorPaymentId, PaymentStatus.REFUNDED);
                     log.info("[Alipay] 退款成功: out_trade_no={}", connectorPaymentId);
@@ -415,6 +441,50 @@ public class AlipayConnector implements PaymentConnector {
             }
             return ConnectorRefundResult.fail("Alipay refund returned empty response");
         } catch (RuntimeException e) {
+            return ConnectorRefundResult.fail("Alipay refund error: " + e.getMessage());
+        }
+    }
+
+    /**
+     * Partial (keyed) refund: Alipay needs out_request_no to make repeated partial
+     * refunds idempotent. The key is the durable orchestrated refund id, and
+     * queryPayment's whole-payment cache is not flipped by a partial success.
+     */
+    @Override
+    public ConnectorRefundResult refundWithKey(String connectorPaymentId, long amount,
+                                               String refundRequestId) {
+        if (isDryRun()) {
+            return ConnectorRefundResult.ok("alipay_refund_" + refundRequestId);
+        }
+        if (!targetAddressAllowed()) {
+            log.error("[Alipay] 目标地址不可用，拒绝退款（fail-closed）: out_trade_no={}", connectorPaymentId);
+            return ConnectorRefundResult.fail(TARGET_ADDRESS_REFUSAL);
+        }
+        try {
+            Map<String, Object> bizContentMap = new LinkedHashMap<>();
+            bizContentMap.put("out_trade_no", connectorPaymentId);
+            bizContentMap.put("out_request_no", refundRequestId);
+            bizContentMap.put("refund_amount", formatAmount(amount));
+            String bizContent = objectMapper.writeValueAsString(bizContentMap);
+            String body = buildSignedRequest("alipay.trade.refund", bizContent);
+            HttpHeaders headers = new HttpHeaders();
+            headers.setContentType(MediaType.APPLICATION_FORM_URLENCODED);
+            ResponseEntity<Map> resp = restTemplate.postForEntity(
+                    apiBaseUrl, new HttpEntity<>(body, headers), Map.class);
+            if (resp == null || resp.getBody() == null) {
+                return ConnectorRefundResult.fail("Alipay refund returned empty response");
+            }
+            Map<String, Object> payload = alipayResponsePayload(resp.getBody(), "alipay.trade.refund");
+            if (!isAlipaySuccess(payload)) {
+                return ConnectorRefundResult.fail("Alipay refund rejected: " + alipayError(payload));
+            }
+            String fundChange = String.valueOf(payload.getOrDefault("fund_change", "Y"));
+            if ("Y".equals(fundChange)) {
+                log.info("[Alipay] partial refund success: out_trade_no={} refund={}", connectorPaymentId, amount);
+                return ConnectorRefundResult.ok("alipay_refund_" + refundRequestId);
+            }
+            return ConnectorRefundResult.fail("Alipay refund: fund_change=N");
+        } catch (RuntimeException | JsonProcessingException e) {
             return ConnectorRefundResult.fail("Alipay refund error: " + e.getMessage());
         }
     }
@@ -446,6 +516,35 @@ public class AlipayConnector implements PaymentConnector {
         } catch (RuntimeException e) {
             return ConnectorHealth.down(getId(), e.getMessage());
         }
+    }
+
+    /**
+     * Alipay's open API wraps business fields under {@code <method>_response}
+     * (e.g. {@code alipay_trade_precreate_response}) next to {@code sign}.
+     * Older tests/mocks return the flat map; support both shapes.
+     */
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> alipayResponsePayload(Map<?, ?> body, String method) {
+        if (body == null || body.isEmpty()) {
+            return Map.of();
+        }
+        Object nested = body.get(method.replace('.', '_') + "_response");
+        if (nested instanceof Map<?, ?> nestedMap) {
+            return (Map<String, Object>) nestedMap;
+        }
+        return (Map<String, Object>) body;
+    }
+
+    private boolean isAlipaySuccess(Map<String, Object> payload) {
+        Object code = payload.get("code");
+        return code == null || code.toString().isBlank() || "10000".equals(code.toString());
+    }
+
+    private String alipayError(Map<String, Object> payload) {
+        return "code=" + payload.get("code")
+                + ", subCode=" + payload.get("sub_code")
+                + ", subMsg=" + payload.get("sub_msg")
+                + ", msg=" + payload.get("msg");
     }
 
     @Override

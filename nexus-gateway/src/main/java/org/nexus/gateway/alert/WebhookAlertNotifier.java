@@ -5,8 +5,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.http.HttpEntity;
-import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
@@ -32,6 +30,14 @@ public class WebhookAlertNotifier implements AlertNotifier {
     @Value("${nexus.alert.webhook.url:}")
     private String webhookUrl;
 
+    /**
+     * Optional bearer token for receivers that require authentication
+     * (for example an internal alert relay or Slack workflow proxy).
+     * Left blank preserves the legacy unauthenticated webhook contract.
+     */
+    @Value("${nexus.alert.webhook.bearer-token:}")
+    private String bearerToken;
+
     public WebhookAlertNotifier(RestClient.Builder restClientBuilder, ObjectMapper objectMapper) {
         this.restClient = restClientBuilder.build();
         this.objectMapper = objectMapper;
@@ -54,15 +60,17 @@ public class WebhookAlertNotifier implements AlertNotifier {
             payload.put("message", event.getMessage());
             payload.put("timestamp", event.getTimestamp().toString());
 
-            HttpHeaders headers = new HttpHeaders();
-            headers.setContentType(MediaType.APPLICATION_JSON);
-
             String jsonBody = objectMapper.writeValueAsString(payload);
-            HttpEntity<String> request = new HttpEntity<>(jsonBody, headers);
 
             restClient.post()
                     .uri(webhookUrl)
-                    .body(request)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .headers(headers -> {
+                        if (bearerToken != null && !bearerToken.isBlank()) {
+                            headers.setBearerAuth(bearerToken.trim());
+                        }
+                    })
+                    .body(jsonBody)
                     .retrieve()
                     .toBodilessEntity();
 

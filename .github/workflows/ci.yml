@@ -238,6 +238,7 @@ jobs:
           python scripts/security/test_trivy_baseline_gate.py
           python scripts/security/test_trivy_db_consistency.py
           python scripts/security/test_trivy_to_issues.py
+          python scripts/security/image-scan-scope.py --self-test
 
       - name: 运维任务入口回归测试（健康判定与 compose 参数）
         run: python scripts/ops/test_nc_task.py
@@ -1426,6 +1427,9 @@ jobs:
 
       - name: Hardhat E2E（5 个集成测试类）
         run: |
+          # 默认 GitHub bash 是 bash -e（无 pipefail）；不加这一行，gradle 的
+          # 断言失败会被 tee 的 0 退出码吞掉，整个门禁假绿。
+          set -o pipefail
           ./gradlew :nexus-core:nexus-core:test \
             --tests "org.nexus.l2.integration.L2L1EndToEndTest" \
             --tests "org.nexus.governance.OnChainGovernanceIntegrationTest" \

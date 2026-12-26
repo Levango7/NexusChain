@@ -18,6 +18,10 @@ NexusChain 是一个**基于自研区块链的支付编排平台（Payment Orche
 
 ## 快速开始
 
+> **产品范围基线（2026-12-20）**：先读 [docs/product/scope.md](docs/product/scope.md)。
+> 它把当前产品限定为「私有化交付给持牌机构的支付编排平台」，并单列链/MPC/L2/ZK
+> 基础设施与暂不做项，避免把支撑设施当成产品目标。
+
 ### 环境要求
 
 - JDK 17+（nexus-consortium 亦已升级至 17）
@@ -111,7 +115,7 @@ powershell -ExecutionPolicy Bypass -File scripts\dev-pg-down.ps1
 | `nexus-wallet-service` | 钱包服务：白名单、冷热托管、审批流 | 白名单/审批完整，托管为模拟 |
 | `mpc-engine` | Rust gRPC MPC 密码学引擎 | **真实 CGGMP21 门限 ECDSA（`cggmp21` 0.6.3）；GG20 路径已退役，依赖树无 GPL** |
 | `nexus-explorer` | React + TS 区块浏览器 | 六个数据面全部接入 core RPC（区块/交易/地址/合约/跨链/节点状态）；**已容器化**（单容器 BFF 同源托管，见成熟度声明） |
-| `nexus-sdk` | 四语言 SDK：Java 全能力；TS/Python/Go 真实 RPC 契约实现（链/钱包/交易查询、跨链桥、地址校验、提交走 wallet-service） | **四语言全部可用**（2026-09-01 v2.2.0 补真，36 用例全绿，见 nexus-sdk/README） |
+| `nexus-sdk` | 四语言 SDK：Java 含支付/钱包等客户端；TS/Python/Go 为真实 RPC 契约实现（链/钱包/交易查询、跨链桥、地址校验、提交走 wallet-service） | 查询/签名/提交路径可用；**三语言的 `broadcast()` 指向 core 未注册 RPC，当前不可用**（以 `nexus-sdk/README.md` 为准） |
 | `nexus-rpc-doc` | RPC API 文档 | 参考 |
 
 > **注（2026-08-29 审计核实）**：`nexus-settlement` / `nexus-compliance` / `nexus-analytics` / `nexus-oracle`
@@ -125,11 +129,11 @@ powershell -ExecutionPolicy Bypass -File scripts\dev-pg-down.ps1
 
 ### 区块浏览器（nexus-explorer）
 
-- **状态（2026-10-31 复核）：六个数据面全部真实接入，可容器化部署，K8s/Helm 双路径已落地；仍未做链上实时订阅与图表可视化。**
+- **状态（2026-12-20 复核）：链浏览六个数据面全部真实接入；链头 SSE 已上线（其余页面仍按需轮询），未做图表可视化。K8s/Helm 双路径与商户控制台数据面以 `nexus-explorer/README.md` 为准。**
 - **已具备**：
-  - 页面/路由 9 条，全部消费真实后端端点：区块列表与详情、交易列表与详情、地址（余额/交易数）、
+  - 业务路由 11 条（另有 404 兜底），全部消费真实后端端点：区块列表与详情、交易列表与详情、地址（余额/交易数）、
     **合约列表与详情**（`/contracts`、`/contracts/:addr`）、**跨链交易追踪**（`/crosschain`，含状态筛选）、
-    节点状态（首页页头）、支付编排控制台（`/orchestration`，需商户凭证）。
+    节点状态（首页页头）、支付编排控制台（`/orchestration`）、资金看板（`/fund`）、提现审批台（`/wallet/approvals`）、设置（`/settings`）。
   - 契约纪律：`types/` 与后端字段**逐字对齐且标注来源**，`api/client.ts` 对每个端点声明必需字段
     （缺字段抛契约错误，而非渲染 `undefined`）；路由可达性由 `routes.test.tsx` 守卫（页面不可达即红）。
   - 测试与门禁：页面级测试 + 组件测试 + 构建产物校验（设计令牌注入/工具类生成）+ 对比度校验（WCAG AA）。
@@ -257,7 +261,7 @@ powershell -ExecutionPolicy Bypass -File scripts\dev-pg-down.ps1
 - **Rust `mpc-engine`**：CGGMP21（LFDT-Lockness `cggmp21` 0.6.3，Kudelski 审计）实现**真实 t-of-n 门限 ECDSA**（keygen → aux_info（Paillier）→ sign，产出可被标准 secp256k1 验证的签名）；驱动线程 actor 模型，协议消息经协调器**字节管道**中转（协调器不理解、不落盘、不修改消息，不含任何份额）。
 - **Java MPC 传输层**：`GrpcMpcTransportStub` + `MpcTransportGrpcServer` 实现**真实 gRPC over HTTP/2** 传输，支持 P2P 消息路由。
 - **份额隔离（诚实声明，2026-10-08）**：CGGMP21 路径下各引擎进程独立持有份额（NXC1 信封 AES-256-GCM 加密落盘），signing-service 不持有任何份额；GG20 时代「全部 n 方份额驻留同一进程、协调器可跨方提取任意份额」的缺陷**随该路径代码一并消失**——不再是「访问控制靠单进程信任边界」。
-  **残余诚实声明**：`cggmp-enabled=false`（dev/默认/staging 现状）时没有真实引擎，冷钱包走 FROZEN skeleton 记账（占位份额、非真实签名）；份额的 ZK 范围证明校验未接入 Java 聚合层（`MpcSignatureAggregator` TODO，依赖最终 ECDSA 整体验签兜底）；落盘密钥轮换已带版本化（#604，2026-11-08：`load_cggmp_blob` 按信封文件头版本号选密钥；`MPC_STORAGE_KEY_V{ver}` 优先、缺失回退 `MPC_STORAGE_KEY`；轮换不再假支持）。
+  **残余诚实声明**：`cggmp-enabled=false`（仅 dev/默认档；staging/prod 已按上表显式开启）时没有真实引擎，冷钱包走 FROZEN skeleton 记账（占位份额、非真实签名）；份额的 ZK 范围证明校验未接入 Java 聚合层（`MpcSignatureAggregator` TODO，依赖最终 ECDSA 整体验签兜底）；落盘密钥轮换已带版本化（#604，2026-11-08：`load_cggmp_blob` 按信封文件头版本号选密钥；`MPC_STORAGE_KEY_V{ver}` 优先、缺失回退 `MPC_STORAGE_KEY`；轮换不再假支持）。
 - **编译状态**：已完成编译验证（`mpc-engine/target/release/mpc-engine` 产物存在；README 早期"未编译"声明过时，2026-08-27 核实）。
 - **传输安全**：gRPC mTLS 已实现（MPC-P0-02 修复，use-plaintext 默认 false）。
 

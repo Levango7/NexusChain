@@ -130,6 +130,15 @@ public class DefaultRefundApprovalService implements RefundApprovalService {
         if (!refundPolicy.canRefund(order)) {
             throw new IllegalStateException("order is not eligible for refund: status=" + order.getStatus());
         }
+        String asset = order.getTokenSymbol();
+        if (asset == null || !"NEX".equalsIgnoreCase(asset.trim())) {
+            // The legacy approval path only executes NEX through the on-chain
+            // execution channel. Reject other assets when the request is created
+            // instead of letting an approved request fail only at execution time.
+            throw new IllegalArgumentException(
+                    "legacy refund path only supports NEX on-chain orders; use the orchestrated refund"
+                            + " path for asset " + asset);
+        }
         BigDecimal maxRefund = refundPolicy.getMaxRefundAmount(order);
         if (amount.compareTo(maxRefund) > 0) {
             throw new IllegalArgumentException(
@@ -458,6 +467,14 @@ public class DefaultRefundApprovalService implements RefundApprovalService {
             throw new IllegalStateException(
                     "Payer address is null for order: " + request.getOrderId()
                             + "; refund cannot be sent to an unknown recipient");
+        }
+        String asset = order.getTokenSymbol();
+        if (asset == null || !"NEX".equalsIgnoreCase(asset.trim())) {
+            // This legacy on-chain path only knows how to sign a NEX transfer.
+            // Sending NEX for a USDT/other-asset order would refund the wrong asset.
+            throw new IllegalStateException(
+                    "legacy on-chain refund supports only NEX; order " + request.getOrderId()
+                            + " asset is " + asset + " — use the orchestrated connector refund");
         }
         TransactionRequest txReq = new TransactionRequest(
                 TransactionRequest.Type.REFUND,

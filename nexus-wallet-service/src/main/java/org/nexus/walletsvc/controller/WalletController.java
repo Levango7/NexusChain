@@ -271,6 +271,18 @@ public class WalletController {
     }
 
     /**
+     * 控制台动作队列：PENDING（待审）、APPROVED（待执行）、AWAITING_APPROVAL
+     * （等待签名审批，可 resume）与 EXECUTING（执行中，仅可观察）。
+     * 仅 PENDING 可批准/拒绝；仅 APPROVED/AWAITING_APPROVAL 可执行；EXECUTING
+     * 不得重试（由恢复任务按 marker 安全推进）。
+     */
+    @PreAuthorize("hasAnyRole('" + SecurityRoles.APPROVER + "', '" + SecurityRoles.OPERATOR + "')")
+    @GetMapping("/withdrawal/queue")
+    public List<WithdrawalRequest> listWithdrawalQueue() {
+        return withdrawalApprovalService.listActionable();
+    }
+
+    /**
      * 提现异常只读报告：需要人工核对/推进的提现（不写库）。
      *
      * <p>返回 {@code executedUnverified}（可能已出账）、{@code staleExecuting}

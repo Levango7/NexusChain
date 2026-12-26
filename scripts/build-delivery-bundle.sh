@@ -444,4 +444,17 @@ if [ "$N_SKIP" -gt 0 ]; then
 fi
 echo
 echo "交付方下一步：把本目录整体拷到目标环境 → 按 docs/delivery/offline-install.md 安装"
+
+# An explicitly requested artifact layer must be complete. Previously
+# `--with-jars` / `--with-images` only recorded a skip when nothing was found
+# and still exited 0, so an "offline bundle" could be published without any
+# jar or image tar and look successful.
+if [ "$WITH_JARS" -eq 1 ] && [ "${N_JAR:-0}" -lt 10 ]; then
+  echo "ERROR: --with-jars 要求 10 个服务 jar，实际只收集到 ${N_JAR:-0} 个" >&2
+  exit 3
+fi
+if [ "$WITH_IMAGES" -eq 1 ] && [ "${SAVED:-0}" -ne "${N_IMAGES:-0}" ]; then
+  echo "ERROR: --with-images 要求 ${N_IMAGES:-0} 个镜像 tar，实际只导出 ${SAVED:-0} 个" >&2
+  exit 3
+fi
 exit 0

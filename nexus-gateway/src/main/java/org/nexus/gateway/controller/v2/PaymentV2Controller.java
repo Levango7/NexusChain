@@ -2,6 +2,7 @@ package org.nexus.gateway.controller.v2;
 
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import org.nexus.gateway.OrderService;
 import org.nexus.gateway.apiversion.BatchPaymentRequest;
@@ -10,6 +11,7 @@ import org.nexus.gateway.apiversion.V2ErrorCode;
 import org.nexus.gateway.apiversion.V2ErrorResponse;
 import org.nexus.gateway.dto.CreateOrderRequest;
 import org.nexus.gateway.model.PaymentOrder;
+import org.nexus.gateway.security.MerchantOwnershipGuard;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
@@ -41,9 +43,12 @@ public class PaymentV2Controller {
     private static final Logger log = LoggerFactory.getLogger(PaymentV2Controller.class);
 
     private final OrderService orderService;
+    private final MerchantOwnershipGuard ownershipGuard;
 
-    public PaymentV2Controller(OrderService orderService) {
+    public PaymentV2Controller(OrderService orderService,
+                               MerchantOwnershipGuard ownershipGuard) {
         this.orderService = orderService;
+        this.ownershipGuard = ownershipGuard;
     }
 
     /**
@@ -62,7 +67,13 @@ public class PaymentV2Controller {
      */
     @Operation(summary = "Batch create payments (v2)")
     @PostMapping("/batch")
-    public ResponseEntity<Object> batchCreate(@Valid @RequestBody BatchPaymentRequest request) {
+    public ResponseEntity<Object> batchCreate(@Valid @RequestBody BatchPaymentRequest request,
+                                              HttpServletRequest httpRequest) {
+        // P0 租户边界（2026-12-20 审计修复）：批量入口与单笔建单一样，
+        // merchantId 只能来自 API Key 认证上下文。此前这里把请求体的
+        // merchantId 原样交给 OrderService，任何已认证商户都能替其它商户建单
+        // 并引用其结算地址。忽略请求体值，保持旧客户端可继续发送该字段。
+        Long callerMerchantId = ownershipGuard.requireMerchantId(httpRequest);
         List<BatchPaymentRequest.PaymentItem> items = request.getPayments();
         BatchPaymentRequest.FailureStrategy strategy = request.getOnFailure();
         if (strategy == null) {
@@ -77,7 +88,7 @@ public class PaymentV2Controller {
         // 触发回滚，由 GlobalExceptionHandlerV2 转 422。
         List<CreateOrderRequest> reqs = new ArrayList<>();
         for (BatchPaymentRequest.PaymentItem item : items) {
-            reqs.add(toItemRequest(item));
+            reqs.add(toItemRequest(item, callerMerchantId));
         }
         boolean allOrNothing = strategy == BatchPaymentRequest.FailureStrategy.ALL_OR_NOTHING;
         OrderService.BatchCreateResult result = orderService.batchCreate(reqs, allOrNothing);
@@ -105,9 +116,10 @@ public class PaymentV2Controller {
         return ResponseEntity.status(HttpStatus.MULTI_STATUS).body(body);
     }
 
-    private CreateOrderRequest toItemRequest(BatchPaymentRequest.PaymentItem item) {
+    private CreateOrderRequest toItemRequest(BatchPaymentRequest.PaymentItem item,
+                                             Long callerMerchantId) {
         CreateOrderRequest req = new CreateOrderRequest();
-        req.setMerchantId(String.valueOf(item.getMerchantId()));
+        req.setMerchantId(String.valueOf(callerMerchantId));
         req.setAmount(item.getAmount());
         req.setTokenSymbol(item.getTokenSymbol() != null ? item.getTokenSymbol() : "NEX");
         req.setDescription(item.getDescription());

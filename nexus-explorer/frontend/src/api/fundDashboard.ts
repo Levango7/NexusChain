@@ -17,7 +17,10 @@
 
 import { authenticatedRequest } from "./client";
 
-/** 资金概览（`fundOverview`）。金额字段后端用 BigDecimal，序列化为 JSON number。 */
+/**
+ * 资金概览（`fundOverview`）。金额字段后端用 BigDecimal 计算，
+ * API 以十进制字符串返回，避免浏览器 JSON number 的精度损失。
+ */
 export interface FundOverviewDto {
   balance?: unknown;
   frozen?: unknown;

@@ -27,7 +27,7 @@ test("XSS 载荷只按文本渲染，不创建元素也不执行标记", async (
     "Access-Control-Allow-Headers": "*",
   };
   await page.addInitScript(() => Object.assign(window, { __xssExecuted: false }));
-  await page.route("http://localhost:8080/api/v1/fund-dashboard", async (route) => {
+  await page.route("**/api/merchant/fund-dashboard", async (route) => {
     if (route.request().method() === "OPTIONS") {
       await route.fulfill({ status: 200, headers: corsHeaders, body: "" });
       return;

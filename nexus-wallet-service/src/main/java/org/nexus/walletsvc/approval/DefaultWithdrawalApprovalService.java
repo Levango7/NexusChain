@@ -1429,6 +1429,26 @@ public class DefaultWithdrawalApprovalService implements WithdrawalApprovalServi
                 .collect(Collectors.toList());
     }
 
+    /**
+     * 列出控制台动作队列：PENDING、APPROVED、AWAITING_APPROVAL、EXECUTING，最新优先。
+     *
+     * <p>只查 {@code /withdrawal/pending} 会在批准后立刻从列表消失，导致 UI 找不到
+     * 执行入口；动作队列把这些中间态一并暴露出来，供控制台只读展示。</p>
+     */
+    @Override
+    public List<WithdrawalRequest> listActionable() {
+        List<WithdrawalRequestEntity> entities = withdrawalRequestRepository
+                .findByStatusInOrderByCreatedAtDesc(List.of(
+                        WithdrawalRequest.WithdrawalStatus.PENDING,
+                        WithdrawalRequest.WithdrawalStatus.APPROVED,
+                        WithdrawalRequest.WithdrawalStatus.AWAITING_APPROVAL,
+                        WithdrawalRequest.WithdrawalStatus.EXECUTING));
+        return entities.stream()
+                .map(entity -> WithdrawalRequestMapper.toDto(
+                        entity, withdrawalApproverRepository.findByRequestId(entity.getRequestId())))
+                .collect(Collectors.toList());
+    }
+
     /** 写审计（旁路：WalletAuditService 自身已吞异常，这里再兜一层，确保主流程不受影响）。 */
     private void audit(String action, WithdrawalRequestEntity entity, String detail) {
         if (walletAuditService == null || entity == null) {

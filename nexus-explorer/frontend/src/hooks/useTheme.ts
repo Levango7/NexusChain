@@ -26,7 +26,12 @@ function resolveInitialTheme(): Theme {
   if (typeof window === "undefined") {
     return "dark";
   }
-  const stored = window.localStorage.getItem(STORAGE_KEY);
+  let stored: string | null = null;
+  try {
+    stored = window.localStorage.getItem(STORAGE_KEY);
+  } catch {
+    // localStorage 禁用（隐私模式等）时退回系统偏好，不阻断首屏。
+  }
   if (stored === "dark" || stored === "light") {
     return stored;
   }
@@ -45,6 +50,16 @@ function applyTheme(theme: Theme): void {
     // 移除属性回归 :root 暗色默认
     delete document.documentElement.dataset.theme;
   }
+}
+
+/**
+ * 应用首屏主题。必须在 React 渲染前调用，否则直接打开/刷新 /、/fund 等
+ * 非设置页时 data-theme 尚未设置，会先以默认暗色渲染（已保存的亮色丢失）。
+ */
+export function initializeTheme(): Theme {
+  const theme = resolveInitialTheme();
+  applyTheme(theme);
+  return theme;
 }
 
 export function useTheme(): {

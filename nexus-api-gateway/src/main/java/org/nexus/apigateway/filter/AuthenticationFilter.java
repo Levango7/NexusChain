@@ -2,12 +2,14 @@ package org.nexus.apigateway.filter;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.cloud.gateway.filter.GatewayFilterChain;
 import org.springframework.cloud.gateway.filter.GlobalFilter;
 import org.springframework.core.Ordered;
 import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.core.io.buffer.DataBufferUtils;
+import org.springframework.data.redis.core.ReactiveStringRedisTemplate;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.server.reactive.ServerHttpRequest;
@@ -21,6 +23,7 @@ import reactor.core.publisher.Mono;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -110,8 +113,18 @@ public class AuthenticationFilter implements GlobalFilter, Ordered {
     /** HMAC 算法名。 */
     private static final String HMAC_ALGORITHM = "HmacSHA256";
 
-    /** 放行路径前缀（不鉴权）。 */
-    private static final List<String> WHITELIST_PREFIXES = List.of("/actuator/");
+    /** 放行路径前缀（不鉴权；下游控制器自行验签/校验）。 */
+    private static final List<String> WHITELIST_PREFIXES = List.of(
+            "/actuator/",
+            "/api/v1/callbacks/",
+            "/api/v1/checkout/",
+            "/api/v1/webhooks/"
+    );
+    /** 放行路径（精确匹配）。 */
+    private static final List<String> WHITELIST_EXACT = List.of(
+            "/api/v1/qr/parse",
+            "/api/v1/qr/pay"
+    );
 
     /** 鉴权开关。 */
     @Value("${nexus.api-gateway.auth.enabled:true}")
@@ -146,10 +159,32 @@ public class AuthenticationFilter implements GlobalFilter, Ordered {
     private boolean signatureLegacyEnabled;
 
     /**
+     * Comma-separated path prefixes whose downstream already authenticates the
+     * caller (nexus-gateway verifies the same merchant API key/HMAC with its
+     * own shared signing secret). The edge must not demand a second,
+     * incompatible HMAC layer for these paths. Empty by default; prod enables
+     * the gateway-managed prefixes explicitly.
+     */
+    @Value("${nexus.api-gateway.auth.delegated-prefixes:}")
+    private String delegatedPrefixesConfig;
+
+    /**
      * Nonce -> expiry(ms)。已过期的 entry 惰性驱逐。
      * <p>单实例 MVP 使用内存 Map；多实例部署需替换为 Redis SET NX + TTL 共享存储。</p>
      */
     private final Map<String, Long> seenNonces = new ConcurrentHashMap<>();
+
+    /**
+     * Optional shared nonce store (Reactive Redis SET NX + TTL). In Spring runtime
+     * this bean exists in api-gateway because RateLimitFilter also requires it;
+     * unit tests without Redis keep the local ConcurrentHashMap path.
+     */
+    private ReactiveStringRedisTemplate redisTemplate;
+
+    @Autowired(required = false)
+    public void setRedisTemplate(ReactiveStringRedisTemplate redisTemplate) {
+        this.redisTemplate = redisTemplate;
+    }
 
     @Override
     public Mono<Void> filter(ServerWebExchange exchange, GatewayFilterChain chain) {
@@ -158,7 +193,7 @@ public class AuthenticationFilter implements GlobalFilter, Ordered {
         String method = request.getMethod().name();
 
         // 放行：Actuator 端点
-        if (isWhitelisted(path)) {
+        if (isWhitelisted(path) || isDelegated(path)) {
             return chain.filter(exchange);
         }
         // 放行：CORS 预检
@@ -223,15 +258,43 @@ public class AuthenticationFilter implements GlobalFilter, Ordered {
                     log.warn("鉴权失败：缺少 nonce 头，path={}, method={}", path, method);
                     return reject(exchange, "missing nonce");
                 }
-                long expiry = now + replayWindowMs;
-                Long previous = seenNonces.put(nonce, expiry);
-                if (previous != null && previous > now) {
-                    log.warn("鉴权失败：nonce 重放，nonce={}, path={}", nonce, path);
-                    return reject(exchange, "replayed nonce");
-                }
-                evictExpiredNonces(now);
+                return checkNonce(nonce, now).flatMap(accepted -> {
+                    if (!accepted) {
+                        log.warn("鉴权失败：nonce 重放，nonce={}, path={}", nonce, path);
+                        return reject(exchange, "replayed nonce");
+                    }
+                    return forward(exchange, cached, chain, apiKey, false);
+                });
             }
 
+            return forward(exchange, cached, chain, apiKey, true);
+        });
+    }
+
+    /**
+     * Shared Redis nonce check: SET NX with the replay TTL is atomic across
+     * replicas. If Redis is configured but unavailable, fail closed rather than
+     * silently falling back to per-instance memory (which reopens cross-pod replay).
+     */
+    private Mono<Boolean> checkNonce(String nonce, long now) {
+        if (redisTemplate != null) {
+            return redisTemplate.opsForValue()
+                    .setIfAbsent("nexus:apigateway:nonce:" + nonce, "1", Duration.ofMillis(replayWindowMs))
+                    .map(Boolean::booleanValue)
+                    .onErrorResume(e -> {
+                        log.error("Redis nonce store unavailable; rejecting request (fail-closed): {}",
+                                e.getMessage());
+                        return Mono.just(false);
+                    });
+        }
+        long expiry = now + replayWindowMs;
+        Long previous = seenNonces.put(nonce, expiry);
+        evictExpiredNonces(now);
+        return Mono.just(previous == null || previous <= now);
+    }
+
+    private Mono<Void> forward(ServerWebExchange exchange, CachedBody cached,
+                               GatewayFilterChain chain, String apiKey, boolean legacy) {
             // 鉴权通过：将 API Key 写入下游请求头，便于下游服务审计
             ServerHttpRequest mutated = cached.decorate(HEADER_API_KEY, apiKey);
             ServerWebExchange mutatedExchange = exchange.mutate().request(mutated).build();
@@ -240,7 +303,6 @@ public class AuthenticationFilter implements GlobalFilter, Ordered {
                 mutatedExchange.getResponse().getHeaders().add(HEADER_DEPRECATED, "true");
             }
             return chain.filter(mutatedExchange);
-        });
     }
 
     /**
@@ -254,8 +316,25 @@ public class AuthenticationFilter implements GlobalFilter, Ordered {
 
     /** 判断路径是否在白名单中。 */
     private boolean isWhitelisted(String path) {
+        if (WHITELIST_EXACT.contains(path)) {
+            return true;
+        }
         for (String prefix : WHITELIST_PREFIXES) {
             if (path.startsWith(prefix)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Edge delegates authentication to the downstream service for configured prefixes. */
+    private boolean isDelegated(String path) {
+        if (!StringUtils.hasText(delegatedPrefixesConfig)) {
+            return false;
+        }
+        for (String prefix : delegatedPrefixesConfig.split(",")) {
+            String trimmed = prefix.trim();
+            if (!trimmed.isEmpty() && path.startsWith(trimmed)) {
                 return true;
             }
         }

@@ -217,10 +217,12 @@ if want ddl-auto-gate; then
 fi
 
 if want license-policy; then
-  if [ -f Cargo.lock ]; then
+  # Cargo.lock 在子工程中（mpc-engine / zk-groth16-service），仓库根没有；
+  # check-license-policy.py 自己按 git 文件发现所有 lock，不能被根路径预判误 SKIP。
+  if [ -f Cargo.lock ] || [ -f mpc-engine/Cargo.lock ] || [ -f zk-groth16-service/Cargo.lock ]; then
     run license-policy "Rust 依赖许可策略" $PY scripts/check-license-policy.py
   else
-    skip license-policy "Rust 依赖许可策略" "无 Cargo.lock（未取 Rust 子工程）"
+    skip license-policy "Rust 依赖许可策略" "未找到 Cargo.lock（未取 Rust 子工程）"
   fi
 fi
 
