@@ -61,27 +61,44 @@ def run_gh(args, check=False):
     return result.returncode, result.stdout.strip(), result.stderr.strip()
 
 
+def _issue_in_dedup_scope(issue):
+    """去重集合口径：open，或 closed-as-NOT_PLANNED。
+
+    closed-as-COMPLETED 明确不纳入：修复后若复现必须重新建单，不能被旧单吞掉。
+    """
+    state = str(issue.get("state") or "").upper()
+    state_reason = str(issue.get("stateReason") or "").upper()
+    return state == "OPEN" or (state == "CLOSED" and state_reason == "NOT_PLANNED")
+
+
 def list_existing_issues(repo, label):
-    """列出带有指定 label 的现有 open issue，返回 [{number,title,body}]。"""
+    """列出指定 label 下纳入去重范围的 issue，返回 [{number,title,body,state,stateReason}]。
+
+    2026-12-27（upstream-watch 去重治本）：原实现只列 `--state open`，上游观测
+    issue 以 NOT_PLANNED 关闭后，下一轮 weekly 扫描会把同一批 CVE 全部重建
+    （2026-12-21 实测 22 条 tar + 1 busybox）。改为 `--state all` 后在本地过滤，
+    只保留 OPEN 与 CLOSED/NOT_PLANNED；CLOSED/COMPLETED 仍不参与去重。
+    """
     rc, out, err = run_gh([
         "issue", "list",
         "--repo", repo,
         "--label", label,
-        "--state", "open",
-        "--limit", "200",
-        "--json", "number,title,body",
+        "--state", "all",
+        "--limit", "500",
+        "--json", "number,title,body,state,stateReason",
     ])
     if rc != 0:
         print(f"[WARN] 无法列出现有 issue（gh CLI 可能未认证）: {err}", file=sys.stderr)
         return []
     try:
-        return json.loads(out) if out else []
+        loaded = json.loads(out) if out else []
     except json.JSONDecodeError:
         return []
+    return [issue for issue in loaded if _issue_in_dedup_scope(issue)]
 
 
 def cve_has_open_issue(cve, existing):
-    """CVE 子串级去重：任何 open issue 的标题**或正文**含该 CVE 即视为已开。
+    """CVE 子串级去重：existing（已过滤为 open/not-planned）的标题或正文含该 CVE 即视为已跟踪。
 
     2026-11-06（发布后 digest 扫描）：此前只匹配标题，会漏掉人工维护的汇总型
     issue（上游观测的 #495 正文列了 node:24-alpine 的 6 个 CVE，标题里没有编号），
@@ -390,7 +407,7 @@ def main():
     # 列出现有 issue 用于去重
     if not args.dry_run:
         existing = list_existing_issues(args.repo, args.label)
-        print(f"[INFO] 现有 {len(existing)} 个 open security-triage issue")
+        print(f"[INFO] 现有 {len(existing)} 个 open/not-planned security-triage issue")
     else:
         existing = []
         print("[INFO] --dry-run 模式：不实际创建 issue")
