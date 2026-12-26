@@ -3,14 +3,15 @@
 
 设计原则：
   · 用外部手段（Python 标准库 + 系统 git/node）验证，不调用包内 doctor.sh / acceptance-e2e.sh；
-  · 覆盖 6 个维度：完整性、jar 结构、manifest 自洽、配置一致性、签名工具 fail-closed、认证材料；
+  · 覆盖 7 个维度：完整性、jar 结构、manifest 自洽、配置一致性、签名工具 fail-closed、认证材料、
+    CVE 证据覆盖（仅当 manifest.sbom.enabled=true，即打包时请求 --with-sbom）；
   · 退出码：0 = 全部通过；1 = 有 FAIL；2 = 参数/输入不可读。
 
 用法:
   python scripts/verify-delivery-bundle.py <bundle-dir> [--repo <git-repo>] [--node <node-bin>]
 
   --repo  传入仓库路径时启用 V3 的 git 可达性检查（git cat-file / merge-base --is-ancestor）；
-          不传则 V3 只做 manifest 字段自洽检查并标注 SKIP。
+          不传则 V3 跳过可达性检查并标注 SKIP。manifest.gitSha 为空时无论是否传 --repo 都 FAIL。
   --node  签名工具所在 node 运行时，默认 "node"。V5 还要求 <repo>/scripts/sign-error/validate-sign-error.js 存在。
 """
 from __future__ import annotations
@@ -121,7 +122,8 @@ def v3_manifest(bundle: str, repo: str | None):
     if not os.path.isfile(mf):
         record('V3 manifest', FAIL, 'manifest.json 缺失'); return
     try:
-        m = json.load(open(mf, encoding='utf-8'))
+        with open(mf, encoding='utf-8') as fh:
+            m = json.load(fh)
     except Exception as e:
         record('V3 manifest', FAIL, f'不可解析: {e}'); return
     problems = []
@@ -133,8 +135,11 @@ def v3_manifest(bundle: str, repo: str | None):
     if len(lock) != len(imgs):
         problems.append(f'images.lock={len(lock)} 但 images={len(imgs)}')
 
-    sha = m.get('gitSha', '')
-    if repo:
+    sha = str(m.get('gitSha', '') or '').strip()
+    if not sha:
+        record('V3 gitSha', FAIL, 'manifest.gitSha 为空')
+        problems.append('gitSha 为空（manifest 必须声明构建来源提交）')
+    elif repo:
         def git(*args):
             r = subprocess.run(['git', '-C', repo] + list(args), capture_output=True, text=True)
             return r.returncode, r.stdout.strip(), r.stderr.strip()
@@ -283,6 +288,55 @@ def v6_attestation(bundle: str):
            f'{len(found)} 个签名/SBOM/provenance 文件' + (f': {found[:5]}' if found else '（缺口未补）'))
 
 
+def v7_evidence(bundle: str):
+    """V7: 声明 sbom.enabled 时，CVE 证据必须存在且覆盖 manifest 声明的全部镜像。"""
+    try:
+        with open(os.path.join(bundle, 'manifest.json'), encoding='utf-8') as fh:
+            manifest = json.load(fh)
+    except Exception as e:
+        record('V7 CVE evidence', FAIL, f'manifest.json 不可读，无法核对 CVE 覆盖率: {e}')
+        return
+    sbom = manifest.get('sbom') if isinstance(manifest, dict) else None
+    if not isinstance(sbom, dict) or sbom.get('enabled') is not True:
+        record('V7 CVE evidence', SKIP,
+               'manifest.sbom.enabled 不是 true（未请求 --with-sbom，CVE 证据非必需）')
+        return
+    image_count = len(manifest.get('images', []))
+
+    cdir = os.path.join(bundle, 'evidence', 'cve')
+    if not os.path.isdir(cdir):
+        record('V7 CVE evidence', FAIL, 'evidence/cve 缺失')
+        return
+    summary_path = os.path.join(cdir, 'cve-summary.json')
+    if not os.path.isfile(summary_path):
+        record('V7 CVE evidence', FAIL, 'evidence/cve/cve-summary.json 缺失')
+        return
+    try:
+        with open(summary_path, encoding='utf-8') as fh:
+            summary = json.load(fh)
+    except Exception as e:
+        record('V7 CVE evidence', FAIL, f'cve-summary.json 不可解析: {e}')
+        return
+    problems = []
+    summary_images = summary.get('images') if isinstance(summary, dict) else None
+    reports = [n for n in os.listdir(cdir)
+               if n.startswith('image-') and n.endswith('.json')]
+    if not isinstance(summary_images, dict) or not summary_images:
+        problems.append('cve-summary.json 缺 images')
+    else:
+        if len(summary_images) < image_count:
+            problems.append(f'summary images={len(summary_images)} < manifest images={image_count}')
+    if len(reports) < image_count:
+        problems.append(f'逐镜像报告={len(reports)} < manifest images={image_count}')
+    empty = [n for n in reports if os.path.getsize(os.path.join(cdir, n)) == 0]
+    if empty:
+        problems.append(f'占位空报告={len(empty)}')
+
+    detail = (f'缺口: {"; ".join(problems)}' if problems else
+              f'{len(reports)} 份逐镜像报告 / {len(summary_images)} 个 summary 条目覆盖 {image_count} 个镜像')
+    record('V7 CVE evidence', FAIL if problems else PASS, detail)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('bundle', help='交付包目录')
@@ -301,6 +355,7 @@ def main():
     v4_config(bundle)
     v5_sign_tool(args.repo, args.node)
     v6_attestation(bundle)
+    v7_evidence(bundle)
 
     fails = [r for r in results if r[1] == FAIL]
     print(f'\n汇总: {len(results)} 项，FAIL={len(fails)}')
