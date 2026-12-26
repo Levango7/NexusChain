@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import request from "supertest";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -11,11 +12,15 @@ import { afterEach, describe, expect, it, vi } from "vitest";
  * fail-closed / 服务端签名行为保持不变。</p>
  */
 
+// 运行时随机生成测试密钥，避免把高熵凭据字面量写进仓库触发 Gitleaks。
+const TEST_SIGNING_SECRET = randomBytes(24).toString("hex");
+const TEST_MERCHANT_SECRET = randomBytes(16).toString("hex");
+
 const BASE_ENV: Record<string, string | undefined> = {
   NODE_ENV: "test",
   NEXUS_RPC_URL: "http://127.0.0.1:1/rpc",
   NEXUS_GATEWAY_URL: "http://gateway.test",
-  NEXUS_REQUEST_SIGNING_SECRET: "bff-test-signing-secret-0123456789",
+  NEXUS_REQUEST_SIGNING_SECRET: TEST_SIGNING_SECRET,
 };
 
 /** 设置环境变量后重新加载生产 app（配置在模块加载时读取）。 */
@@ -71,7 +76,7 @@ describe("BFF HTTP：商户控制台只读代理（生产入口 index.ts）", ()
     const res = await request(app)
       .get("/api/merchant/payments")
       .set("X-NexusChain-ApiKey", "cpk_test_merchant")
-      .set("X-NexusChain-ApiSecret", "merchant-secret-0123456789");
+      .set("X-NexusChain-ApiSecret", TEST_MERCHANT_SECRET);
     expect(res.status).toBe(503);
     expect(res.body.error).toContain("not configured");
   });
@@ -99,7 +104,7 @@ describe("BFF HTTP：商户控制台只读代理（生产入口 index.ts）", ()
     const res = await request(app)
       .get("/api/merchant/payments?limit=20")
       .set("X-NexusChain-ApiKey", "cpk_test_merchant")
-      .set("X-NexusChain-ApiSecret", "merchant-secret-0123456789");
+      .set("X-NexusChain-ApiSecret", TEST_MERCHANT_SECRET);
 
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ items: [{ id: "pay-1" }] });
@@ -132,7 +137,7 @@ describe("BFF HTTP：商户控制台只读代理（生产入口 index.ts）", ()
       const res = await request(app)
         .get(`/api/merchant/${route}`)
         .set("X-NexusChain-ApiKey", "cpk_test_merchant")
-        .set("X-NexusChain-ApiSecret", "merchant-secret-0123456789");
+        .set("X-NexusChain-ApiSecret", TEST_MERCHANT_SECRET);
       expect(res.status, route).toBe(200);
     }
     expect(fn).toHaveBeenCalled();
@@ -143,7 +148,7 @@ describe("BFF HTTP：商户控制台只读代理（生产入口 index.ts）", ()
     const res = await request(app)
       .get("/api/merchant/anything-else")
       .set("X-NexusChain-ApiKey", "cpk_test_merchant")
-      .set("X-NexusChain-ApiSecret", "merchant-secret-0123456789");
+      .set("X-NexusChain-ApiSecret", TEST_MERCHANT_SECRET);
     expect(res.status).toBe(404);
   });
 });
