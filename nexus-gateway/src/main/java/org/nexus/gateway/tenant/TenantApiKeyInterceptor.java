@@ -70,7 +70,8 @@ public class TenantApiKeyInterceptor implements HandlerInterceptor {
         }
         String apiKey = request.getHeader(TENANT_API_KEY_HEADER);
         if (apiKey == null || apiKey.isEmpty()) {
-            // 严格模式（生产 profile 默认开启）：fail-closed，缺头即拒绝。
+            // 严格模式（需运维显式开启 NEX_TENANT_REQUIRE_API_KEY=true；
+            // 生产 profile 当前仍默认 false，见 application-prod.yml）：fail-closed，缺头即拒绝。
             // 兼容模式（默认）：放行以支持渐进式迁移到多租户，
             // 仅当请求显式携带 X-Tenant-Api-Key 时才验证并填充 TenantContext。
             if (requireTenantApiKey) {
