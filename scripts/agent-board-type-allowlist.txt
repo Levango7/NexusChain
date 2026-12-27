@@ -1,0 +1,6 @@
+# 留言板 type 的显式登记表（scripts/check-agent-board-inbox.py 读取）。
+# 官方六种始终允许：通知 | 请求 | 认领 | 指派 | 裁决 | 交接。
+# 一行一个额外 type；空行和 # 后的说明忽略。
+#
+# 新增类型是一次契约变更：必须先说明六种官方类型为什么不够，再在此登记；
+# 历史遗留 type 由 scripts/agent-board-baseline.txt 一次性 grandfather，不得回改旧留言。

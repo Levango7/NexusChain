@@ -20,6 +20,7 @@
     A. 阻断（exit 1）
        A1 结构性错误：无 front-matter / id 与文件名不符 / id 重复 /
           缺 id|owner|to|type|priority|created / created 不可解析或晚于当前时刻 /
+          `type` 不在官方六种或 `scripts/agent-board-type-allowlist.txt` 的显式登记中 /
           `ack_required` 非布尔 / `ack_required: true` 但缺 `expires` 或不可解析 /
           `expires` 早于 `created`
        A2 逾期未签收：`ack_required: true` 且 `status: open` 且 `priority` ∈ {P0,P1}
@@ -71,6 +72,8 @@ REQUIRED_FIELDS = ('id', 'owner', 'to', 'type', 'priority', 'created')
 BLOCKING_PRIORITIES = ('P0', 'P1')
 AGENT_LANES = ('nex', 'zcode', 'qoder CN', 'TRAE 宝', 'eng-review', 'codearts agent',
                'orchestrator')
+OFFICIAL_TYPES = ('通知', '请求', '认领', '指派', '裁决', '交接')
+TYPE_ALLOWLIST_PATH = os.path.join(REPO_ROOT, 'scripts', 'agent-board-type-allowlist.txt')
 
 
 def to_set_of(raw):
@@ -152,8 +155,9 @@ def board_refs_of(refs) -> list[str]:
     return out
 
 
-def scan(board_dir: str, now: dt.datetime):
+def scan(board_dir: str, now: dt.datetime, allowed_types=None):
     """返回 (errors, warnings, inbox, stats)。errors/warnings 为 (kind, id, msg)。"""
+    allowed = set(OFFICIAL_TYPES) | set(allowed_types or ())
     files = sorted(f for f in glob.glob(os.path.join(board_dir, '*.md'))
                    if os.path.basename(f) != 'README.md')
     errors: list[tuple[str, str, str]] = []
@@ -177,6 +181,12 @@ def scan(board_dir: str, now: dt.datetime):
         for field in REQUIRED_FIELDS:
             if not fields.get(field):
                 errors.append(('missing-field', _id, '缺必填字段 `%s`（文件 %s.md）' % (field, stem)))
+        declared_type = clean(fields.get('type', ''))
+        if declared_type and declared_type not in allowed:
+            errors.append(('unknown-type', _id,
+                           'type `%s` 不在板面词表（%s）；请改用官方类型，或先在 '
+                           'scripts/agent-board-type-allowlist.txt 显式登记并说明用途'
+                           % (declared_type, '|'.join(OFFICIAL_TYPES))))
         if fields.get('id') and clean(fields['id']) != stem:
             errors.append(('id-mismatch', _id, 'id `%s` 与文件名 `%s` 不符' % (clean(fields['id']), stem)))
         created = None
@@ -278,6 +288,18 @@ def load_baseline() -> set[str]:
                 if line.strip() and not line.startswith('#')}
 
 
+def load_type_allowlist() -> set[str]:
+    """已登记的额外 type（官方六种始终允许）。"""
+    allowed = set(OFFICIAL_TYPES)
+    if os.path.exists(TYPE_ALLOWLIST_PATH):
+        with io.open(TYPE_ALLOWLIST_PATH, encoding='utf-8') as fh:
+            for line in fh:
+                value = line.split('#', 1)[0].strip()
+                if value:
+                    allowed.add(value)
+    return allowed
+
+
 def write_baseline(keys) -> None:
     header = [
         '# 留言板历史结构性缺口基线（scripts/check-agent-board-inbox.py）',
@@ -285,6 +307,8 @@ def write_baseline(keys) -> None:
         '# 这些条目是**门禁上线之前**已存在的留言缺项。按 §2.2「整篇不可变」，',
         '# 不能回头改别人投出的留言，所以先记账、只要求不再增长。',
         '# 基线只应收缩；补齐后运行 --update-baseline 重写。',
+        '# 2026-12-26 type 词表断言上线：历史非官方 type 一次性纳入基线；',
+        '# 今后新增 type 必须改词表或显式登记，不得扩基线。',
         '#',
         '# 记录格式：kind|id',
     ]
@@ -379,10 +403,16 @@ def selftest() -> int:
         ('T14 收件方混合车道+非车道 ⇒ 仍红', 1, {
             '20261031-1600-p.md': item('owner-1', '请求', 'P1', expires=now - hour,
                                        ack_required=True, to='[ops, nex]')}),
+        ('T15 未登记 type ⇒ 红', 1, {
+            '20261031-1700-q.md': item('owner-1', '进度', 'P2')}),
+        ('T16 显式登记 type ⇒ 绿', 0, {
+            '20261031-1800-r.md': item('owner-1', '进度', 'P2')}, {'进度'}),
     ]
 
     failures = 0
-    for name, expect_rc, items in cases:
+    for case in cases:
+        name, expect_rc, items = case[:3]
+        allowed_types = case[3] if len(case) > 3 else None
         with tempfile.TemporaryDirectory() as tmp:
             board = os.path.join(tmp, 'agent-board')
             os.mkdir(board)
@@ -393,7 +423,7 @@ def selftest() -> int:
                         fh.write('没有 front-matter 的正文' + LF)
                 else:
                     write_file(target, fname, spec)
-            errors, _warnings, _inbox, _stats = scan(board, now)
+            errors, _warnings, _inbox, _stats = scan(board, now, allowed_types)
             got = 1 if errors else 0
             flag = 'PASS' if got == expect_rc else 'FAIL'
             if got != expect_rc:
@@ -420,7 +450,7 @@ def main() -> int:
         return 2
 
     now = dt.datetime.now(dt.timezone.utc)
-    errors, warnings, inbox, stats = scan(args.board_dir, now)
+    errors, warnings, inbox, stats = scan(args.board_dir, now, load_type_allowlist())
     baseline = load_baseline()
     keys = {'%s|%s' % (kind, item_id) for kind, item_id, _ in errors}
     new_structural = sorted(k for k in keys if k not in baseline and k.split('|')[0] != 'overdue-unacked')

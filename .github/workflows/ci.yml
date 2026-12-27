@@ -227,6 +227,9 @@ jobs:
           python scripts/check-agent-board-inbox.py --selftest
           python scripts/check-agent-board-inbox.py --summary "$GITHUB_STEP_SUMMARY"
 
+      - name: 交付校验器缺口回归（空 gitSha / CVE 证据覆盖）
+        run: python scripts/test_verify_delivery_bundle.py
+
 
       # ============================================================
       # Trivy 门禁脚本单测（2026-11-24 新增；回归保护前移到 required 路径）
