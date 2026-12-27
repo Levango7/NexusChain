@@ -263,6 +263,19 @@ for f in .env.prod.example docker-compose.prod.yml prometheus.yml; do
   [ -f "$ROOT/$f" ] && cp "$ROOT/$f" "$OUT/$f" 2>/dev/null
 done
 
+# docs/delivery：离线安装 SOP 与验收清单必须随包。
+# 2026-12-26 跨线评估实证：脚本结尾提示客户按 docs/delivery/offline-install.md 安装，
+# 但旧流程从未复制该文件，包内根本没有这条路径；验收清单同理。
+N_DOCS=0
+for f in docs/delivery/offline-install.md docs/delivery/acceptance-checklist.md; do
+  if [ -f "$ROOT/$f" ] && mkdir -p "$OUT/$(dirname "$f")" 2>/dev/null && cp "$ROOT/$f" "$OUT/$f" 2>/dev/null; then
+    N_DOCS=$((N_DOCS + 1))
+  else
+    skip "$f 缺失或复制失败 ⇒ 交付包文档不完整"
+  fi
+done
+echo "docs: 随包交付文档 $N_DOCS 份"
+
 # version.properties：scripts/prod_prepare.py 的 release_tag() 据此推导 NEX_IMAGE_TAG；
 # 包内缺它时 prod-prepare 报「缺少版本文件」（2026-12-25 v6 包冷加载实测暴露）。
 VERSION_PROPS="nexus-core/nexus-core/src/main/resources/version.properties"
@@ -419,7 +432,7 @@ MANIFEST="$OUT/manifest.json"
   done < "$IMAGES_FILE"
   printf '\n  ],\n'
   printf '  "imageCount": %s,\n' "$N_IMAGES"
-  printf '  "contains": ["charts", "scripts", "evidence", "images.lock", "dependencies.lock", "manifest.json", "SHA256SUMS", "helm-render.yaml"],\n'
+  printf '  "contains": ["charts", "scripts", "docs", "evidence", "images.lock", "dependencies.lock", "manifest.json", "SHA256SUMS", "helm-render.yaml"],\n'
   printf '  "skips": [\n'
   first=1
   printf '%b' "$SKIPS" | while IFS= read -r line; do
@@ -443,7 +456,7 @@ if [ "$N_SKIP" -gt 0 ]; then
   printf '%b' "$SKIPS" | sed 's/^/  /'
 fi
 echo
-echo "交付方下一步：把本目录整体拷到目标环境 → 按 docs/delivery/offline-install.md 安装"
+echo "交付方下一步：把本目录整体拷到目标环境 → 按包内 docs/delivery/offline-install.md 安装"
 
 # An explicitly requested artifact layer must be complete. Previously
 # `--with-jars` / `--with-images` only recorded a skip when nothing was found

@@ -31,8 +31,9 @@ delivery-bundle-<时间戳>/
 ├── jars/                           # 预构建 jar（--with-jars）——裸进程路径，**不需源码与 Gradle**（10 个：gateway/core(-all)/signing/wallet/bridge/api-gateway/settlement/analytics/compliance/oracle）
 ├── scripts/                        # 全量自检/验收/演练/纳管入口（数量以生成回执为准）——交付方拿到包即可自证
 ├── evidence/                       # LICENSE/NOTICE + .trivyignore + 安全基线 + 依赖清单 + SBOM + 逐镜像 CVE
+├── docs/delivery/                  # 离线安装 SOP（offline-install.md）与验收清单（acceptance-checklist.md）
 ├── images/*.tar                    # 镜像 tar（仅 --with-images 且本地已有镜像）
-├── .env.prod.example               # 29 个变量模板（含 NEX_IMAGE_REGISTRY/NEX_IMAGE_TAG/NEX_SETTLEMENT_ENABLED；生成器只写本机 .env.prod）
+├── .env.prod.example               # 31 项强制 + 11 项可选（共 42 项）变量模板（含 NEX_IMAGE_REGISTRY/NEX_IMAGE_TAG/NEX_SETTLEMENT_ENABLED；生成器只写本机 .env.prod）
 ├── docker-compose.prod.yml         # compose 路径清单（根级）
 ├── prometheus.yml                  # compose 路径 prometheus 抓取配置（compose bind mount 源）
 ├── deploy/                         # compose 路径 bind mount 源：mysql init SQL / redis.conf / seata 配置
@@ -128,12 +129,12 @@ Nacos / Sentinel / Seata / Zipkin / PostgreSQL(或 MySQL) / Redis。
 # 1) 导入镜像（离线环境）
 for f in images/*.tar; do docker load -i "$f"; done
 
-# 2) 参数：22 个强制变量（清单见 .env.prod.example，compose 里是 ${VAR:?} 形式）
+# 2) 参数：31 个强制变量（清单见 .env.prod.example，compose 里是 ${VAR:?} 形式）
 bash scripts/prod-prepare.sh     # Python 3 + OpenSSL；生成环境与 MPC 证书/配置，不启动服务
 bash scripts/prod-check.sh       # 完整只读预检；Docker 不可用时跳过 compose 渲染
 
 # 3) 安装
-helm upgrade --install nexus-chain ./charts/nexus-chain-2.77.0.tgz \
+helm upgrade --install nexus-chain ./charts/nexus-chain-2.78.1.tgz \
   -f deploy/helm/values-prod.yaml \
   --set imagePullPolicy=IfNotPresent
 ```
@@ -205,7 +206,7 @@ bash scripts/acceptance-e2e.sh
 ```bash
 # 1) 起网关（文件型 H2，便于重启留存；生产换 MySQL/PG 的连接串）
 JWT_SECRET='<≥32 字节随机串>' NEX_SETTLEMENT_ENABLED=false \
-java -jar jars/nexus-gateway-2.77.0.jar \
+java -jar jars/nexus-gateway-2.78.1.jar \
   --spring.profiles.active=sandbox --server.port=8080 \
   --spring.jpa.hibernate.ddl-auto=update \
   --spring.datasource.url='jdbc:h2:file:/var/lib/nexus/gateway;MODE=MySQL'
