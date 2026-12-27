@@ -105,6 +105,7 @@ powershell -ExecutionPolicy Bypass -File scripts\dev-pg-down.ps1
 |------|------|--------|
 | `nexus-core` | 结算链节点：共识（DPoS 默认 / PoS 可选）、P2P、存储、RPC、合约引擎 | 较完整（PoS 基础层 + NexFinality 最终性层已实现（v2.21.0 修复测试签名长度问题，49 个测试全部通过），多节点共识 2026-08 真机验证） |
 | `nexus-gateway` | 商户支付网关：订单、路由、Webhook、清结算/风控/合规关卡接入 | 较完整 |
+| `nexus-api-gateway` | API 统一入口：Spring Cloud Gateway、Nacos 服务发现、路由/鉴权/限流/CORS | 已容器化并纳入 compose；生产默认入口仍为 `nexus-gateway:8080`，二者路由/鉴权口径尚未统一 |
 | `nexus-bridge` | 跨链桥：锁定/铸造/销毁/解锁状态机、Relayer 网络、流动性管理 | 核心完整，Solana/Avalanche 适配器已交付（含测试），其余外部链为骨架 |
 | `nexus-consortium` | 联盟链/侧链：完整 PoA 链、国密 SM2/3/4 | 完整 |
 | `nexus-settlement` | 清结算：复式账本、对账、风控规则、资金归集 | 完整（库形态，由 gateway 内嵌，不独立部署，见下注） |
@@ -116,6 +117,7 @@ powershell -ExecutionPolicy Bypass -File scripts\dev-pg-down.ps1
 | `mpc-engine` | Rust gRPC MPC 密码学引擎 | **真实 CGGMP21 门限 ECDSA（`cggmp21` 0.6.3）；GG20 路径已退役，依赖树无 GPL** |
 | `nexus-explorer` | React + TS 区块浏览器 | 六个数据面全部接入 core RPC（区块/交易/地址/合约/跨链/节点状态）；**已容器化**（单容器 BFF 同源托管，见成熟度声明） |
 | `nexus-sdk` | 四语言 SDK：Java 含支付/钱包等客户端；TS/Python/Go 为真实 RPC 契约实现（链/钱包/交易查询、跨链桥、地址校验、提交走 wallet-service） | 查询/签名/提交路径可用；**三语言的 `broadcast()` 指向 core 未注册 RPC，当前不可用**（以 `nexus-sdk/README.md` 为准） |
+| `nexus-common` | 共享工具库：BusinessSpan 跨模块 tracing（自 v2.2.0） | 库形态，由各服务引用 |
 | `nexus-rpc-doc` | RPC API 文档 | 参考 |
 
 > **注（2026-08-29 审计核实）**：`nexus-settlement` / `nexus-compliance` / `nexus-analytics` / `nexus-oracle`

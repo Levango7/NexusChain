@@ -136,9 +136,9 @@ def v3_manifest(bundle: str, repo: str | None):
         problems.append(f'images.lock={len(lock)} 但 images={len(imgs)}')
 
     sha = str(m.get('gitSha', '') or '').strip()
-    if not sha:
-        record('V3 gitSha', FAIL, 'manifest.gitSha 为空')
-        problems.append('gitSha 为空（manifest 必须声明构建来源提交）')
+    if not sha or sha.lower() == 'unknown':
+        record('V3 gitSha', FAIL, 'manifest.gitSha 为空或 unknown')
+        problems.append('gitSha 为空/unknown（manifest 必须声明构建来源提交）')
     elif repo:
         def git(*args):
             r = subprocess.run(['git', '-C', repo] + list(args), capture_output=True, text=True)
@@ -288,6 +288,11 @@ def v6_attestation(bundle: str):
            f'{len(found)} 个签名/SBOM/provenance 文件' + (f': {found[:5]}' if found else '（缺口未补）'))
 
 
+def _cve_image_key(image: str) -> str:
+    """镜像名 → CVE evidence 文件名/summary key 约定（/ 与 : 换成 _）。"""
+    return image.strip().replace('/', '_').replace(':', '_')
+
+
 def v7_evidence(bundle: str):
     """V7: 声明 sbom.enabled 时，CVE 证据必须存在且覆盖 manifest 声明的全部镜像。"""
     try:
@@ -301,7 +306,18 @@ def v7_evidence(bundle: str):
         record('V7 CVE evidence', SKIP,
                'manifest.sbom.enabled 不是 true（未请求 --with-sbom，CVE 证据非必需）')
         return
-    image_count = len(manifest.get('images', []))
+    manifest_images = []
+    for item in manifest.get('images', []):
+        if isinstance(item, dict):
+            image = str(item.get('image', '') or '').strip()
+        elif isinstance(item, str):
+            image = item.strip()
+        else:
+            image = ''
+        if image:
+            manifest_images.append(image)
+    image_count = len(manifest_images)
+    expected_keys = {_cve_image_key(image) for image in manifest_images}
 
     cdir = os.path.join(bundle, 'evidence', 'cve')
     if not os.path.isdir(cdir):
@@ -319,13 +335,18 @@ def v7_evidence(bundle: str):
         return
     problems = []
     summary_images = summary.get('images') if isinstance(summary, dict) else None
-    reports = [n for n in os.listdir(cdir)
-               if n.startswith('image-') and n.endswith('.json')]
+    reports = {n for n in os.listdir(cdir)
+               if n.startswith('image-') and n.endswith('.json')}
     if not isinstance(summary_images, dict) or not summary_images:
         problems.append('cve-summary.json 缺 images')
     else:
-        if len(summary_images) < image_count:
-            problems.append(f'summary images={len(summary_images)} < manifest images={image_count}')
+        missing_summary = sorted(expected_keys - set(summary_images))
+        if missing_summary:
+            problems.append(f'summary 缺镜像条目 {len(missing_summary)} 个: {missing_summary[:3]}')
+    expected_reports = {f'image-{key}.json' for key in expected_keys}
+    missing_reports = sorted(expected_reports - reports)
+    if missing_reports:
+        problems.append(f'缺逐镜像报告 {len(missing_reports)} 个: {missing_reports[:3]}')
     if len(reports) < image_count:
         problems.append(f'逐镜像报告={len(reports)} < manifest images={image_count}')
     empty = [n for n in reports if os.path.getsize(os.path.join(cdir, n)) == 0]
