@@ -113,6 +113,11 @@ jobs:
       - name: prod env 强制变量清单自检（.env.prod.example 覆盖 compose :?）
         run: bash scripts/check-prod-env.sh
 
+      - name: application 必需占位符 ↔ prod compose 环境映射（2026-12-28）
+        run: |
+          python scripts/check-app-env-contract.py
+          python scripts/test_app_env_contract.py
+
       # 打包一致性（2026-09-21 新增）
       # 背景：nexus-core 的 jar 任务排除了 application*.properties/yml
       # （为避免 core 作为库时污染下游服务的配置链），但其注释断言
