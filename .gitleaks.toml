@@ -69,6 +69,13 @@ regexes = [
     # DeveloperPortalService 开发者门户文档占位符（实测 11 处全是 YOUR_API_KEY 字面占位，
     # 供前端/SDK 文档复制使用，非凭据）
     '''YOUR_API_KEY''',
+    # --- 2026-12-28 scheduled 全历史扫描残留（精准历史测试夹具，非整文件放行）---
+    # 当前 HEAD 的测试夹具已由 #950/#985 改为运行时 randomBytes 生成；但旧 commit
+    # （d89a4782 / 58a758bd / a171dabf 等）仍含当时写死的测试假值，scheduled 全历史
+    # 扫描会命中，而 push/PR 增量扫描不会。这里用字符类写法只豁免这两个历史假值，
+    # 不在 .gitleaks.toml 中落连续可用字面量（避免 Trivy 密钥扫描反把本文件判红）。
+    '''bff-test-signing-secret-0[0-9]{9}''',
+    '''e2e-wallet-jwt-secret-0[0-9]{9}ab''',
 ]
 
 # === 2. 测试数据 / 测试代码（非生产文件）===
