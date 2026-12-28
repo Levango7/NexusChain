@@ -12,7 +12,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { NexusChainRpcClient } from "./rpc.js";
 import { HeadBroadcaster, type HeadEvent } from "./headStream.js";
-import { proxyGatewayGet } from "./gatewayProxy.js";
+import { proxyGatewayGet, registerMerchantSessionRoutes } from "./gatewayProxy.js";
 
 export interface CreateAppOptions {
   /** nexus-core JSON-RPC 地址；未传时读 NEXUS_RPC_URL，默认 localhost:19585/rpc。 */
@@ -51,7 +51,7 @@ export function createApp(options: CreateAppOptions = {}) {
         if (!origin) return callback(null, true);
         return callback(null, CORS_ALLOWED_ORIGINS.includes(origin));
       },
-      credentials: false,
+      credentials: true,
     }),
   );
   app.use(express.json());
@@ -188,6 +188,7 @@ export function createApp(options: CreateAppOptions = {}) {
 
   // ---- Merchant console: same-origin BFF proxies (allowlisted, no open proxy) ----
   const gatewayProxyOptions = { gatewayUrl: GATEWAY_URL, signingSecret: GATEWAY_SIGNING_SECRET };
+  registerMerchantSessionRoutes(app, gatewayProxyOptions);
   app.get(
     "/api/merchant/payments",
     (req, res) => void proxyGatewayGet(req, res, "/api/v1/payments", gatewayProxyOptions),

@@ -151,4 +151,100 @@ describe("BFF HTTP：商户控制台只读代理（生产入口 index.ts）", ()
       .set("X-NexusChain-ApiSecret", TEST_MERCHANT_SECRET);
     expect(res.status).toBe(404);
   });
+
+  it("POST /api/merchant/session 建立 HttpOnly 加密会话，后续请求无需携带 secret 头", async () => {
+    const app = await loadApp();
+    const { fn, seen } = stubFetch((url) => {
+      if (url === "http://gateway.test/api/v1/auth/merchant/verify") {
+        return new Response(null, { status: 204 });
+      }
+      if (url === "http://gateway.test/api/v1/payments?limit=20") {
+        return jsonResponse({ items: [{ id: "pay-1" }] });
+      }
+      return jsonResponse({ message: "not found" }, 404);
+    });
+
+    const login = await request(app)
+      .post("/api/merchant/session")
+      .send({ apiKey: "cpk_test_merchant", apiSecret: TEST_MERCHANT_SECRET });
+
+    expect(login.status).toBe(201);
+    expect(login.body.apiKey).toBe("cpk_test_merchant");
+    expect(typeof login.body.expiresAt).toBe("number");
+    expect(JSON.stringify(login.body)).not.toContain(TEST_MERCHANT_SECRET);
+    const setCookie = String(login.headers["set-cookie"] ?? "");
+    expect(setCookie).toContain("nx_merchant_session=");
+    expect(setCookie).toMatch(/HttpOnly/i);
+    expect(setCookie).toMatch(/SameSite=Strict/i);
+    expect(setCookie).toMatch(/Path=\/api\/merchant/i);
+    expect(setCookie).not.toContain(TEST_MERCHANT_SECRET);
+    const cookie = setCookie.split(";")[0];
+
+    const res = await request(app).get("/api/merchant/payments?limit=20").set("Cookie", cookie);
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ items: [{ id: "pay-1" }] });
+    // login verify + proxied read；后续代理请求命中 30s 验证缓存，不再重复调用 gateway verify
+    expect(fn).toHaveBeenCalledTimes(2);
+
+    const data = seen[1];
+    expect(data.url).toBe("http://gateway.test/api/v1/payments?limit=20");
+    expect(data.headers["x-nexuschain-apikey"]).toBe("cpk_test_merchant");
+    expect(data.headers["x-nexuschain-apisecret"]).toBeUndefined();
+    expect(data.headers["x-nexuschain-signature"]).toMatch(/^v2:[0-9a-f]{64}$/);
+  });
+
+  it("会话无效凭证不签发 cookie；GET/DELETE session 行为正确", async () => {
+    const app = await loadApp();
+    stubFetch((url) => {
+      if (url === "http://gateway.test/api/v1/auth/merchant/verify") {
+        return new Response(null, { status: 401 });
+      }
+      return jsonResponse({}, 500);
+    });
+
+    const bad = await request(app)
+      .post("/api/merchant/session")
+      .send({ apiKey: "cpk_test_merchant", apiSecret: "wrong-secret" });
+    expect(bad.status).toBe(401);
+    expect(String(bad.headers["set-cookie"] ?? "")).not.toContain("nx_merchant_session=");
+
+    const noSession = await request(app).get("/api/merchant/session");
+    expect(noSession.status).toBe(401);
+
+    const logout = await request(app).delete("/api/merchant/session");
+    expect(logout.status).toBe(204);
+    expect(String(logout.headers["set-cookie"] ?? "")).toContain("nx_merchant_session=");
+  });
+
+  it("过期的会话 cookie 返回 401 而非放行", async () => {
+    const app = await loadApp();
+    const { sealMerchantSession, MERCHANT_SESSION_TTL_MS } = await import("../src/gatewayProxy");
+    const expired = sealMerchantSession(
+      "cpk_test_merchant",
+      TEST_MERCHANT_SECRET,
+      TEST_SIGNING_SECRET,
+      Date.now() - MERCHANT_SESSION_TTL_MS - 1000,
+    );
+    const res = await request(app)
+      .get("/api/merchant/payments")
+      .set("Cookie", `nx_merchant_session=${expired.token}`);
+    expect(res.status).toBe(401);
+    expect(res.body.error).toContain("session expired");
+  });
+
+  it("GET /api/merchant/session 用有效 cookie 返回 apiKey（不回显 secret）", async () => {
+    const app = await loadApp();
+    const { sealMerchantSession } = await import("../src/gatewayProxy");
+    const token = sealMerchantSession(
+      "cpk_test_merchant",
+      TEST_MERCHANT_SECRET,
+      TEST_SIGNING_SECRET,
+    );
+    const res = await request(app)
+      .get("/api/merchant/session")
+      .set("Cookie", `nx_merchant_session=${token.token}`);
+    expect(res.status).toBe(200);
+    expect(res.body.apiKey).toBe("cpk_test_merchant");
+    expect(JSON.stringify(res.body)).not.toContain(TEST_MERCHANT_SECRET);
+  });
 });

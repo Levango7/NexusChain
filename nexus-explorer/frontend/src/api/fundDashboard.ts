@@ -90,12 +90,6 @@ export interface FundDashboardDto {
  *
  * 服务端按 API Key 推导商户，客户端不传 merchantId。
  */
-export function getMyFundDashboard(opts: {
-  apiKey: string;
-  apiSecret: string;
-}): Promise<FundDashboardDto> {
-  return authenticatedRequest<FundDashboardDto>("/api/v1/fund-dashboard", {
-    apiKey: opts.apiKey,
-    apiSecret: opts.apiSecret,
-  });
+export function getMyFundDashboard(): Promise<FundDashboardDto> {
+  return authenticatedRequest<FundDashboardDto>("/api/v1/fund-dashboard");
 }

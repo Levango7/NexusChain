@@ -24,22 +24,20 @@ afterEach(() => {
 });
 
 describe("merchant console BFF client", () => {
-  it("sends API key/secret to the same-origin BFF, never a browser HMAC", async () => {
+  it("uses the HttpOnly BFF session cookie; never sends API credentials or browser HMAC", async () => {
     fetchMock.mockResolvedValue(res(200, '{"data":[]}'));
 
-    const result = await authenticatedRequest("/api/v1/payments?limit=20", {
-      apiKey: "cpk_test",
-      apiSecret: "merchant-secret",
-    });
+    const result = await authenticatedRequest("/api/v1/payments?limit=20");
 
     expect(result).toEqual({ data: [] });
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(String(url)).toMatch(/\/api\/merchant\/payments\?limit=20$/);
     expect(init.method).toBe("GET");
+    expect(init.credentials).toBe("include");
     const headers = init.headers as Record<string, string>;
-    expect(headers["X-NexusChain-ApiKey"]).toBe("cpk_test");
-    expect(headers["X-NexusChain-ApiSecret"]).toBe("merchant-secret");
+    expect(headers["X-NexusChain-ApiKey"]).toBeUndefined();
+    expect(headers["X-NexusChain-ApiSecret"]).toBeUndefined();
     expect(headers["X-NexusChain-Signature"]).toBeUndefined();
     expect(headers["X-NexusChain-Timestamp"]).toBeUndefined();
   });
@@ -51,7 +49,7 @@ describe("merchant console BFF client", () => {
   ])("maps allowlisted console read %s to %s", async (source, target) => {
     fetchMock.mockResolvedValue(res(200, "{}"));
 
-    await authenticatedRequest(source, { apiKey: "k", apiSecret: "s" });
+    await authenticatedRequest(source);
 
     const [url] = fetchMock.mock.calls[0] as [string];
     expect(String(url)).toMatch(new RegExp(`${target}$`));
@@ -59,34 +57,27 @@ describe("merchant console BFF client", () => {
 
   it("fails closed for non-GET requests until an explicit BFF write route exists", async () => {
     await expect(
-      authenticatedRequest("/api/v1/payments/pay_1/refresh", {
-        method: "POST",
-        apiKey: "k",
-        apiSecret: "s",
-      }),
+      authenticatedRequest("/api/v1/payments/pay_1/refresh", { method: "POST" }),
     ).rejects.toMatchObject({ status: 400 });
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("rejects non-allowlisted paths instead of treating the BFF as an open proxy", async () => {
-    await expect(
-      authenticatedRequest("/api/v1/payments/pay_1", { apiKey: "k", apiSecret: "s" }),
-    ).rejects.toMatchObject({ status: 400 });
+    await expect(authenticatedRequest("/api/v1/payments/pay_1")).rejects.toMatchObject({
+      status: 400,
+    });
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("uses the server error message for a 401 from the BFF", async () => {
-    fetchMock.mockResolvedValue(res(401, '{"error":"Invalid merchant API credentials"}'));
+    fetchMock.mockResolvedValue(res(401, '{"error":"Merchant session expired or invalid"}'));
 
-    const error = await authenticatedRequest("/api/v1/payments", {
-      apiKey: "k",
-      apiSecret: "wrong",
-    }).catch((e: unknown) => e);
+    const error = await authenticatedRequest("/api/v1/payments").catch((e: unknown) => e);
 
     expect(error).toBeInstanceOf(ApiError);
     expect(error).toMatchObject({
       status: 401,
-      message: "Invalid merchant API credentials",
+      message: "Merchant session expired or invalid",
       fromServer: true,
     });
   });

@@ -30,19 +30,19 @@ describe("getMyFundDashboard", () => {
   it("调用不带 merchantId 的聚合端点", async () => {
     requestMock.mockResolvedValue({ merchantId: 200 });
 
-    const res = await getMyFundDashboard({ apiKey: "k", apiSecret: "s" });
+    const res = await getMyFundDashboard();
 
     expect(res).toEqual({ merchantId: 200 });
     const [path, opts] = requestMock.mock.calls[0];
     expect(path).toBe("/api/v1/fund-dashboard");
     expect(path).not.toContain("merchantId");
-    expect(opts).toEqual({ apiKey: "k", apiSecret: "s" });
+    expect(opts).toBeUndefined();
   });
 
   it("透传上游错误（不吞 401，页面要据此提示重新配置）", async () => {
     const boom = new Error("unauthorized");
     requestMock.mockRejectedValue(boom);
 
-    await expect(getMyFundDashboard({ apiKey: "k", apiSecret: "s" })).rejects.toBe(boom);
+    await expect(getMyFundDashboard()).rejects.toBe(boom);
   });
 });

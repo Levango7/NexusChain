@@ -2,9 +2,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent } from "@testing-library/react";
 import { randomUUID } from "node:crypto";
 import { MemoryRouter } from "react-router-dom";
-import { AuthProvider } from "../../auth/AuthContext";
 import Settings from "../../pages/Settings";
 import { render, screen } from "../test-utils";
+
+vi.mock("../../auth/useAuth", () => ({
+  useAuth: () => ({
+    apiKey: "test-api-key-1234",
+    isAuthenticated: true,
+    setCredentials: vi.fn(async () => undefined),
+    clearCredentials: vi.fn(async () => undefined),
+  }),
+}));
 
 function installLocalStorage() {
   const values = new Map<string, string>();
@@ -35,12 +43,10 @@ describe("Settings 成功提示定时器", () => {
     localStorage.clear();
   });
 
-  it("重复保存只保留一个定时器，卸载时全部清理", () => {
+  it("重复保存只保留一个定时器，卸载时全部清理", async () => {
     const view = render(
       <MemoryRouter>
-        <AuthProvider>
-          <Settings />
-        </AuthProvider>
+        <Settings />
       </MemoryRouter>,
     );
     fireEvent.change(screen.getByLabelText("API Key"), {
@@ -51,8 +57,12 @@ describe("Settings 成功提示定时器", () => {
     });
     const save = screen.getByRole("button", { name: "保存凭证" });
 
-    fireEvent.click(save);
-    fireEvent.click(save);
+    await act(async () => {
+      fireEvent.click(save);
+      await Promise.resolve();
+      fireEvent.click(save);
+      await Promise.resolve();
+    });
     expect(screen.getByRole("status")).toBeInTheDocument();
     expect(vi.getTimerCount()).toBe(1);
 

@@ -244,8 +244,7 @@ describe("数据渲染", () => {
     const [path, opts] = requestMock.mock.calls[0];
     expect(path).toBe("/api/v1/fund-dashboard");
     expect(path).not.toContain("merchantId");
-    expect(opts.apiKey).toBe("k");
-    expect(opts.apiSecret).toBe("s");
+    expect(opts).toBeUndefined();
   });
 
   it("空数据给显式空态，不渲染 undefined / null 字面量", async () => {

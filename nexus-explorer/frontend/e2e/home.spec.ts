@@ -27,7 +27,7 @@ async function saveTestCredentials(page: Page) {
   await page.locator("#api-key").fill(randomUUID().replace(/-/g, ""));
   await page.locator("#api-secret").fill(randomUUID().replace(/-/g, ""));
   await page.getByRole("button", { name: "保存凭证" }).click();
-  await expect(page.getByText("凭证已保存")).toBeVisible();
+  await expect(page.getByText("凭证已保存到会话")).toBeVisible();
 }
 
 test("首页真渲染：core 数据落到页面，且没有 undefined 契约泄漏", async ({ page }) => {
@@ -143,7 +143,7 @@ test("资金看板：三张长表实际滚动后表头仍钉在各自容器顶�
   await page.locator("#api-key").fill(randomUUID().replace(/-/g, ""));
   await page.locator("#api-secret").fill(randomUUID().replace(/-/g, ""));
   await page.getByRole("button", { name: "保存凭证" }).click();
-  await expect(page.getByText("凭证已保存")).toBeVisible();
+  await expect(page.getByText("凭证已保存到会话")).toBeVisible();
   await page.goto("/fund");
   const tables = page.locator("table");
   await expect(tables).toHaveCount(3);
@@ -180,9 +180,13 @@ test("只读详情、合约与跨链页：真实 BFF 数据可见且移动端无
   }
 });
 
-test("设置页：凭证保存后掩码、主题切换与移动布局都生效", async ({ page }) => {
+test("设置页：凭证保存后为已认证态且不持久化 secret、主题切换与移动布局都生效", async ({
+  page,
+}) => {
   await saveTestCredentials(page);
-  await expect(page.locator("#api-secret")).toHaveValue("••••••••••••••••");
+  await expect(page.locator("#api-secret")).toHaveValue("");
+  await expect(page.getByText("已认证")).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem("nexus_api_secret"))).toBeNull();
   await page.getByRole("button", { name: "亮色" }).click();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
   await expectMobileNoOverflow(page);
@@ -200,6 +204,10 @@ test("支付编排：未配置时先引导，配置后支付/连接器/规则真
       return;
     }
     const url = new URL(request.url());
+    if (url.pathname === "/api/merchant/session") {
+      await route.continue();
+      return;
+    }
     let payload: unknown = { message: "not found" };
     let status = 404;
     if (url.pathname === "/api/merchant/payments" && url.search === "?limit=20") {
@@ -382,6 +390,10 @@ test("支付编排：401 与 500 分别映射，旧数据不会残留", async ({
     const request = route.request();
     if (request.method() === "OPTIONS") {
       await route.fulfill({ status: 200, headers: CORS_HEADERS, body: "" });
+      return;
+    }
+    if (new URL(request.url()).pathname === "/api/merchant/session") {
+      await route.continue();
       return;
     }
     await route.fulfill({

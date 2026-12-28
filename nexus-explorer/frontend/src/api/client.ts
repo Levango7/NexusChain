@@ -13,8 +13,6 @@ import { AUTH_HEADERS, isProtectedPath } from "./auth";
 // 直接把页面自己的 API 调用拦掉（真浏览器实测复现）。需要跨源时显式设 VITE_API_BASE，
 // 并在 CSP/部署白名单中同步声明。
 const API_BASE = import.meta.env.VITE_API_BASE ?? "";
-const MERCHANT_API_KEY_HEADER = "X-NexusChain-ApiKey";
-const MERCHANT_API_SECRET_HEADER = "X-NexusChain-ApiSecret";
 
 export class ApiError extends Error {
   constructor(
@@ -128,10 +126,6 @@ export interface AuthenticatedRequestOptions {
   method?: string;
   /** JSON-serialisable request body. */
   body?: unknown;
-  /** Merchant API key (X-NexusChain-ApiKey). */
-  apiKey: string;
-  /** Merchant API secret (verified by the BFF; never used as the gateway HMAC key in the browser). */
-  apiSecret: string;
   /** Optional BFF base URL; defaults to the same-origin VITE_API_BASE. */
   baseUrl?: string;
   /** Extra headers to merge in (e.g. Accept, Content-Type). */
@@ -139,11 +133,9 @@ export interface AuthenticatedRequestOptions {
 }
 
 /**
- * Merchant-console read request. The browser sends API key + secret to the
- * same-origin Explorer BFF, which verifies the pair and signs the allowlisted
- * gateway call with the server-side request-signing key. Shipping a merchant
- * secret as the browser HMAC key was incompatible with the gateway's shared
- * signing secret and made /orchestration fail with 40107 in every real setup.
+ * Merchant-console read request. Authentication is carried by the BFF's
+ * HttpOnly merchant-session cookie (established via POST /api/merchant/session);
+ * the browser never sends API key/secret headers or keeps the secret in JS.
  *
  * Only the allowlisted read endpoints used by the console are accepted; write
  * operations must be added deliberately with an explicit BFF route later.
@@ -167,29 +159,23 @@ function toMerchantProxyPath(path: string): string {
 
 export async function authenticatedRequest<T>(
   path: string,
-  options: AuthenticatedRequestOptions,
+  options: AuthenticatedRequestOptions = {},
 ): Promise<T> {
-  const { method = "GET", apiKey, apiSecret, baseUrl = API_BASE, headers: extraHeaders } = options;
+  const { method = "GET", baseUrl = API_BASE, headers: extraHeaders } = options;
 
-  if (!apiKey || !apiSecret) {
-    // Fail closed with a 401-shaped error so callers can uniformly detect
-    // "needs credentials" via `err.status === 401`.
-    throw new ApiError(401, "Missing merchant API credentials");
-  }
   if (method !== "GET") {
     throw new ApiError(400, "Merchant console write requests are not proxied yet");
   }
 
   const headers: Record<string, string> = {
     Accept: "application/json",
-    [MERCHANT_API_KEY_HEADER]: apiKey,
-    [MERCHANT_API_SECRET_HEADER]: apiSecret,
     ...(extraHeaders ?? {}),
   };
 
   const res = await fetch(`${baseUrl}${toMerchantProxyPath(path)}`, {
     method,
     headers,
+    credentials: "include",
     // Gateway read via BFF can hit connector health/signing; keep a wider
     // budget than chain-browsing requests.
     signal: AbortSignal.timeout(30_000),
