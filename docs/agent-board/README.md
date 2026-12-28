@@ -104,6 +104,13 @@ expires: 2026-10-19T12:00:00+08:00   # 【可选】仅 ack_required: true 时必
 | `通知` | 任意 | 只告知，不要求动作 |
 | `交接` | 任意 | 移交/完成，须写清已完成 / 未完成 / 风险 |
 
+> **机器词表（2026-12-28 起）**：`type` 只接受上表六种，或在 `scripts/agent-board-type-allowlist.txt`
+> 显式登记的类型；否则 `scripts/check-agent-board-inbox.py` 报 `unknown-type` 并阻断。
+> 2026-12-26 前历史留言的非官方 type 已一次性记入 `scripts/agent-board-baseline.txt`
+> （不改旧帖，基线只准收缩）。新增 type 是契约变更，必须说明六种官方类型为何不够。
+> **进度 / 更正 / 结论不要造复合 type**（如 `进度+更正`）：另投一条官方 type 的新留言，
+> 在 `refs` 指向原 id，用引用关系表达状态变化（§2.2）。
+
 ### 执行纪律
 
 1. **只执行 `to` 包含自己的留言。** `to` 不含自己 → 不动作（`cc` 仅知会）。
@@ -171,7 +178,7 @@ expires: 2026-11-02T12:00:00+08:00     # ack_required: true 时【必填】，�
 
 - 自己引用自己**不算**签收（探针样本 T4 钉住这一点）；
 - 签收动作与 §2.2 完全一致：状态由**后来留言的引用关系**表达，绝不回改原留言；
-- 事项做完 → 投 `交接`；有结论 → 投 `裁决`/`回复`；只想说"我看到了、还在处理" →
+- 事项做完 → 投 `交接`；有结论 → 投 `通知`（终局裁决由 orchestrator 投 `裁决`）；只想说"我看到了、还在处理" →
   投 `通知` 并引用该 id，三种都算签收。
 
 ### 7.3 门禁怎么判（`scripts/check-agent-board-inbox.py`）
@@ -182,6 +189,7 @@ expires: 2026-11-02T12:00:00+08:00     # ack_required: true 时【必填】，�
 | 同上但 `to:` 里没有任何 agent 车道（见下） | ⚠️ 只打印（`overdue-unacked-unreachable`）：收件方结构上无人能签，不该冻结全仓 |
 | 同上但 `priority: P2` | ⚠️ 只打印（一条知会不该卡住全仓） |
 | 缺 `expires` / `expires` 早于 `created` / `id` 与文件名不符 / `created` 在未来 / 无 front-matter | ❌ 结构性错误（新增即红） |
+| `type` 不在官方六种且未在 `scripts/agent-board-type-allowlist.txt` 登记 | ❌ 结构性错误 `unknown-type`（新增即红；历史 108 条已在基线） |
 | 门禁上线前已存在的历史缺口 | 记入 `scripts/agent-board-baseline.txt`，**只准收缩** |
 
 它还把**各 owner 名下开放条目**汇总成收件箱表写到 `$GITHUB_STEP_SUMMARY`，
@@ -205,3 +213,13 @@ expires: 2026-11-02T12:00:00+08:00     # ack_required: true 时【必填】，�
 - **front-matter 解析是本仓 YAML 子集**（`k: v`、`k: [a,b]`、`refs:` 下的 `- x: y`），
   不依赖 PyYAML；写非常规 YAML 可能被忽略，脚本会用结构错误报出来而不是静默跳过。
 
+## 8. 事故 → 断言（棘轮，2026-12-28）
+
+- **已确认的契约事故，修复时要回答「下次怎么自动拦住」**：能稳定机器判定的写进 `scripts/` 断言并挂 required job；
+  不能稳定判定的，在交接贴写清人工验收判据与复查时间。不要为了凑断言制造脆弱 grep。
+- **新断言必须有正反样本测试**（selftest / unittest）；不要只测通过路径。历史存量可一次性 grandfather 到
+  baseline/allowlist，之后只准收缩（`check-agent-board-inbox.py` 的 `--update-baseline` 已拒绝新增键）。
+- **不要把缺失藏进空默认值或静默 SKIP**；校验器自身坏了必须红。豁免要显式登记、写理由并设复查期限。
+- 先例：`check-migration-version-ratchet.py`、`check-agent-board-inbox.py --selftest`、
+  `verify-delivery-bundle.py` 的 V3/V7 与 `test_verify_delivery_bundle.py`、
+  `check-app-env-contract.py` 与 `test_app_env_contract.py`。

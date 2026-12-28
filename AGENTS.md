@@ -26,6 +26,7 @@ NexusChain 是**以自研结算链为底座的支付编排平台**：统一支�
 4. `CHANGELOG.md` — 版本合同；最新条目以文件顶部为准，不要复述旧版本号。
 5. `docs/agent-board/README.md` — **多 Agent 协作规则，开工前必读**。
 6. `docs/roadmap-next.md` / `docs/roadmap-unresolved.md` — 前方规划与历史问题台账。
+7. `docs/glossary.md` — 易误读口径索引（5010、骨架值、默认关闭、镜像 gitSha 等；权威仍以链接原文为准）。
 
 ## 3. 构建与测试（最小集）
 
