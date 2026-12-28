@@ -35,7 +35,7 @@ import {
  */
 const FundDashboardPage: React.FC = () => {
   const { t, i18n } = useTranslation();
-  const { apiKey, apiSecret, isAuthenticated } = useAuth();
+  const { isAuthenticated } = useAuth();
 
   const [data, setData] = useState<FundDashboardDto | null>(null);
   const [loading, setLoading] = useState(false);
@@ -63,7 +63,7 @@ const FundDashboardPage: React.FC = () => {
       setError("");
 
       try {
-        const res = await getMyFundDashboard({ apiKey, apiSecret });
+        const res = await getMyFundDashboard();
         if (seq !== seqRef.current) return;
         setData(res ?? null);
       } catch (err) {
@@ -95,7 +95,7 @@ const FundDashboardPage: React.FC = () => {
         }
       }
     },
-    [isAuthenticated, apiKey, apiSecret, t],
+    [isAuthenticated, t],
   );
 
   useEffect(() => {

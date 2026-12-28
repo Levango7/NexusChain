@@ -1,10 +1,5 @@
 import { randomBytes } from "node:crypto";
-import {
-  createServer,
-  type IncomingMessage,
-  type ServerResponse,
-  type Server,
-} from "node:http";
+import { createServer, type IncomingMessage, type ServerResponse, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 
 /**
@@ -131,6 +126,28 @@ function startWalletMock() {
   });
 }
 
+/** gateway mock：只接受商户凭证校验（POST /api/v1/auth/merchant/verify → 204）。 */
+function startGatewayMock() {
+  const server = createServer((req, res) => {
+    if (req.method === "POST" && req.url === "/api/v1/auth/merchant/verify") {
+      req.on("data", () => undefined);
+      req.on("end", () => {
+        res.writeHead(204);
+        res.end();
+      });
+      return;
+    }
+    res.writeHead(404, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ message: "not found" }));
+  });
+  return new Promise<string>((resolve) => {
+    server.listen(0, "127.0.0.1", () =>
+      resolve(`http://127.0.0.1:${(server.address() as AddressInfo).port}`),
+    );
+    server.unref();
+  });
+}
+
 let started = false;
 
 export async function startBff() {
@@ -138,9 +155,13 @@ export async function startBff() {
   started = true;
   const rpcUrl = await startRpcMock();
   const walletMock = await startWalletMock();
+  const gatewayUrl = await startGatewayMock();
   // BFF 在模块加载时读取这些环境变量：必须在动态 import 之前设好。
   process.env.CORS_ALLOWED_ORIGINS = "http://localhost:3000,http://127.0.0.1:3000";
   process.env.NEXUS_RPC_URL = rpcUrl;
+  process.env.NEXUS_GATEWAY_URL = gatewayUrl;
+  // 测试进程内随机生成，避免在源码中落任何高熵密钥字面量。
+  process.env.NEXUS_REQUEST_SIGNING_SECRET = randomBytes(24).toString("hex");
   process.env.WALLET_SERVICE_URL = walletMock.url;
   process.env.WALLET_SERVICE_JWT = "e2e-wallet-service-jwt";
   process.env.WALLET_OPERATOR_TOKEN = "e2e-operator-token";

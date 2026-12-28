@@ -15,7 +15,7 @@ NexusChain 区块链浏览器 — 查询 NexusChain（NEX）链上数据的区�
 | 支付编排控制台 | `/orchestration` | 需商户 API 凭证（走 gateway 认证接口，配置见 `/settings`） |
 | 商户资金看板 | `/fund` | 直连 gateway 的 fund-dashboard（需商户 API Key） |
 | 提现审批台 | `/wallet/approvals` | 直连 wallet-service（需运维签发的 JWT，页面内配置连接） |
-| 设置 | `/settings` | API 凭证、主题（凭证保存在当前浏览器） |
+| 设置 | `/settings` | API 凭证、主题（凭证提交至 BFF 加密 HttpOnly 会话 cookie，浏览器不持久化 Secret） |
 
 **历史状态提醒**：合约页与跨链页直到 2026-10-12 才存在 —— 此前后端端点
 （`GET /api/contracts`、`GET /api/crosschain`）一直可用、README 也一直宣称支持，

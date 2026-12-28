@@ -9,22 +9,16 @@ import { PageHeader } from "../components/layout/PageHeader";
 import { displayErrorMessage } from "../utils/displayError";
 
 /**
- * Secret 视觉掩码：仅用于在输入框中遮蔽已存在的 secret，不参与逻辑判断。
- * 是否为占位符状态由独立的 boolean state `secretIsPlaceholder` 跟踪，
- * 避免旧实现中用户输入相同字符串 "••••••••••••••••" 被误判为占位符的碰撞问题。
- */
-const SECRET_MASK = "••••••••••••••••";
-
-/**
- * Settings — 用户凭证配置页面（P2-D3 UI 认证闭环）。
+ * Settings — 用户凭证配置页面（2026-12-28 BFF 会话迁移）。
  *
  * 背景：
  *   - 旧版本将 HMAC secret 通过 VITE_NEXUS_API_SECRET 烧进 JS bundle，存在泄露风险。
- *   - AuthContext.setCredentials 此前无 UI 调用点，导致凭证无法在运行时配置。
+ *   - 后续版本把 API Key/Secret 持久化到浏览器 localStorage（XOR+base64 混淆）。
  *
- * 修复：
+ * 当前修复：
  *   - 提供运行时输入 API Key / API Secret 的 UI 入口。
- *   - 凭证持久化到 localStorage（Secret 经 obfuscation 编码）。
+ *   - 提交到 BFF `POST /api/merchant/session`，浏览器仅保留 HttpOnly 加密会话 cookie；
+ *     localStorage 不再保存任何商户凭证（旧键挂载时清理），Secret 不进入 JS 状态。
  *   - 移除构建期 env 注入路径，secret 不再出现在 bundle 中。
  *
  * 设计契约：
@@ -36,15 +30,14 @@ const SECRET_MASK = "••••••••••••••••";
 const Settings: React.FC = () => {
   const { t } = useTranslation();
 
-  const { apiKey, apiSecret, isAuthenticated, setCredentials, clearCredentials } = useAuth();
+  const { apiKey, isAuthenticated, setCredentials, clearCredentials } = useAuth();
   const { theme, setTheme } = useTheme();
 
   const [keyInput, setKeyInput] = useState<string>("");
   const [secretInput, setSecretInput] = useState<string>("");
-  // 独立跟踪 secret 输入框当前是否为占位符状态，避免字符串碰撞
-  const [secretIsPlaceholder, setSecretIsPlaceholder] = useState<boolean>(false);
   const [showSecret, setShowSecret] = useState<boolean>(false);
   const [saved, setSaved] = useState<boolean>(false);
+  const [saving, setSaving] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   // 清除凭证是破坏性操作（清空后需重新输入 API Key/Secret），故加二次确认。
   const [confirmClearOpen, setConfirmClearOpen] = useState<boolean>(false);
@@ -59,24 +52,21 @@ const Settings: React.FC = () => {
   // 卸载后不再触碰 state；重复保存也只保留最后一次提示的定时器。
   useEffect(() => clearSavedTimer, [clearSavedTimer]);
 
-  // 初始化输入框：显示当前已存储的凭证（apiKey 明文，secret 用占位符）
+  // 初始化输入框：API Key 来自 BFF 会话状态（仅展示）；Secret 永不回填/存储于浏览器。
   useEffect(() => {
     setKeyInput(apiKey);
-    // 已认证时 secret 用掩码占位，避免明文显示；用户重新输入才会更新
-    setSecretInput(apiSecret ? SECRET_MASK : "");
-    setSecretIsPlaceholder(!!apiSecret);
-  }, [apiKey, apiSecret]);
+    if (!apiKey) setSecretInput("");
+  }, [apiKey]);
 
   const handleSave = useCallback(
-    (e: React.FormEvent) => {
+    async (e: React.FormEvent) => {
       e.preventDefault();
       clearSavedTimer();
       setError(null);
       setSaved(false);
 
       const trimmedKey = keyInput.trim();
-      // secret 若仍是占位符状态，则保留原值；否则取用户输入
-      const finalSecret = secretIsPlaceholder ? apiSecret : secretInput.trim();
+      const finalSecret = secretInput.trim();
 
       if (!trimmedKey) {
         setError(t("settings.errKeyEmpty"));
@@ -95,8 +85,10 @@ const Settings: React.FC = () => {
         return;
       }
 
+      setSaving(true);
       try {
-        setCredentials(trimmedKey, finalSecret);
+        await setCredentials(trimmedKey, finalSecret);
+        setSecretInput("");
         setSaved(true);
         // 3 秒后清除成功提示；保存句柄以便重复保存与卸载时取消。
         savedTimerRef.current = window.setTimeout(() => {
@@ -104,36 +96,33 @@ const Settings: React.FC = () => {
           savedTimerRef.current = null;
         }, 3000);
       } catch (err) {
-        // 不能直接渲染 err.message：localStorage 不可用/配额满时抛的是浏览器原始英文串
-        // （如 "Failed to fetch" / "QuotaExceededError: ..."），中文界面不该出现。
+        // 网络失败/服务端拒绝统一映射为本地化文案，不把英文原始错误暴露到中文界面。
         setError(displayErrorMessage(err, t, "settings.errSaveFailed"));
+      } finally {
+        setSaving(false);
       }
     },
-    [keyInput, secretInput, secretIsPlaceholder, apiSecret, setCredentials, t, clearSavedTimer],
+    [keyInput, secretInput, setCredentials, t, clearSavedTimer],
   );
 
   /**
    * 实际执行清除（由确认对话框触发）。
    * 破坏性操作加二次确认：清空后必须重新输入 API Key/Secret 才能恢复认证。
    */
-  const handleClearConfirmed = useCallback(() => {
+  const handleClearConfirmed = useCallback(async () => {
     clearSavedTimer();
-    clearCredentials();
-    setKeyInput("");
-    setSecretInput("");
-    setSecretIsPlaceholder(false);
-    setSaved(false);
-    setError(null);
-    setConfirmClearOpen(false);
-  }, [clearCredentials, clearSavedTimer]);
-
-  const handleSecretFocus = useCallback(() => {
-    // 用户聚焦 secret 输入框时，若处于占位符状态则清空等待重新输入
-    if (secretIsPlaceholder) {
+    setSaving(true);
+    try {
+      await clearCredentials();
+      setKeyInput("");
       setSecretInput("");
-      setSecretIsPlaceholder(false);
+      setSaved(false);
+      setError(null);
+      setConfirmClearOpen(false);
+    } finally {
+      setSaving(false);
     }
-  }, [secretIsPlaceholder]);
+  }, [clearCredentials, clearSavedTimer]);
 
   return (
     <div className="min-h-screen bg-bg text-fg">
@@ -237,12 +226,7 @@ const Settings: React.FC = () => {
                   id="api-secret"
                   type={showSecret ? "text" : "password"}
                   value={secretInput}
-                  onChange={(e) => {
-                    setSecretInput(e.target.value);
-                    // 用户手动输入后，不再处于占位符状态
-                    setSecretIsPlaceholder(false);
-                  }}
-                  onFocus={handleSecretFocus}
+                  onChange={(e) => setSecretInput(e.target.value)}
                   placeholder={t("settings.apiSecretPlaceholder")}
                   autoComplete="off"
                   spellCheck={false}
@@ -284,7 +268,7 @@ const Settings: React.FC = () => {
 
             {/* 操作按钮 */}
             <div className="flex items-center gap-3 pt-2">
-              <Button type="submit" variant="primary" size="md">
+              <Button type="submit" variant="primary" size="md" disabled={saving}>
                 {t("settings.save")}
               </Button>
               <Button
@@ -292,7 +276,7 @@ const Settings: React.FC = () => {
                 variant="ghost"
                 size="md"
                 onClick={() => setConfirmClearOpen(true)}
-                disabled={!isAuthenticated && !keyInput && !secretInput}
+                disabled={saving || (!isAuthenticated && !keyInput && !secretInput)}
                 leadingIcon={<Trash2 size={14} />}
               >
                 {t("settings.clear")}
@@ -330,7 +314,13 @@ const Settings: React.FC = () => {
             >
               {t("common.cancel")}
             </Button>
-            <Button type="button" variant="danger" size="md" onClick={handleClearConfirmed}>
+            <Button
+              type="button"
+              variant="danger"
+              size="md"
+              disabled={saving}
+              onClick={handleClearConfirmed}
+            >
               {t("settings.confirmClearOk")}
             </Button>
           </>

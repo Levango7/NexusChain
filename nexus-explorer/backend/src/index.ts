@@ -33,7 +33,7 @@ import {
   safeEqual,
   signApproverJwt,
 } from "./walletProxy.js";
-import { proxyGatewayGet } from "./gatewayProxy.js";
+import { proxyGatewayGet, registerMerchantSessionRoutes } from "./gatewayProxy.js";
 import { parseBlockHeight, parseListLimit } from "./params.js";
 import type { AddressResponseField } from "./contracts.js";
 
@@ -89,8 +89,8 @@ app.use(
       // 未命中白名单：不放行（不抛错，避免 500；浏览器侧会拦截响应）
       return callback(null, CORS_ALLOWED_ORIGINS.includes(origin));
     },
-    // 本 BFF 不依赖 Cookie 鉴权（凭据由调用方显式放在请求头），故关闭凭证
-    credentials: false,
+    // 商户会话使用 HttpOnly cookie；仅对显式白名单 Origin 放行凭据（同源无 Origin 也放行）
+    credentials: true,
   }),
 );
 app.use(express.json());
@@ -315,6 +315,7 @@ app.get("/api/events/head", (req: Request, res: Response) => {
 const GATEWAY_URL = (process.env.NEXUS_GATEWAY_URL ?? "http://localhost:8080").replace(/\/+$/, "");
 const GATEWAY_SIGNING_SECRET = process.env.NEXUS_REQUEST_SIGNING_SECRET ?? "";
 const gatewayProxyOptions = { gatewayUrl: GATEWAY_URL, signingSecret: GATEWAY_SIGNING_SECRET };
+registerMerchantSessionRoutes(app, gatewayProxyOptions);
 app.get(
   "/api/merchant/payments",
   (req, res) => void proxyGatewayGet(req, res, "/api/v1/payments", gatewayProxyOptions),

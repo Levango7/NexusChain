@@ -1,6 +1,6 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
-import { act, waitFor } from "@testing-library/react";
+import { waitFor } from "@testing-library/react";
 import { render, screen } from "../test-utils";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -9,16 +9,14 @@ import { useAuth } from "../../auth/useAuth";
 import Settings from "../../pages/Settings";
 
 /**
- * Settings 占位符碰撞测试（P2-D3 修复专项）。
+ * Settings 凭证配置（2026-12-28 BFF 会话迁移）。
  *
- * 验证修复：旧实现通过判断 secretInput === "••••••••••••••••" 来识别占位符状态，
- * 当用户实际输入相同字符串时会被误判为占位符，导致保存时使用旧 secret 而非用户输入。
- *
- * 修复：使用独立的 boolean state `secretIsPlaceholder` 跟踪占位符状态，
- * 避免字符串碰撞。
+ * 新契约：
+ *   - 凭证提交到 POST /api/merchant/session；浏览器不写 localStorage；
+ *   - Secret 输入框永不回填（已认证也不在浏览器保留 secret）；
+ *   - 保存成功/失败、清除会话均走 BFF。
  */
 
-// 确保 localStorage 可用且具有标准接口（jsdom 环境兼容）
 function ensureLocalStorage() {
   const store = new Map<string, string>();
   const ls = {
@@ -38,20 +36,21 @@ function ensureLocalStorage() {
   });
 }
 
-const SECRET_MASK = "••••••••••••••••";
+function mockResponse(status: number, body: unknown): Response {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    statusText: "",
+    json: async () => body,
+    text: async () => JSON.stringify(body),
+  } as unknown as Response;
+}
 
-// 收集 auth API 的 probe 组件
-let authApi: {
-  apiKey: string;
-  apiSecret: string;
-  isAuthenticated: boolean;
-  setCredentials: (k: string, s: string) => void;
-  clearCredentials: () => void;
-} | null = null;
+let fetchMock: ReturnType<typeof vi.fn>;
+let authApi: ReturnType<typeof useAuth> | null = null;
 
 function AuthProbe() {
-  const auth = useAuth();
-  authApi = auth;
+  authApi = useAuth();
   return null;
 }
 
@@ -68,246 +67,119 @@ function renderSettings() {
   );
 }
 
-describe("Settings 占位符碰撞测试（P2-D3 修复）", () => {
-  beforeEach(() => {
-    ensureLocalStorage();
-    localStorage.clear();
-    authApi = null;
-  });
+beforeEach(() => {
+  ensureLocalStorage();
+  localStorage.clear();
+  authApi = null;
+  fetchMock = vi.fn();
+  vi.stubGlobal("fetch", fetchMock);
+});
 
-  afterEach(() => {
-    localStorage.clear();
-    authApi = null;
-  });
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.clearAllMocks();
+});
 
-  it("未认证时 secret 输入框应为空（非占位符）", () => {
-    renderSettings();
-    const secretInput = screen.queryByLabelText(/API Secret/i) as HTMLInputElement | null;
-    // 未认证时应为空，不是占位符
-    if (secretInput) {
-      expect(secretInput.value).toBe("");
-    }
-  });
-
-  it("已认证时 secret 输入框应显示占位符掩码", async () => {
+describe("Settings BFF 会话凭证配置", () => {
+  it("未认证时 secret 输入框为空、状态显示未认证", async () => {
+    fetchMock.mockResolvedValueOnce(mockResponse(401, { error: "Merchant session required" }));
     renderSettings();
 
-    // 等待 authApi 可用
     await waitFor(() => expect(authApi).not.toBeNull());
-
-    // 设置凭证
-    act(() => {
-      authApi!.setCredentials("test-api-key", "test-secret-12345678");
-    });
-
-    // 等待 Settings 重新渲染并显示占位符
-    await waitFor(() => {
-      const secretInput = screen.queryByLabelText(/API Secret/i) as HTMLInputElement | null;
-      expect(secretInput).not.toBeNull();
-      expect(secretInput!.value).toBe(SECRET_MASK);
-    });
-  });
-
-  it("占位符状态下保存应保留原 secret（不误判为占位符碰撞）", async () => {
-    const user = userEvent.setup();
-    const originalSecret = "original-secret-12345678";
-
-    renderSettings();
-    await waitFor(() => expect(authApi).not.toBeNull());
-
-    act(() => {
-      authApi!.setCredentials("test-api-key-1", originalSecret);
-    });
-
-    // 等待占位符显示
-    await waitFor(() => {
-      const secretInput = screen.queryByLabelText(/API Secret/i) as HTMLInputElement | null;
-      expect(secretInput?.value).toBe(SECRET_MASK);
-    });
-
-    // 不修改 secret，直接点击保存
-    const saveButton = await screen.findByRole("button", { name: /保存凭证/ });
-    await user.click(saveButton);
-
-    // 关键断言：保存后 secret 应仍为原值（占位符状态保留原 secret）
-    await waitFor(() => {
-      expect(authApi!.apiSecret).toBe(originalSecret);
-    });
-  });
-
-  it("用户输入与占位符相同的字符串应被视为真实输入", async () => {
-    // 关键测试：用户输入 "••••••••••••••••" 应被视为真实输入，而非占位符
-    const user = userEvent.setup();
-
-    renderSettings();
-    await waitFor(() => expect(authApi).not.toBeNull());
-
-    act(() => {
-      authApi!.setCredentials("test-api-key-2", "initial-secret-12345678");
-    });
-
-    // 等待占位符显示
-    await waitFor(() => {
-      const secretInput = screen.queryByLabelText(/API Secret/i) as HTMLInputElement | null;
-      expect(secretInput?.value).toBe(SECRET_MASK);
-    });
-
-    const secretInput = screen.queryByLabelText(/API Secret/i) as HTMLInputElement;
-
-    // 聚焦清空占位符
-    await user.click(secretInput);
+    const secretInput = screen.getByLabelText(/API Secret/i) as HTMLInputElement;
     expect(secretInput.value).toBe("");
-
-    // 输入与占位符相同的字符串
-    await user.type(secretInput, SECRET_MASK);
-    expect(secretInput.value).toBe(SECRET_MASK);
-
-    // 修改 apiKey
-    const keyInput = screen.queryByLabelText(/API Key/i) as HTMLInputElement;
-    await user.clear(keyInput);
-    await user.type(keyInput, "new-api-key-12345");
-
-    // 点击保存
-    const saveButton = screen.getByRole("button", { name: /保存凭证/ });
-    await user.click(saveButton);
-
-    // 关键断言：保存后 secret 应为用户输入的 "••••••••••••••••"（真实输入）
-    // 而非旧的 "initial-secret-12345678"（占位符误判）
-    await waitFor(() => {
-      expect(authApi!.apiSecret).toBe(SECRET_MASK);
-    });
+    expect(await screen.findByText("未认证")).toBeInTheDocument();
   });
 
-  it("用户修改 secret 后保存应使用新 secret", async () => {
-    const user = userEvent.setup();
-    const newSecret = "new-secret-abcdef-123456";
-
+  it("已认证时只显示 API Key，secret 输入框仍为空（浏览器不持有 secret）", async () => {
+    localStorage.setItem("nexus_api_secret", "legacy-secret");
+    fetchMock.mockResolvedValueOnce(mockResponse(200, { apiKey: "stored-key", expiresAt: 1 }));
     renderSettings();
-    await waitFor(() => expect(authApi).not.toBeNull());
 
-    act(() => {
-      authApi!.setCredentials("test-api-key-3", "old-secret-12345678");
-    });
-
-    // 等待占位符显示
-    await waitFor(() => {
-      const secretInput = screen.queryByLabelText(/API Secret/i) as HTMLInputElement | null;
-      expect(secretInput?.value).toBe(SECRET_MASK);
-    });
-
-    const secretInput = screen.queryByLabelText(/API Secret/i) as HTMLInputElement;
-
-    // 聚焦清空占位符
-    await user.click(secretInput);
+    await waitFor(() => expect(screen.getByText("已认证")).toBeInTheDocument());
+    const secretInput = screen.getByLabelText(/API Secret/i) as HTMLInputElement;
     expect(secretInput.value).toBe("");
-
-    // 输入新 secret
-    await user.type(secretInput, newSecret);
-
-    // 点击保存
-    const saveButton = screen.getByRole("button", { name: /保存凭证/ });
-    await user.click(saveButton);
-
-    // 保存后 secret 应为新值
-    await waitFor(() => {
-      expect(authApi!.apiSecret).toBe(newSecret);
-    });
+    expect(screen.getByText("stored-key")).toBeInTheDocument();
+    expect(localStorage.getItem("nexus_api_secret")).toBeNull();
   });
 
-  it("清除凭证后 secret 输入框应为空", async () => {
+  it("保存凭证 POST 到 BFF，不写 localStorage，保存后清空 secret 输入", async () => {
     const user = userEvent.setup();
-
+    fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+      if (String(url) === "/api/merchant/session" && (!init || init.method === "GET")) {
+        return Promise.resolve(mockResponse(401, { error: "Merchant session required" }));
+      }
+      if (String(url) === "/api/merchant/session" && init?.method === "POST") {
+        return Promise.resolve(mockResponse(201, { apiKey: "merchant-key", expiresAt: 99 }));
+      }
+      return Promise.resolve(mockResponse(404, {}));
+    });
     renderSettings();
     await waitFor(() => expect(authApi).not.toBeNull());
 
-    act(() => {
-      authApi!.setCredentials("key-to-clear-1", "secret-to-clear-12345");
+    await user.type(screen.getByLabelText("API Key"), "merchant-key");
+    await user.type(screen.getByLabelText("API Secret"), "merchant-secret-123456");
+    await user.click(screen.getByRole("button", { name: /保存凭证/ }));
+
+    await waitFor(() => expect(screen.getByRole("status")).toBeInTheDocument());
+    const post = fetchMock.mock.calls.find(
+      ([url, init]) =>
+        String(url) === "/api/merchant/session" &&
+        (init as RequestInit | undefined)?.method === "POST",
+    ) as [string, RequestInit] | undefined;
+    expect(post).toBeTruthy();
+    expect(JSON.parse(String(post![1].body))).toEqual({
+      apiKey: "merchant-key",
+      apiSecret: "merchant-secret-123456",
     });
+    expect(localStorage.getItem("nexus_api_key")).toBeNull();
+    expect(localStorage.getItem("nexus_api_secret")).toBeNull();
+    expect((screen.getByLabelText("API Secret") as HTMLInputElement).value).toBe("");
+  });
 
-    // 等待占位符显示
-    await waitFor(() => {
-      const secretInput = screen.queryByLabelText(/API Secret/i) as HTMLInputElement | null;
-      expect(secretInput?.value).toBe(SECRET_MASK);
+  it("BFF 拒绝凭证时显示本地化错误，不写入认证状态", async () => {
+    const user = userEvent.setup();
+    fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+      if (String(url) === "/api/merchant/session" && init?.method === "POST") {
+        return Promise.resolve(mockResponse(401, { error: "Invalid merchant API credentials" }));
+      }
+      return Promise.resolve(mockResponse(401, { error: "Merchant session required" }));
     });
+    renderSettings();
+    await waitFor(() => expect(authApi).not.toBeNull());
 
-    // 点击清除 → 弹出二次确认（2026-09-16 审查：破坏性操作加确认）
-    const clearButton = screen.getByRole("button", { name: /清除凭证/ });
-    await user.click(clearButton);
+    await user.type(screen.getByLabelText("API Key"), "merchant-key");
+    await user.type(screen.getByLabelText("API Secret"), "wrong-secret-123456");
+    await user.click(screen.getByRole("button", { name: /保存凭证/ }));
 
-    // 确认对话框应出现
-    const dialog = await screen.findByRole("dialog");
-    expect(dialog).toBeInTheDocument();
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toMatch(/保存凭证失败/);
+    expect(authApi?.isAuthenticated).toBe(false);
+  });
 
-    // 取消不应清除
-    await user.click(screen.getByRole("button", { name: /取消/ }));
-    expect((screen.queryByLabelText(/API Secret/i) as HTMLInputElement | null)?.value).toBe(
-      SECRET_MASK,
-    );
+  it("清除凭证调用 DELETE session 并清空输入", async () => {
+    const user = userEvent.setup();
+    fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+      if (String(url) === "/api/merchant/session" && init?.method === "DELETE") {
+        return Promise.resolve(mockResponse(204, {}));
+      }
+      return Promise.resolve(mockResponse(200, { apiKey: "stored-key", expiresAt: 1 }));
+    });
+    renderSettings();
+    await waitFor(() => expect(screen.getByText("已认证")).toBeInTheDocument());
 
-    // 再次打开并确认
     await user.click(screen.getByRole("button", { name: /清除凭证/ }));
     await user.click(await screen.findByRole("button", { name: /确认清除/ }));
 
-    // 清除后 secret 输入框应为空
-    await waitFor(() => {
-      const secretInput = screen.queryByLabelText(/API Secret/i) as HTMLInputElement | null;
-      expect(secretInput?.value).toBe("");
-    });
-  });
-
-  it("占位符状态下聚焦应清空输入框等待重新输入", async () => {
-    const user = userEvent.setup();
-
-    renderSettings();
-    await waitFor(() => expect(authApi).not.toBeNull());
-
-    act(() => {
-      authApi!.setCredentials("key-focus-test", "secret-focus-12345678");
-    });
-
-    // 等待占位符显示
-    await waitFor(() => {
-      const secretInput = screen.queryByLabelText(/API Secret/i) as HTMLInputElement | null;
-      expect(secretInput?.value).toBe(SECRET_MASK);
-    });
-
-    const secretInput = screen.queryByLabelText(/API Secret/i) as HTMLInputElement;
-
-    // 聚焦应清空
-    await user.click(secretInput);
-    expect(secretInput.value).toBe("");
-  });
-
-  it("用户输入后不应再处于占位符状态", async () => {
-    const user = userEvent.setup();
-
-    renderSettings();
-    await waitFor(() => expect(authApi).not.toBeNull());
-
-    act(() => {
-      authApi!.setCredentials("key-state-test", "secret-state-12345678");
-    });
-
-    // 等待占位符显示
-    await waitFor(() => {
-      const secretInput = screen.queryByLabelText(/API Secret/i) as HTMLInputElement | null;
-      expect(secretInput?.value).toBe(SECRET_MASK);
-    });
-
-    const secretInput = screen.queryByLabelText(/API Secret/i) as HTMLInputElement;
-
-    // 聚焦清空
-    await user.click(secretInput);
-    // 输入部分字符
-    await user.type(secretInput, "partial-input-12345");
-
-    // 点击保存
-    const saveButton = screen.getByRole("button", { name: /保存凭证/ });
-    await user.click(saveButton);
-
-    // 保存后 secret 应为用户输入，而非原值
-    await waitFor(() => {
-      expect(authApi!.apiSecret).toBe("partial-input-12345");
-    });
+    await waitFor(() => expect(authApi?.isAuthenticated).toBe(false));
+    expect(
+      fetchMock.mock.calls.some(
+        ([url, init]) =>
+          String(url) === "/api/merchant/session" &&
+          (init as RequestInit | undefined)?.method === "DELETE",
+      ),
+    ).toBe(true);
+    expect((screen.getByLabelText("API Key") as HTMLInputElement).value).toBe("");
+    expect((screen.getByLabelText("API Secret") as HTMLInputElement).value).toBe("");
   });
 });

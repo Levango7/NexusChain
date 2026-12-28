@@ -1,34 +1,25 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
+import { waitFor } from "@testing-library/react";
 import { render, screen } from "../test-utils";
 
 /**
- * Settings 保存失败文案本地化（2026-12-17）。
+ * Settings 保存失败文案本地化。
  *
- * 修复前：`setError(err instanceof Error ? err.message : t("settings.errSaveFailed"))`
- * —— localStorage 写入失败、隐私模式等抛出的都是 Error 实例，于是中文界面里
- * 直接冒出浏览器原始英文串。修复后统一走 displayErrorMessage：
- * TypeError（网络/环境类）→ common.errorNetwork，未知错误 → settings.errSaveFailed。
+ * setCredentials 现在向 BFF 发请求；网络失败（TypeError: Failed to fetch）必须映射为
+ * 本地化文案，不把英文原始错误暴露到中文界面。
  */
 
-// 保存时抛 TypeError("Failed to fetch")，模拟 fetch / 环境层失败
 vi.mock("../../auth/useAuth", () => ({
   useAuth: () => ({
     apiKey: "test-api-key-1234",
-    apiSecret: "test-secret-1234567890",
     isAuthenticated: true,
-    setCredentials: () => {
-      throw new TypeError("Failed to fetch");
-    },
-    clearCredentials: vi.fn(),
+    setCredentials: () => Promise.reject(new TypeError("Failed to fetch")),
+    clearCredentials: vi.fn(async () => undefined),
   }),
 }));
 
-/**
- * jsdom（Node 26）默认不提供 localStorage，`useTheme` 与 AuthContext 会读它。
- * 这里给出最小可用的内存实现（与 Settings.placeholder.test 同构）。
- */
 function ensureLocalStorage() {
   const store = new Map<string, string>();
   Object.defineProperty(globalThis, "localStorage", {
@@ -65,8 +56,11 @@ describe("Settings 保存失败文案", () => {
       </MemoryRouter>,
     );
 
-    // 已认证状态下输入框预填（secret 为遮罩占位），直接保存即触发异常分支
-    await userEvent.setup().click(screen.getByRole("button", { name: /保存凭证/ }));
+    const user = userEvent.setup();
+    const keyInput = screen.getByLabelText("API Key") as HTMLInputElement;
+    await waitFor(() => expect(keyInput.value).toBe("test-api-key-1234"));
+    await user.type(screen.getByLabelText("API Secret"), "test-secret-1234567890");
+    await user.click(screen.getByRole("button", { name: /保存凭证/ }));
 
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toMatch(/无法连接到服务|保存凭证失败/);

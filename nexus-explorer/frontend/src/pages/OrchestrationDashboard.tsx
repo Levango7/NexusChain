@@ -44,7 +44,7 @@ const PAYMENTS_PAGE_LIMIT = 20;
  */
 const OrchestrationDashboard: React.FC = () => {
   const { t, i18n } = useTranslation();
-  const { apiKey, apiSecret, isAuthenticated } = useAuth();
+  const { isAuthenticated } = useAuth();
 
   const [payments, setPayments] = useState<OrchestratedPaymentDto[]>([]);
   /** 服务端返回的匹配总条数；缺失时为 null（提示文案要退化为不带总数的版本）。 */
@@ -84,21 +84,13 @@ const OrchestrationDashboard: React.FC = () => {
       // 注意：不传 merchantId —— 服务端按认证商户强制过滤。
       const pRes = await authenticatedRequest<PaymentListResponse>(
         `/api/v1/payments?limit=${PAYMENTS_PAGE_LIMIT}`,
-        {
-          method: "GET",
-          apiKey,
-          apiSecret,
-        },
+        { method: "GET" },
       );
       const cRes = await authenticatedRequest<ConnectorDto[]>("/api/v1/payments/connectors", {
         method: "GET",
-        apiKey,
-        apiSecret,
       });
       const rRes = await authenticatedRequest<RoutingRuleDto[]>("/api/v1/payments/routing-rules", {
         method: "GET",
-        apiKey,
-        apiSecret,
       });
 
       if (seq !== fetchSeq.current) return; // 旧响应晚到，丢弃
@@ -144,7 +136,7 @@ const OrchestrationDashboard: React.FC = () => {
         setLoading(false);
       }
     }
-  }, [apiKey, apiSecret, isAuthenticated, t]);
+  }, [isAuthenticated, t]);
 
   useEffect(() => {
     fetchData();

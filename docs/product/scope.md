@@ -64,8 +64,9 @@
   **商户控制台只读代理**：`/orchestration`、`/fund` 的读请求经 BFF 的
   `/api/merchant/{payments,connectors,routing-rules,fund-dashboard}` 由服务端代签转 gateway；
   `/wallet/approvals` 经同源 `/api/wallet/*` BFF 会话代理（JWT 由服务端注入）。
-- 上述代理目前只覆盖 allowlist 读端点；商户写请求尚未经 BFF 代理，商户控制台浏览器
-  仍持有 API Key/Secret 供 BFF 校验（见 `nexus-explorer/frontend/src/api/client.ts` 与 `wallet.ts`）。
+- 上述代理目前只覆盖 allowlist 读端点；商户写请求尚未经 BFF 代理。商户控制台凭证经
+  `POST /api/merchant/session` 校验后保存在 BFF 的 HttpOnly+SameSite=Strict 加密会话 cookie
+  （30 分钟、无状态），浏览器不持久化 API Secret（见 `nexus-explorer/frontend/src/api/client.ts` 与 `wallet.ts`）。
   单容器同源不等于商户/审批端到端可用，仍须真实浏览器链路测试与鉴权验收证明。
 - 实际入口与连接方式在发布前必须由部署清单和真实浏览器链路测试共同证明；
   未经验证的“统一入口”只按愿景描述。

@@ -32,7 +32,7 @@ async function saveTestCredentials(page: Page) {
   await page.locator("#api-key").fill(randomUUID().replace(/-/g, ""));
   await page.locator("#api-secret").fill(randomUUID().replace(/-/g, ""));
   await page.getByRole("button", { name: "保存凭证" }).click();
-  await expect(page.getByText("凭证已保存")).toBeVisible();
+  await expect(page.getByText("凭证已保存到会话")).toBeVisible();
 }
 
 test("axe WCAG A/AA：全部公开页面零违规", async ({ page }) => {
@@ -66,6 +66,10 @@ test("axe WCAG A/AA：资金、编排、提现保护页数据态零违规", asyn
       return;
     }
     const url = new URL(request.url());
+    if (url.pathname === "/api/merchant/session") {
+      await route.continue();
+      return;
+    }
     let payload: unknown = {};
     if (url.pathname === "/api/merchant/fund-dashboard") {
       payload = {

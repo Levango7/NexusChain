@@ -27,6 +27,18 @@ test("XSS 载荷只按文本渲染，不创建元素也不执行标记", async (
     "Access-Control-Allow-Headers": "*",
   };
   await page.addInitScript(() => Object.assign(window, { __xssExecuted: false }));
+  await page.route("**/api/merchant/session", async (route) => {
+    const method = route.request().method();
+    if (method === "DELETE") {
+      await route.fulfill({ status: 204 });
+      return;
+    }
+    await route.fulfill({
+      status: method === "POST" ? 201 : 200,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ apiKey: "e2e-key", expiresAt: Date.now() + 1_800_000 }),
+    });
+  });
   await page.route("**/api/merchant/fund-dashboard", async (route) => {
     if (route.request().method() === "OPTIONS") {
       await route.fulfill({ status: 200, headers: corsHeaders, body: "" });
@@ -58,7 +70,7 @@ test("XSS 载荷只按文本渲染，不创建元素也不执行标记", async (
   await page.locator("#api-key").fill(randomUUID().replace(/-/g, ""));
   await page.locator("#api-secret").fill(randomUUID().replace(/-/g, ""));
   await page.getByRole("button", { name: "保存凭证" }).click();
-  await expect(page.getByText("凭证已保存")).toBeVisible();
+  await expect(page.getByText("凭证已保存到会话")).toBeVisible();
   await page.goto(`${origin}/fund`);
   await expect(page.getByText(attack, { exact: true })).toHaveCount(2);
   await expect(page.locator('img[src="x"]')).toHaveCount(0);
