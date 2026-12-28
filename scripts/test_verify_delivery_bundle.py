@@ -53,6 +53,18 @@ class VerifierContractTests(unittest.TestCase):
         self.assertEqual(self.mod.FAIL, statuses.get('V3 gitSha'))
         self.assertEqual(self.mod.FAIL, statuses.get('V3 manifest'))
 
+    def test_unknown_git_sha_fails(self):
+        write_json(os.path.join(self.bundle, 'manifest.json'), {
+            'imageCount': 1,
+            'images': [{'image': 'example:1'}],
+            'gitSha': 'unknown',
+            'sbom': {'enabled': True},
+        })
+        self.mod.v3_manifest(self.bundle, None)
+        statuses = {dim: status for dim, status, _ in self.mod.results}
+        self.assertEqual(self.mod.FAIL, statuses.get('V3 gitSha'))
+        self.assertEqual(self.mod.FAIL, statuses.get('V3 manifest'))
+
     def test_missing_cve_evidence_fails(self):
         self.mod.v7_evidence(self.bundle)
         self.assertEqual(self.mod.FAIL, self.mod.results[-1][1])
@@ -75,6 +87,28 @@ class VerifierContractTests(unittest.TestCase):
         self.assertEqual(self.mod.PASS, self.mod.results[-1][1])
 
         write_json(os.path.join(cve, 'cve-summary.json'), {'images': {}})
+        self.mod.results.clear()
+        self.mod.v7_evidence(self.bundle)
+        self.assertEqual(self.mod.FAIL, self.mod.results[-1][1])
+
+    def test_cve_evidence_must_match_image_names(self):
+        cve = os.path.join(self.bundle, 'evidence', 'cve')
+        os.makedirs(cve)
+        write_json(os.path.join(cve, 'cve-summary.json'), {'images': {'other_1': {}}})
+        with open(os.path.join(cve, 'image-other_1.json'), 'w', encoding='utf-8') as fh:
+            fh.write('{"Results": []}')
+        self.mod.v7_evidence(self.bundle)
+        self.assertEqual(self.mod.FAIL, self.mod.results[-1][1])
+
+        # 数量对但 summary 名不对、报告名也不对，均必须失败（不能只数个数）
+        write_json(os.path.join(cve, 'cve-summary.json'), {'images': {'example_1': {}}})
+        self.mod.results.clear()
+        self.mod.v7_evidence(self.bundle)
+        self.assertEqual(self.mod.FAIL, self.mod.results[-1][1])
+
+        with open(os.path.join(cve, 'image-example_1.json'), 'w', encoding='utf-8') as fh:
+            fh.write('{"Results": []}')
+        write_json(os.path.join(cve, 'cve-summary.json'), {'images': {'other_1': {}}})
         self.mod.results.clear()
         self.mod.v7_evidence(self.bundle)
         self.assertEqual(self.mod.FAIL, self.mod.results[-1][1])

@@ -288,6 +288,11 @@ def load_baseline() -> set[str]:
                 if line.strip() and not line.startswith('#')}
 
 
+def baseline_growth(previous: set[str], current: set[str]) -> list[str]:
+    """基线只准收缩：返回 current 里不在 previous 的键（为空才允许写回）。"""
+    return sorted(k for k in current if k not in previous)
+
+
 def load_type_allowlist() -> set[str]:
     """已登记的额外 type（官方六种始终允许）。"""
     allowed = set(OFFICIAL_TYPES)
@@ -430,7 +435,13 @@ def selftest() -> int:
                 failures += 1
             detail = '; '.join('%s:%s' % (kind, ident) for kind, ident, _ in errors)
             print('  [%s] %-32s expect=%d got=%d %s' % (flag, name, expect_rc, got, detail[:70]))
-    print('selftest: %d/%d 通过' % (len(cases) - failures, len(cases)))
+    growth_ok = baseline_growth({'a|1'}, {'a|1', 'b|2'}) == ['b|2']
+    shrink_ok = baseline_growth({'a|1', 'b|2'}, {'a|1'}) == []
+    if not (growth_ok and shrink_ok):
+        failures += 1
+    print('  [%s] T17 基线写入只准收缩（增长被拒/收缩放行）' % ('PASS' if growth_ok and shrink_ok else 'FAIL'))
+    total_cases = len(cases) + 1
+    print('selftest: %d/%d 通过' % (total_cases - failures, total_cases))
     return 1 if failures else 0
 
 
@@ -465,6 +476,12 @@ def main() -> int:
     if args.update_baseline:
         # 基线只记结构性缺口：逾期项是"还没人签收"，不是"历史遗留"，写进基线等于永久豁免
         structural = {k for k in keys if k.split('|')[0] != 'overdue-unacked'}
+        added = baseline_growth(baseline, structural)
+        if added:
+            print('❌ 基线只准收缩：拒绝写入 %d 条新增结构性缺口（须修复或走显式政策变更）：' % len(added))
+            for key in added[:30]:
+                print('  - %s' % key)
+            return 1
         write_baseline(structural)
         print('基线已更新：%d 条（原 %d 条，逾期项不入基线）' % (len(structural), len(baseline)))
         return 0
