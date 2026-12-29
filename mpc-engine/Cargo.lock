@@ -227,9 +227,9 @@ checksum = "9330f8b2ff13f34540b44e946ef35111825727b38d33286ef986142615121801"
 
 [[package]]
 name = "cggmp21"
-version = "0.6.3"
+version = "0.6.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3309aeafc6311b8823faa1ee73e2e776b7fd5a0b3531ee72ec7f1acf40136ffc"
+checksum = "e4418b34b3ef842287c70b2854a9399e62b55970d680bdc05b3ff8f56bc46755"
 dependencies = [
  "cggmp21-keygen",
  "digest",
