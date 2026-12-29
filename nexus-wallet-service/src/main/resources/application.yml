@@ -186,6 +186,26 @@ nexus:
       expiry-interval-ms: ${NEX_CUSTODY_ADJUSTMENT_EXPIRY_INTERVAL_MS:300000}
       expiry-initial-delay-ms: ${NEX_CUSTODY_ADJUSTMENT_EXPIRY_INITIAL_DELAY_MS:120000}
 
+    # 人工 cold→hot 调拨（2026-12-29）：默认关闭；系统只做受控记录，不发起冷签名、
+    # 不广播、不自动重试。启用时必须同时配置单笔/日累计上限、TTL 秒数、运营 hot-floor，
+    # 且 nexus.wallet.platform-address（固定热钱包目标）与
+    # nexus.custody.cold-wallet-address（冷钱包来源）非空、格式合法且互不相同；
+    # 缺一项启动失败（不硬编码业务数字）。
+    # 流程：OPERATOR/ADMIN 提案 → 两名不同 ADMIN 双签 → 线下冷签名/转账取得真实
+    # txHash → 回填 txHash/证据确认 → 账本写 COLD-/HOT+ 两条 REBALANCE 分录。
+    # 双签后不会自动过账。HOT 低于 hot-floor 只记 CRITICAL + counter
+    # （REBALANCE_REQUIRED），不自动动账。
+    manual-rebalance:
+      enabled: ${NEX_CUSTODY_MANUAL_REBALANCE_ENABLED:false}
+      max-single-amount: ${NEX_CUSTODY_MANUAL_REBALANCE_MAX_SINGLE:}
+      max-daily-amount: ${NEX_CUSTODY_MANUAL_REBALANCE_MAX_DAILY:}
+      hot-floor: ${NEX_CUSTODY_MANUAL_REBALANCE_HOT_FLOOR:}
+      ttl-seconds: ${NEX_CUSTODY_MANUAL_REBALANCE_TTL_SECONDS:}
+      expiry-interval-ms: ${NEX_CUSTODY_MANUAL_REBALANCE_EXPIRY_INTERVAL_MS:300000}
+      expiry-initial-delay-ms: ${NEX_CUSTODY_MANUAL_REBALANCE_EXPIRY_INITIAL_DELAY_MS:120000}
+      check-interval-ms: ${NEX_CUSTODY_MANUAL_REBALANCE_CHECK_INTERVAL_MS:60000}
+      check-initial-delay-ms: ${NEX_CUSTODY_MANUAL_REBALANCE_CHECK_INITIAL_DELAY_MS:60000}
+
     # 链上托管余额观察器 v1（2026-12-15）：只读，默认关闭。
     # 通过 nexus-core 的 POST /rpc（nexus_getBalance）读取平台托管地址原生 NEX 余额，
     # 与账本 COLD 投影比较；差异超阈值只记 CRITICAL + metric，不写账本、不建提案、

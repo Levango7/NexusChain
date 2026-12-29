@@ -90,6 +90,24 @@ public class CustodyLedgerService {
         NEGATIVE_BALANCE
     }
 
+    /** 人工 cold→hot 调拨过账结果。 */
+    public enum ManualRebalanceResult {
+        /** COLD 腿与 HOT 腿均已 POSTED，余额已更新（平台总托管不变）。 */
+        POSTED,
+        /** 同一 requestId 的两腿分录已存在且全等。 */
+        ALREADY_POSTED,
+        /** 当前 COLD 余额不足以完成本次调出。 */
+        INSUFFICIENT_COLD,
+        /** 单笔金额超过当前配置上限（确认时重检）。 */
+        SINGLE_LIMIT_EXCEEDED,
+        /** 当日累计调拨额超限（确认时重检）。 */
+        DAILY_LIMIT_EXCEEDED,
+        /** 该 chainTxHash 已被其他账本分录使用，拒绝重复入账。 */
+        DUPLICATE_TX_HASH,
+        /** 等待余额行锁期间提案已过 TTL。 */
+        EXPIRED
+    }
+
     @Value("${nexus.custody.asset:NEX}")
     private String custodyAsset = "NEX";
 
@@ -542,6 +560,146 @@ public class CustodyLedgerService {
     }
 
     /**
+     * 人工 cold→hot 调拨过账（2026-12-29）：同事务写 COLD 负腿与 HOT 正腿两条
+     * {@link CustodyLedgerEntryType#REBALANCE} 分录并更新两侧投影，平台总托管不变。
+     *
+     * <p>本方法只负责账本事实记录：链上冷签名/转账由运维在系统外完成并回填真实
+     * {@code chainTxHash} + {@code evidenceRef}；系统不广播、不自动重试、不把哈希
+     * 当作已核链上事实。幂等键 {@code REBALANCE:<requestId>:COLD} /
+     * {@code REBALANCE:<requestId>:HOT}；两腿全等重试返回
+     * {@link ManualRebalanceResult#ALREADY_POSTED}，部分存在则 fail-closed。</p>
+     *
+     * <p>不变量：金额正数且最多 8 位小数；单笔/日累计限额在锁内按当前配置复检；
+     * 日累计只统计 COLD 腿，避免两腿被 sum(abs) 双计；固定锁序 HOT → COLD；
+     * COLD 余额不足不写分录、不动余额。</p>
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public ManualRebalanceResult postManualColdToHotRebalance(
+            String requestId, BigDecimal amount, String asset,
+            BigDecimal maxSingleAmount, BigDecimal maxDailyAmount, LocalDateTime dayStart,
+            LocalDateTime expiresAt, String chainTxHash, String evidenceRef, String reason,
+            String createdBy, String approvedBy) {
+        if (requestId == null || requestId.isBlank()) {
+            throw new IllegalArgumentException("requestId is required");
+        }
+        if (amount == null || amount.signum() <= 0) {
+            throw new IllegalArgumentException("manual rebalance amount must be positive");
+        }
+        org.nexus.sdk.wallet.NexAmounts.requireAtMost8Decimals(amount, "manual rebalance amount");
+        if (maxSingleAmount == null || maxDailyAmount == null || dayStart == null
+                || expiresAt == null) {
+            throw new IllegalArgumentException(
+                    "maxSingleAmount/maxDailyAmount/dayStart/expiresAt are required");
+        }
+        if (maxSingleAmount.signum() <= 0 || maxDailyAmount.signum() <= 0) {
+            throw new IllegalArgumentException("manual rebalance limits must be positive");
+        }
+        requireText(chainTxHash, "chainTxHash");
+        requireText(evidenceRef, "evidenceRef");
+        requireText(reason, "reason");
+        requireText(createdBy, "createdBy");
+        requireText(approvedBy, "approvedBy");
+        String normalizedTxHash = chainTxHash.trim();
+        if (normalizedTxHash.length() > 128) {
+            throw new IllegalArgumentException("chainTxHash must be at most 128 chars");
+        }
+        if (normalizedTxHash.toUpperCase(Locale.ROOT).startsWith("SIMULATED-")) {
+            throw new IllegalArgumentException(
+                    "manual rebalance requires a real chainTxHash, not a SIMULATED- placeholder");
+        }
+        String normalizedEvidence = evidenceRef.trim();
+        if (normalizedEvidence.length() > 256) {
+            throw new IllegalArgumentException("evidenceRef must be at most 256 chars");
+        }
+        String normalizedReason = reason.trim();
+        if (normalizedReason.length() > 512) {
+            throw new IllegalArgumentException("reason must be at most 512 chars");
+        }
+        String normalizedCreatedBy = createdBy.trim();
+        String normalizedApprovedBy = approvedBy.trim();
+        if (normalizedCreatedBy.length() > 64 || normalizedApprovedBy.length() > 64) {
+            throw new IllegalArgumentException("createdBy/approvedBy must be at most 64 chars");
+        }
+        if (normalizedCreatedBy.equals(normalizedApprovedBy)) {
+            throw new IllegalArgumentException("createdBy must differ from approvedBy");
+        }
+        String normalizedAsset = normalizeAsset(asset);
+
+        String coldKey = manualRebalanceColdKey(requestId);
+        String hotKey = manualRebalanceHotKey(requestId);
+
+        // 固定锁序 HOT → COLD：与提现扣账、归集、ADJUSTMENT 一致，无环。
+        CustodyBalanceEntity hot = balanceRepository.findByTierForUpdate(TIER_HOT)
+                .orElseThrow(() -> new IllegalStateException("HOT balance row not initialized"));
+        CustodyBalanceEntity cold = balanceRepository.findByTierForUpdate(TIER_COLD)
+                .orElseThrow(() -> new IllegalStateException("COLD balance row not initialized"));
+        assertAssetMatches(hot, normalizedAsset);
+        assertAssetMatches(cold, normalizedAsset);
+
+        Optional<CustodyLedgerEntryEntity> coldEntry =
+                entryRepository.findByEntryKeyForUpdate(coldKey);
+        Optional<CustodyLedgerEntryEntity> hotEntry =
+                entryRepository.findByEntryKeyForUpdate(hotKey);
+        if (coldEntry.isPresent() || hotEntry.isPresent()) {
+            if (coldEntry.isPresent() && hotEntry.isPresent()
+                    && isCompleteManualRebalancePair(coldEntry.get(), hotEntry.get(), amount,
+                    normalizedAsset, normalizedTxHash, normalizedEvidence,
+                    normalizedCreatedBy, normalizedApprovedBy)) {
+                return ManualRebalanceResult.ALREADY_POSTED;
+            }
+            throw new IllegalStateException(
+                    "manual rebalance ledger entries mismatch or partial for " + requestId);
+        }
+        // 同一笔链上交易只能支撑一笔人工调拨；否则可用同一 txHash 建多条申请，
+        // 在没有第二笔链上转账的情况下重复增加 HOT / 减少 COLD。
+        if (entryRepository.findFirstByChainTxHash(normalizedTxHash).isPresent()) {
+            return ManualRebalanceResult.DUPLICATE_TX_HASH;
+        }
+
+        if (!expiresAt.isAfter(LocalDateTime.now())) {
+            return ManualRebalanceResult.EXPIRED;
+        }
+        if (amount.compareTo(maxSingleAmount) > 0) {
+            return ManualRebalanceResult.SINGLE_LIMIT_EXCEEDED;
+        }
+        BigDecimal daily = entryRepository.sumAbsPostedByTypeAndAssetAndTierAndStatusSince(
+                CustodyLedgerEntryType.REBALANCE, normalizedAsset, TIER_COLD,
+                CustodyLedgerStatus.POSTED, dayStart);
+        if (daily == null) {
+            daily = BigDecimal.ZERO;
+        }
+        if (daily.add(amount).compareTo(maxDailyAmount) > 0) {
+            return ManualRebalanceResult.DAILY_LIMIT_EXCEEDED;
+        }
+
+        BigDecimal currentHot = hot.getBalance() == null ? BigDecimal.ZERO : hot.getBalance();
+        BigDecimal currentCold = cold.getBalance() == null ? BigDecimal.ZERO : cold.getBalance();
+        if (currentCold.compareTo(amount) < 0) {
+            return ManualRebalanceResult.INSUFFICIENT_COLD;
+        }
+
+        LocalDateTime now = LocalDateTime.now();
+        entryRepository.save(manualRebalanceEntry(coldKey, TIER_COLD, normalizedAsset,
+                amount.negate(), normalizedTxHash, normalizedEvidence, normalizedReason,
+                normalizedCreatedBy, normalizedApprovedBy, now));
+        entryRepository.save(manualRebalanceEntry(hotKey, TIER_HOT, normalizedAsset,
+                amount, normalizedTxHash, normalizedEvidence, normalizedReason,
+                normalizedCreatedBy, normalizedApprovedBy, now));
+
+        hot.setAsset(normalizedAsset);
+        hot.setBalance(currentHot.add(amount));
+        balanceRepository.save(hot);
+        cold.setAsset(normalizedAsset);
+        cold.setBalance(currentCold.subtract(amount));
+        balanceRepository.save(cold);
+        log.info("Custody ledger manual cold->hot rebalance posted: requestId={}, asset={},"
+                        + " amount={}, hotAfter={}, coldAfter={}, txHash={}",
+                requestId, normalizedAsset, amount, hot.getBalance(), cold.getBalance(),
+                normalizedTxHash);
+        return ManualRebalanceResult.POSTED;
+    }
+
+    /**
      * 手工 HOT→COLD 归集过账（D Phase 1b）：两腿分录 + 两侧余额，同一事务。
      *
      * <p><b>先记账、再广播</b>：调用方在链上转账前调用本方法，把余额先扣住；
@@ -814,6 +972,64 @@ public class CustodyLedgerService {
                         + " coldAfter={}",
                 requestId, amount, fee, hot.getBalance(), cold.getBalance());
         return SweepReversalResult.REVERSED;
+    }
+
+    private static String manualRebalanceColdKey(String requestId) {
+        return "REBALANCE:" + requestId + ":COLD";
+    }
+
+    private static String manualRebalanceHotKey(String requestId) {
+        return "REBALANCE:" + requestId + ":HOT";
+    }
+
+    private boolean isCompleteManualRebalancePair(CustodyLedgerEntryEntity coldEntry,
+                                                  CustodyLedgerEntryEntity hotEntry,
+                                                  BigDecimal amount, String asset,
+                                                  String chainTxHash, String evidenceRef,
+                                                  String createdBy, String approvedBy) {
+        return CustodyLedgerStatus.POSTED.equals(coldEntry.getStatus())
+                && CustodyLedgerStatus.POSTED.equals(hotEntry.getStatus())
+                && CustodyLedgerEntryType.REBALANCE.equals(coldEntry.getEntryType())
+                && CustodyLedgerEntryType.REBALANCE.equals(hotEntry.getEntryType())
+                && CustodyLedgerSource.CUSTODY_REBALANCE.equals(coldEntry.getSource())
+                && CustodyLedgerSource.CUSTODY_REBALANCE.equals(hotEntry.getSource())
+                && TIER_COLD.equals(coldEntry.getTier())
+                && TIER_HOT.equals(hotEntry.getTier())
+                && asset.equals(coldEntry.getAsset())
+                && asset.equals(hotEntry.getAsset())
+                && coldEntry.getAmount() != null && hotEntry.getAmount() != null
+                && coldEntry.getAmount().compareTo(amount.negate()) == 0
+                && hotEntry.getAmount().compareTo(amount) == 0
+                && chainTxHash.equals(coldEntry.getChainTxHash())
+                && chainTxHash.equals(hotEntry.getChainTxHash())
+                && evidenceRef.equals(coldEntry.getEvidenceRef())
+                && evidenceRef.equals(hotEntry.getEvidenceRef())
+                && createdBy.equals(coldEntry.getCreatedBy())
+                && createdBy.equals(hotEntry.getCreatedBy())
+                && approvedBy.equals(coldEntry.getApprovedBy())
+                && approvedBy.equals(hotEntry.getApprovedBy());
+    }
+
+    private CustodyLedgerEntryEntity manualRebalanceEntry(String entryKey, String tier,
+                                                          String asset, BigDecimal signedAmount,
+                                                          String chainTxHash, String evidenceRef,
+                                                          String reason, String createdBy,
+                                                          String approvedBy, LocalDateTime now) {
+        CustodyLedgerEntryEntity entry = new CustodyLedgerEntryEntity();
+        entry.setEntryKey(entryKey);
+        entry.setTier(tier);
+        entry.setAsset(asset);
+        entry.setAmount(signedAmount);
+        entry.setEntryType(CustodyLedgerEntryType.REBALANCE);
+        entry.setSource(CustodyLedgerSource.CUSTODY_REBALANCE);
+        entry.setStatus(CustodyLedgerStatus.POSTED);
+        entry.setChainTxHash(chainTxHash);
+        entry.setEvidenceRef(evidenceRef);
+        entry.setReason(reason);
+        entry.setCreatedBy(createdBy);
+        entry.setApprovedBy(approvedBy);
+        entry.setPostedAt(now);
+        return entry;
     }
 
     private static String sweepOutKey(String requestId) {

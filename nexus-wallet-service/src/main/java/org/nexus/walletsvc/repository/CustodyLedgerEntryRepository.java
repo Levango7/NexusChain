@@ -18,6 +18,9 @@ public interface CustodyLedgerEntryRepository extends JpaRepository<CustodyLedge
 
     Optional<CustodyLedgerEntryEntity> findByEntryKey(String entryKey);
 
+    /** 同一链上交易哈希不得被两笔不同分录复用（防同一 tx 重复入账）。 */
+    Optional<CustodyLedgerEntryEntity> findFirstByChainTxHash(String chainTxHash);
+
     /**
      * 当前读（SELECT ... FOR UPDATE）：同一幂等键的并发写入必须在余额行锁之后串行化。
      */
@@ -45,6 +48,22 @@ public interface CustodyLedgerEntryRepository extends JpaRepository<CustodyLedge
     BigDecimal sumAbsPostedByTypeAndAssetSince(
             @Param("type") org.nexus.walletsvc.entity.CustodyLedgerEntryType type,
             @Param("asset") String asset,
+            @Param("status") CustodyLedgerStatus status,
+            @Param("since") java.time.LocalDateTime since);
+
+    /**
+     * 某个 tier 当日已 POSTED 的指定类型分录绝对金额合计。
+     *
+     * <p>REBALANCE 每次会写 COLD/HOT 两腿，跨 tier 的 sum(abs) 会把同一笔金额
+     * 计两次；日累计限额必须按单腿（COLD 腿）统计。</p>
+     */
+    @Query("select coalesce(sum(abs(e.amount)), 0) from CustodyLedgerEntryEntity e "
+            + "where e.entryType = :type and e.asset = :asset and e.tier = :tier "
+            + "and e.status = :status and e.postedAt >= :since")
+    BigDecimal sumAbsPostedByTypeAndAssetAndTierAndStatusSince(
+            @Param("type") org.nexus.walletsvc.entity.CustodyLedgerEntryType type,
+            @Param("asset") String asset,
+            @Param("tier") String tier,
             @Param("status") CustodyLedgerStatus status,
             @Param("since") java.time.LocalDateTime since);
 }
