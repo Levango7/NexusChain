@@ -99,7 +99,7 @@ class CustodyManualRebalanceServiceTest {
         assertEquals("0xtestplatformwallet00000000000000", proposed.hotAddress());
         assertEquals("0xtestcoldwallet000000000000000000", proposed.coldAddress());
 
-        assertEquals("APPROVED", service.approve("MR-1", ADMIN_A).status());
+        assertEquals("PROPOSED", service.approve("MR-1", ADMIN_A).status());
         assertEquals("APPROVED", service.approve("MR-1", ADMIN_B).status());
         assertTrue(entryRepository.findByEntryKey("REBALANCE:MR-1:COLD").isEmpty());
         assertTrue(entryRepository.findByEntryKey("REBALANCE:MR-1:HOT").isEmpty());
@@ -168,7 +168,7 @@ class CustodyManualRebalanceServiceTest {
         service.approve("MR-2", ADMIN_B);
         assertThrows(CustodyManualRebalanceConflictException.class,
                 () -> service.approve("MR-2", ADMIN_B));
-        assertEquals("APPROVED", service.get("MR-2").orElseThrow().status());
+        assertEquals("PROPOSED", service.get("MR-2").orElseThrow().status());
         assertThrows(CustodyManualRebalanceConflictException.class,
                 () -> service.confirm("MR-2", TX_HASH, EVIDENCE, OPERATOR));
         assertTrue(entryRepository.findByEntryKey("REBALANCE:MR-2:COLD").isEmpty());

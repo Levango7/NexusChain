@@ -269,7 +269,9 @@ public class CustodyManualRebalanceService {
         }
         if (proposal.getApprover1() == null) {
             proposal.setApprover1(normalizedApprover);
-            proposal.setStatus(Status.APPROVED);
+            // 第一签仍保持 PROPOSED：只有两名不同 ADMIN 都批准后才进入 APPROVED。
+            // 否则外部流程把 status=APPROVED 当作"可发起线下冷转账"时，会在仅一签时
+            // 就执行不可撤回的链上动作。
             return View.from(proposalRepository.save(proposal));
         }
         if (normalizedApprover.equals(proposal.getApprover1())) {
@@ -283,12 +285,13 @@ public class CustodyManualRebalanceService {
             throw new CustodyManualRebalanceConflictException(
                     "manual rebalance already has two distinct approvals");
         }
-        if (proposal.getStatus() != Status.APPROVED) {
+        if (proposal.getStatus() != Status.PROPOSED) {
             throw new CustodyManualRebalanceConflictException(
                     "manual rebalance proposal is not awaiting second approval: "
                             + proposal.getStatus());
         }
         proposal.setApprover2(normalizedApprover);
+        proposal.setStatus(Status.APPROVED);
         proposalRepository.save(proposal);
         count("approved");
         return View.from(proposal);
@@ -530,6 +533,10 @@ public class CustodyManualRebalanceService {
         if (normalized.toUpperCase(Locale.ROOT).startsWith("SIMULATED-")) {
             throw new IllegalArgumentException(
                     "txHash must be a real chain transaction hash, not SIMULATED-");
+        }
+        // 0x 十六进制哈希大小写等价：统一小写，避免仅改大小写绕过 chainTxHash 复用检查。
+        if (normalized.matches("^0[xX][0-9a-fA-F]+$")) {
+            normalized = "0x" + normalized.substring(2).toLowerCase(Locale.ROOT);
         }
         return normalized;
     }

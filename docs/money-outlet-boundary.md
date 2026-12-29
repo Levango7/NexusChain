@@ -130,7 +130,8 @@
     `nexus.custody.cold-wallet-address`（冷钱包来源）非空、合法、互不相同；缺一项
     启动失败。`enabled=false` 时控制器不注册（路径 404），不留下休眠资金端点。
   - 流程：`POST /api/v1/wallet/custody/manual-rebalances`（OPERATOR/ADMIN）提案 →
-    两名不同 ADMIN 各自 `approve`（提案人不能审批）→ **双签后不自动过账** →
+    两名不同 ADMIN 各自 `approve`（提案人不能审批；第一签后状态仍为 `PROPOSED`，
+    两签后才进入 `APPROVED`，外部流程不得把单签当可转账）→ **双签后不自动过账** →
     运维在离线/MPC 冷签流程完成链上转账并取得真实 `txHash` → OPERATOR/ADMIN
     `confirm` 回填 `txHash` + `evidenceRef` → 同一事务写两腿分录：
     `REBALANCE:<requestId>:COLD`（COLD 负）与 `REBALANCE:<requestId>:HOT`
@@ -138,6 +139,8 @@
   - 账本层在锁内复检：单笔限额、日累计限额（只统计 COLD 腿避免两腿双计）、
     COLD 余额充足、提案 TTL、固定锁序 HOT→COLD、两腿幂等、`chainTxHash` 未被
     任何既有账本分录使用；任何一项不满足都不写分录、不动余额。平台总托管不变。
+    0x 十六进制哈希按小写归一后查重；V17 另外在 `custody_manual_rebalances.tx_hash`
+    上加唯一索引，防止并发确认时同一哈希落到两个提案。
   - 系统不发起冷签名、不广播、不自动重试；回填的 `txHash` 只是操作人提供的证据，
     不是系统已核链上事实。`SIMULATED-` 占位哈希/空证据被拒绝；账实差异仍由 COLD
     观察器与人工对账发现。HOT 低于 `hot-floor` 时只记 CRITICAL + counter

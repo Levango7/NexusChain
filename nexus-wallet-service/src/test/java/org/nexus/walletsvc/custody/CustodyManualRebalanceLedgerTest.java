@@ -114,6 +114,22 @@ class CustodyManualRebalanceLedgerTest {
     }
 
     @Test
+    @DisplayName("0x 十六进制 txHash 大小写归一后再查重")
+    void hexTxHashCaseIsNormalizedForDuplicateCheck() {
+        assertEquals(CustodyLedgerService.ManualRebalanceResult.POSTED,
+                postWithTxHash("LR-HEX1", new BigDecimal("100"), new BigDecimal("1000"),
+                        new BigDecimal("1500"), LocalDateTime.now().plusHours(1),
+                        "0xABCDEF1234"));
+        assertEquals("0xabcdef1234", entryRepository
+                .findByEntryKey("REBALANCE:LR-HEX1:COLD").orElseThrow().getChainTxHash());
+        assertEquals(CustodyLedgerService.ManualRebalanceResult.DUPLICATE_TX_HASH,
+                postWithTxHash("LR-HEX2", new BigDecimal("50"), new BigDecimal("1000"),
+                        new BigDecimal("1500"), LocalDateTime.now().plusHours(1),
+                        "0xabcdef1234"));
+        assertTrue(entryRepository.findByEntryKey("REBALANCE:LR-HEX2:COLD").isEmpty());
+    }
+
+    @Test
     @DisplayName("两腿只存在一条时 fail-closed，不补写另一条")
     void partialPairFailsClosed() {
         CustodyLedgerEntryEntity partial = new CustodyLedgerEntryEntity();
