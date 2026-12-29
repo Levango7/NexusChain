@@ -79,7 +79,7 @@ class CustodyManualRebalanceLedgerTest {
         assertEquals(CustodyLedgerStatus.POSTED, cold.getStatus());
         assertEquals(0, new BigDecimal("-100").compareTo(cold.getAmount()));
         assertEquals(0, new BigDecimal("100").compareTo(hot.getAmount()));
-        assertEquals(TX_HASH, cold.getChainTxHash());
+        assertEquals(txHashFor("LR-1"), cold.getChainTxHash());
         assertEquals(EVIDENCE, cold.getEvidenceRef());
         assertEquals(OPERATOR, cold.getCreatedBy());
         assertEquals(APPROVER, cold.getApprovedBy());
@@ -93,6 +93,24 @@ class CustodyManualRebalanceLedgerTest {
         assertThrows(IllegalStateException.class, () -> post("LR-1", new BigDecimal("101"),
                 new BigDecimal("1000"), new BigDecimal("1500"),
                 LocalDateTime.now().plusHours(1)));
+    }
+
+    @Test
+    @DisplayName("同一 chainTxHash 不得支撑第二笔调拨（防重复记账）")
+    void duplicateTxHashIsRejected() {
+        assertEquals(CustodyLedgerService.ManualRebalanceResult.POSTED,
+                postWithTxHash("LR-D1", new BigDecimal("100"), new BigDecimal("1000"),
+                        new BigDecimal("1500"), LocalDateTime.now().plusHours(1), TX_HASH));
+        BigDecimal hotBefore = ledgerService.getBalance("HOT", "NEX");
+        BigDecimal coldBefore = ledgerService.getBalance("COLD", "NEX");
+
+        assertEquals(CustodyLedgerService.ManualRebalanceResult.DUPLICATE_TX_HASH,
+                postWithTxHash("LR-D2", new BigDecimal("50"), new BigDecimal("1000"),
+                        new BigDecimal("1500"), LocalDateTime.now().plusHours(1), TX_HASH));
+        assertTrue(entryRepository.findByEntryKey("REBALANCE:LR-D2:COLD").isEmpty());
+        assertTrue(entryRepository.findByEntryKey("REBALANCE:LR-D2:HOT").isEmpty());
+        assertEquals(0, hotBefore.compareTo(ledgerService.getBalance("HOT", "NEX")));
+        assertEquals(0, coldBefore.compareTo(ledgerService.getBalance("COLD", "NEX")));
     }
 
     @Test
@@ -183,9 +201,20 @@ class CustodyManualRebalanceLedgerTest {
                                                              BigDecimal single,
                                                              BigDecimal daily,
                                                              LocalDateTime expiresAt) {
+        return postWithTxHash(requestId, amount, single, daily, expiresAt,
+                txHashFor(requestId));
+    }
+
+    private CustodyLedgerService.ManualRebalanceResult postWithTxHash(
+            String requestId, BigDecimal amount, BigDecimal single, BigDecimal daily,
+            LocalDateTime expiresAt, String txHash) {
         return ledgerService.postManualColdToHotRebalance(requestId, amount, "NEX",
                 single, daily, LocalDate.now().atStartOfDay(), expiresAt,
-                TX_HASH, EVIDENCE, "manual cold->hot rebalance", OPERATOR, APPROVER);
+                txHash, EVIDENCE, "manual cold->hot rebalance", OPERATOR, APPROVER);
+    }
+
+    private static String txHashFor(String requestId) {
+        return "0x" + requestId.replace("-", "") + "abcdef";
     }
 
     private void setBalance(String tier, BigDecimal amount) {

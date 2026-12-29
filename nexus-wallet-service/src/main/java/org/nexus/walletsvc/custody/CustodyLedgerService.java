@@ -102,6 +102,8 @@ public class CustodyLedgerService {
         SINGLE_LIMIT_EXCEEDED,
         /** 当日累计调拨额超限（确认时重检）。 */
         DAILY_LIMIT_EXCEEDED,
+        /** 该 chainTxHash 已被其他账本分录使用，拒绝重复入账。 */
+        DUPLICATE_TX_HASH,
         /** 等待余额行锁期间提案已过 TTL。 */
         EXPIRED
     }
@@ -647,6 +649,11 @@ public class CustodyLedgerService {
             }
             throw new IllegalStateException(
                     "manual rebalance ledger entries mismatch or partial for " + requestId);
+        }
+        // 同一笔链上交易只能支撑一笔人工调拨；否则可用同一 txHash 建多条申请，
+        // 在没有第二笔链上转账的情况下重复增加 HOT / 减少 COLD。
+        if (entryRepository.findFirstByChainTxHash(normalizedTxHash).isPresent()) {
+            return ManualRebalanceResult.DUPLICATE_TX_HASH;
         }
 
         if (!expiresAt.isAfter(LocalDateTime.now())) {

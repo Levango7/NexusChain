@@ -381,6 +381,10 @@ public class CustodyManualRebalanceService {
                 count("limit_exceeded", "limit", "daily");
                 throw new CustodyManualRebalanceConflictException(
                         "daily manual rebalance limit would be exceeded");
+            case DUPLICATE_TX_HASH:
+                count("duplicate_tx_hash");
+                throw new CustodyManualRebalanceConflictException(
+                        "txHash is already used by another custody ledger entry");
             case INSUFFICIENT_COLD:
                 count("limit_exceeded", "limit", "insufficient_cold");
                 throw new CustodyManualRebalanceConflictException(

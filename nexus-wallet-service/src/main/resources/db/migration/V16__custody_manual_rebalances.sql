@@ -47,3 +47,7 @@ CREATE INDEX idx_custody_manual_rebalance_status_expires
     ON custody_manual_rebalances (status, expires_at);
 CREATE INDEX idx_custody_manual_rebalance_created
     ON custody_manual_rebalances (created_at);
+
+-- 人工调拨确认时按 chain_tx_hash 检查是否已被既有分录使用（防同一笔链上交易重复入账）。
+CREATE INDEX idx_custody_ledger_chain_tx_hash
+    ON custody_ledger_entries (chain_tx_hash);

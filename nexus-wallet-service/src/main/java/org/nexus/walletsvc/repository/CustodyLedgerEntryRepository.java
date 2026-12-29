@@ -18,6 +18,9 @@ public interface CustodyLedgerEntryRepository extends JpaRepository<CustodyLedge
 
     Optional<CustodyLedgerEntryEntity> findByEntryKey(String entryKey);
 
+    /** 同一链上交易哈希不得被两笔不同分录复用（防同一 tx 重复入账）。 */
+    Optional<CustodyLedgerEntryEntity> findFirstByChainTxHash(String chainTxHash);
+
     /**
      * 当前读（SELECT ... FOR UPDATE）：同一幂等键的并发写入必须在余额行锁之后串行化。
      */

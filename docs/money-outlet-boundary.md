@@ -136,8 +136,8 @@
     `REBALANCE:<requestId>:COLD`（COLD 负）与 `REBALANCE:<requestId>:HOT`
     （HOT 正），`entry_type=REBALANCE`、`source=CUSTODY_REBALANCE`。
   - 账本层在锁内复检：单笔限额、日累计限额（只统计 COLD 腿避免两腿双计）、
-    COLD 余额充足、提案 TTL、固定锁序 HOT→COLD、两腿幂等；任何一项不满足都不写
-    分录、不动余额。平台总托管不变。
+    COLD 余额充足、提案 TTL、固定锁序 HOT→COLD、两腿幂等、`chainTxHash` 未被
+    任何既有账本分录使用；任何一项不满足都不写分录、不动余额。平台总托管不变。
   - 系统不发起冷签名、不广播、不自动重试；回填的 `txHash` 只是操作人提供的证据，
     不是系统已核链上事实。`SIMULATED-` 占位哈希/空证据被拒绝；账实差异仍由 COLD
     观察器与人工对账发现。HOT 低于 `hot-floor` 时只记 CRITICAL + counter
