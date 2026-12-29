@@ -3,8 +3,8 @@
 
 设计原则：
   · 用外部手段（Python 标准库 + 系统 git/node）验证，不调用包内 doctor.sh / acceptance-e2e.sh；
-  · 覆盖 7 个维度：完整性、jar 结构、manifest 自洽、配置一致性、签名工具 fail-closed、认证材料、
-    CVE 证据覆盖（仅当 manifest.sbom.enabled=true，即打包时请求 --with-sbom）；
+  · 覆盖 8 个维度：完整性、jar 结构、manifest 自洽、配置一致性、签名工具 fail-closed、认证材料、
+    CVE 证据覆盖（仅当 manifest.sbom.enabled=true，即打包时请求 --with-sbom）、镜像 provenance；
   · 退出码：0 = 全部通过；1 = 有 FAIL；2 = 参数/输入不可读。
 
 用法:
@@ -23,6 +23,7 @@ import os
 import re
 import subprocess
 import sys
+import tarfile
 import tempfile
 import zipfile
 
@@ -358,6 +359,106 @@ def v7_evidence(bundle: str):
     record('V7 CVE evidence', FAIL if problems else PASS, detail)
 
 
+def _read_image_config(tar_path: str) -> dict:
+    """从 docker save 的 tar 中读取 config JSON（只取 config，不展开层）。"""
+    with tarfile.open(tar_path, 'r:*') as archive:
+        member = archive.extractfile('manifest.json')
+        if member is None:
+            raise ValueError('tar 内缺 manifest.json')
+        docker_manifest = json.loads(member.read().decode('utf-8'))
+        config_name = docker_manifest[0].get('Config') if docker_manifest else None
+        if not config_name:
+            raise ValueError('tar manifest 缺 Config')
+        config_member = archive.extractfile(config_name)
+        if config_member is None:
+            raise ValueError('tar 内缺 config')
+        config = json.loads(config_member.read().decode('utf-8'))
+    if not isinstance(config, dict):
+        raise ValueError('config 不是 JSON 对象')
+    return config
+
+
+def v8_image_provenance(bundle: str):
+    """V8: 第一方镜像 tar 的 OCI revision 标签必须存在且全部一致。
+
+    第一方镜像按仓库路径含 `/nexuschain/` 识别（如
+    ghcr.io/<owner>/nexuschain/nexus-gateway:<tag>）；第三方的 busybox 等不要求标签。
+    仅校验 `images/*.tar` 里真实存在的元数据，不重新拉镜像。
+    """
+    try:
+        with open(os.path.join(bundle, 'manifest.json'), encoding='utf-8') as fh:
+            manifest = json.load(fh)
+    except Exception as e:
+        record('V8 image provenance', FAIL, f'manifest.json 不可读: {e}')
+        return
+
+    images = []
+    for item in manifest.get('images', []):
+        if isinstance(item, dict):
+            image = str(item.get('image', '') or '').strip()
+        elif isinstance(item, str):
+            image = item.strip()
+        else:
+            image = ''
+        if image:
+            images.append(image)
+    first_party = [image for image in images if '/nexuschain/' in image]
+    if not first_party:
+        record('V8 image provenance', SKIP, 'manifest 无 /nexuschain/ 第一方镜像')
+        return
+
+    images_dir = os.path.join(bundle, 'images')
+    if not os.path.isdir(images_dir):
+        record('V8 image provenance', SKIP, 'images/ 不存在（未用 --with-images），无法核对 revision 标签')
+        return
+
+    missing_tars = []
+    missing_labels = []
+    read_errors = []
+    revisions: dict[str, list[str]] = {}
+    for image in first_party:
+        tar_path = os.path.join(images_dir, image.replace('/', '_').replace(':', '_') + '.tar')
+        if not os.path.isfile(tar_path):
+            missing_tars.append(image)
+            continue
+        try:
+            config = _read_image_config(tar_path)
+        except Exception as e:
+            read_errors.append(f'{image}: {type(e).__name__}: {e}')
+            continue
+        labels = (config.get('config') or {}).get('Labels') or {}
+        revision = str(labels.get('org.opencontainers.image.revision', '') or '').strip() \
+            if isinstance(labels, dict) else ''
+        if not revision:
+            missing_labels.append(image)
+            continue
+        revisions.setdefault(revision, []).append(image)
+
+    problems = []
+    if missing_tars:
+        problems.append(f'缺第一方镜像 tar {len(missing_tars)} 个: {missing_tars[:3]}')
+    if missing_labels:
+        problems.append(f'{len(missing_labels)} 个第一方镜像缺 OCI revision 标签: {missing_labels[:3]}')
+    if read_errors:
+        problems.append(f'{len(read_errors)} 个镜像 tar 读取失败: {read_errors[:3]}')
+    if len(revisions) > 1:
+        details = [f'{rev[:12]}({len(names)})' for rev, names in revisions.items()]
+        problems.append(f'第一方镜像 revision 偏斜: {", ".join(details)}')
+    if problems:
+        record('V8 image provenance', FAIL, '; '.join(problems))
+        return
+
+    revision, names = next(iter(revisions.items()))
+    manifest_sha = str(manifest.get('gitSha', '') or '').strip()
+    if manifest_sha and revision != manifest_sha:
+        record('V8 image provenance', 'WARN',
+               f'{len(names)} 个第一方镜像 revision 一致（{revision[:12]}），'
+               f'但 ≠ manifest.gitSha（{manifest_sha[:12]}）')
+    else:
+        record('V8 image provenance', PASS,
+               f'{len(names)} 个第一方镜像 revision 一致且 = manifest.gitSha（{revision[:12]}）')
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('bundle', help='交付包目录')
@@ -377,6 +478,7 @@ def main():
     v5_sign_tool(args.repo, args.node)
     v6_attestation(bundle)
     v7_evidence(bundle)
+    v8_image_provenance(bundle)
 
     fails = [r for r in results if r[1] == FAIL]
     print(f'\n汇总: {len(results)} 项，FAIL={len(fails)}')
