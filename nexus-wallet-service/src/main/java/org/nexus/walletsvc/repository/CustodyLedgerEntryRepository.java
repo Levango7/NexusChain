@@ -47,4 +47,20 @@ public interface CustodyLedgerEntryRepository extends JpaRepository<CustodyLedge
             @Param("asset") String asset,
             @Param("status") CustodyLedgerStatus status,
             @Param("since") java.time.LocalDateTime since);
+
+    /**
+     * 某个 tier 当日已 POSTED 的指定类型分录绝对金额合计。
+     *
+     * <p>REBALANCE 每次会写 COLD/HOT 两腿，跨 tier 的 sum(abs) 会把同一笔金额
+     * 计两次；日累计限额必须按单腿（COLD 腿）统计。</p>
+     */
+    @Query("select coalesce(sum(abs(e.amount)), 0) from CustodyLedgerEntryEntity e "
+            + "where e.entryType = :type and e.asset = :asset and e.tier = :tier "
+            + "and e.status = :status and e.postedAt >= :since")
+    BigDecimal sumAbsPostedByTypeAndAssetAndTierAndStatusSince(
+            @Param("type") org.nexus.walletsvc.entity.CustodyLedgerEntryType type,
+            @Param("asset") String asset,
+            @Param("tier") String tier,
+            @Param("status") CustodyLedgerStatus status,
+            @Param("since") java.time.LocalDateTime since);
 }

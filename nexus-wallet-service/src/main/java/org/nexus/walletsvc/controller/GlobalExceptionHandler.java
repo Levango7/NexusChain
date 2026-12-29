@@ -3,6 +3,7 @@ package org.nexus.walletsvc.controller;
 import org.nexus.walletsvc.approval.WithdrawalNotFoundException;
 import org.nexus.walletsvc.approval.WithdrawalStateException;
 import org.nexus.walletsvc.custody.CustodyAdjustmentConflictException;
+import org.nexus.walletsvc.custody.CustodyManualRebalanceConflictException;
 import org.nexus.walletsvc.custody.CustodyTransferAwaitingApprovalException;
 import org.nexus.walletsvc.custody.CustodyTransferUnverifiedException;
 import org.slf4j.Logger;
@@ -157,6 +158,20 @@ public class GlobalExceptionHandler {
         log.warn("Custody adjustment conflict: {}", e.getMessage());
         Map<String, Object> payload = new HashMap<>();
         payload.put("status", "ADJUSTMENT_CONFLICT");
+        payload.put("error", e.getMessage());
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(payload);
+    }
+
+    /**
+     * 人工 cold→hot 调拨业务冲突（409）：提案已拒绝/过期、未完成双签、自批/重复审批、
+     * 限额命中、COLD 不足或确认证据不合规等。
+     */
+    @ExceptionHandler(CustodyManualRebalanceConflictException.class)
+    public ResponseEntity<Object> handleManualRebalanceConflict(
+            CustodyManualRebalanceConflictException e) {
+        log.warn("Custody manual rebalance conflict: {}", e.getMessage());
+        Map<String, Object> payload = new HashMap<>();
+        payload.put("status", "MANUAL_REBALANCE_CONFLICT");
         payload.put("error", e.getMessage());
         return ResponseEntity.status(HttpStatus.CONFLICT).body(payload);
     }

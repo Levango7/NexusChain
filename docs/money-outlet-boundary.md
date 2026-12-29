@@ -48,8 +48,8 @@
 | 1 | 提现 `execute` 曾可被并发/重复调用各自广播 | 同一笔提现重复出款 | **已修**（v2.71.0：`APPROVED→EXECUTING` 原子抢占 + 两条回归门禁） |
 | 2 | 自动提现调度无 ShedLock、无开关 | 多副本重复出款 | **已修**（v2.71.0：`@SchedulerLock` + `nexus.auto-withdraw.enabled`） |
 | 3 | 出款户名一致性校验因无解析器 Bean 而恒跳过 | 可绑定非同名账户（二清环节失守） | **已修**（v2.71.0：生产改由 `MerchantRepository` 取商户名，护栏真正生效） |
-| 4 | `POST /api/v1/wallet/custody/rebalance` 的 floor pull 名为冷→热，实际由 gateway 用**热钱包公钥**签名（`fromAddress` 被忽略）⇒ 链上 hot→目标地址、账本 COLD→HOT，方向相反 | 自动回补会走错方向并造成账实不符 | **已 fail-closed**（2026-12-03：`legacyColdPathsEnabled=false`，floor pull 在余额变更/链上调用前抛错）。自动 cold→hot 仍未实现：需 MPC 冷钱包签名（`MpcColdWalletController`，ROLE_SIGNER/2-of-3）或人工离线操作；`CUSTODY_REBALANCE` 审批类型/限额/热地址配置未定义。 |
-| 5 | `withdrawFromCold` 一次调用触发**两次**链上动作（消耗一次提现审批 + 冷热调拨），且冷腿同受 #4 的热钱包签名问题影响 | 语义重叠，误接即重复/反向动账 | **已从 `CustodyService` 接口移除且生产实现硬关闭**（2026-12-03：接口无声明；`legacyColdPathsEnabled=false` 时在审批消耗前抛错；实现标 `@Deprecated(forRemoval)`，测试显式反射开启）。**Payout 腿已实现**（2026-12-04：热钱包出款 + HOT 幂等扣账）；**cold→hot 腿仍待产品决策**：必须先有冷签名通道（MPC/人工）与 `CUSTODY_REBALANCE` 审批/限额，不得复用当前 gateway 通道。 |
+| 4 | `POST /api/v1/wallet/custody/rebalance` 的 floor pull 名为冷→热，实际由 gateway 用**热钱包公钥**签名（`fromAddress` 被忽略）⇒ 链上 hot→目标地址、账本 COLD→HOT，方向相反 | 自动回补会走错方向并造成账实不符 | **自动路径仍 fail-closed**（2026-12-03：`legacyColdPathsEnabled=false`，floor pull 在余额变更/链上调用前抛错）。**人工路线已落地**（2026-12-29）：`manual-rebalances` 受控记录，双 ADMIN 审批 + 固定热/冷地址 + 必填真实 txHash/证据 + 限额/TTL，默认关闭；系统不冷签名、不广播。自动冷签名仍未实现。 |
+| 5 | `withdrawFromCold` 一次调用触发**两次**链上动作（消耗一次提现审批 + 冷热调拨），且冷腿同受 #4 的热钱包签名问题影响 | 语义重叠，误接即重复/反向动账 | **已从 `CustodyService` 接口移除且生产实现硬关闭**（2026-12-03：接口无声明；`legacyColdPathsEnabled=false` 时在审批消耗前抛错；实现标 `@Deprecated(forRemoval)`，测试显式反射开启）。**Payout 腿已实现**（2026-12-04：热钱包出款 + HOT 幂等扣账）；**人工 cold→hot 记账腿已实现**（2026-12-29，见 §3.1）；自动冷签名腿仍未实现，不得复用当前 gateway 通道。 |
 | 6 | 提现审批链不校验/不冻结托管余额 | 理论上可超额提现 | **已修**（2026-12-04）：签名广播前校验币种（仅托管资产）与 HOT 余额，不足 fail-closed；`EXECUTED/EXECUTED_UNVERIFIED` 同事务幂等扣 HOT（`custody_withdrawal_debits`，V9），余额不足留 PENDING 重试，不扣成负数。 |
 | 7 | 大额提现（≥1 万）在 signing 侧转人工审批后，wallet 侧直接置 FAILED | 语义错（不是失败而是待审批），两条审批流未打通 | **已修**（2026-10-27 `(c)-lite`，#285 `45df2e05`）：signing 2001 持久化 `signingApprovalId` 并置 `AWAITING_APPROVAL`（不是 FAILED）；重试走 `resumeSigningApproval` 只查询/推进既有审批，绝不再次 `signTransfer`；审批通过后再广播并落 `EXECUTED`/`EXECUTED_UNVERIFIED`。回归：`WithdrawalSigningApprovalReuseTest`、`WithdrawalBusinessApprovalLegTest`、`WithdrawalDoubleSpendGuardTest`。 |
 | 8 | `ManualPayoutExecutor` 的"台账"只在进程内存 | 重启失忆、无核销端点 | **已修**（2026-12-20）：`manual_payout_tasks`（V115）落库 reference/账户/金额快照，同 reference 幂等；ADMIN `GET /api/v1/auto-withdraw/manual-payouts?status=PENDING|SETTLED|ALL` 查询、`POST /api/v1/auto-withdraw/manual-payouts/{reference}/confirm` 回填 bankRef 核销；PENDING→SETTLED 原子更新，同 bankRef 幂等、异 bankRef 409。运维操作见 `docs/runbooks/manual-payout-admin.md`。 |
@@ -122,8 +122,27 @@
   自动把链上热钱包余额同步进账本的路径。启用提现前必须先把 HOT 初始化为链上热钱包的
   **实际可支配余额**（人工核对后的受控操作）；否则预检会把所有提现 fail-closed，表现为
   升级后「全部提现失败」。这不是余额自动发现机制，账本与链上的一致性仍需对账。
-- **Cold→HOT 腿仍未实现**：依赖 `MpcColdWalletController` 真冷签名通道（或人工离线金库）
-  与 `CUSTODY_REBALANCE` 审批类型/限额/热地址配置；这些前置项未定之前自动路径保持 fail-closed。
+- **自动 Cold→HOT 腿仍未实现**：依赖 `MpcColdWalletController` 真冷签名通道与独立
+  `CUSTODY_REBALANCE` 跨服务状态机；自动路径保持 fail-closed。
+- **人工 Cold→HOT 路线已落地（2026-12-29，默认关闭）**：
+  - 配置前缀 `nexus.custody.manual-rebalance.*`；启用必须同时配置单笔/日累计上限、
+    `hot-floor`、TTL 秒数，且 `nexus.wallet.platform-address`（固定热钱包目标）与
+    `nexus.custody.cold-wallet-address`（冷钱包来源）非空、合法、互不相同；缺一项
+    启动失败。`enabled=false` 时控制器不注册（路径 404），不留下休眠资金端点。
+  - 流程：`POST /api/v1/wallet/custody/manual-rebalances`（OPERATOR/ADMIN）提案 →
+    两名不同 ADMIN 各自 `approve`（提案人不能审批）→ **双签后不自动过账** →
+    运维在离线/MPC 冷签流程完成链上转账并取得真实 `txHash` → OPERATOR/ADMIN
+    `confirm` 回填 `txHash` + `evidenceRef` → 同一事务写两腿分录：
+    `REBALANCE:<requestId>:COLD`（COLD 负）与 `REBALANCE:<requestId>:HOT`
+    （HOT 正），`entry_type=REBALANCE`、`source=CUSTODY_REBALANCE`。
+  - 账本层在锁内复检：单笔限额、日累计限额（只统计 COLD 腿避免两腿双计）、
+    COLD 余额充足、提案 TTL、固定锁序 HOT→COLD、两腿幂等；任何一项不满足都不写
+    分录、不动余额。平台总托管不变。
+  - 系统不发起冷签名、不广播、不自动重试；回填的 `txHash` 只是操作人提供的证据，
+    不是系统已核链上事实。`SIMULATED-` 占位哈希/空证据被拒绝；账实差异仍由 COLD
+    观察器与人工对账发现。HOT 低于 `hot-floor` 时只记 CRITICAL + counter
+    （`REBALANCE_REQUIRED`），不自动动账。
+  - 回归：`CustodyManualRebalanceServiceTest`、`CustodyManualRebalanceLedgerTest`。
 - **升级注意**：V9 迁移只覆盖升级后的新执行。升级前已 `EXECUTED/EXECUTED_UNVERIFIED` 的
   历史提现没有扣账记录，需一次性人工对账（按链上热钱包流水核对 HOT 余额），不得用本功能
   自动回补。
@@ -239,8 +258,9 @@ UNVERIFIED/EXECUTING 直接返回，绝不二次广播）；新的一次归集�
   上次未广播 ⇒ 不自动重试；用 `GET /custody/sweeps/anomalies`（`ADMIN`/`OPERATOR`，
   EXECUTING/UNVERIFIED 最旧优先）和 `custody_transfer_pending` 人工核对链上。
 - **旧入口**：`DefaultCustodyService.depositToCold` 在 ledger mode 直接报错并指向本端点
-  （旧签名没有幂等键，重试可能二次归集）。自动 `rebalance` 仍禁用——cold→hot 冷签名
-  缺失；热钱包 cap 的**自动**归集改由独立的 opt-in 任务负责（见下）。
+  （旧签名没有幂等键，重试可能二次归集）。自动 `rebalance` 仍禁用——cold→hot 自动冷签名
+  缺失；人工 cold→hot 受控记账走 `manual-rebalances`（默认关闭，见 §3.1）。
+  热钱包 cap 的**自动**归集改由独立的 opt-in 任务负责（见下）。
 
 **自动 HOT→COLD 归集（D Phase 1c，2026-12-08，默认关闭）**：
 `nexus.custody.auto-sweep.enabled=true` 才实际执行；默认 false，不改变任何现有行为。
@@ -276,8 +296,9 @@ UNVERIFIED/EXECUTING 直接返回，绝不二次广播）；新的一次归集�
 
 **账本模式**：`nexus.custody.ledger-mode` 在 `application.yml` 默认 `true`。为 true 时
 `DefaultCustodyService.depositToCold / transferColdToHotInternal / seedBalances / rebalance`
-全部硬失败，避免绕过账本直接写余额（手工归集走上面的 `/custody/sweep`；自动 rebalance
-仍待 cold→hot 冷签名）。`CustodyLedgerStartupGuard` 只允许在 `dev/test/local` 关闭账本模式，
+全部硬失败，避免绕过账本直接写余额（手工归集走上面的 `/custody/sweep`；人工 cold→hot
+受控记账走 `manual-rebalances`，默认关闭；自动 rebalance 仍缺冷签名通道）。
+`CustodyLedgerStartupGuard` 只允许在 `dev/test/local` 关闭账本模式，
 其他 profile（含 staging/自定义）关闭即拒绝启动。
 
 **ADJUSTMENT 提案（D Phase 2 v1，2026-12-10，默认关闭）**：
@@ -401,8 +422,8 @@ UNVERIFIED/EXECUTING 直接返回，绝不二次广播）；新的一次归集�
 - 因此仍不宣称「已广播结果一定不会丢失本地记录」；只宣称「不会被本地/全局事务
   回滚，且不会因重试造成二次放款」。
 
-**Phase 2 剩余**：链上余额只读观察器与 `ADJUSTMENT` 提案、多资产投影重建、signing
-侧执行结果查询；cold→hot 冷腿仍待产品/审批/限额拍板。
+**Phase 2 剩余**：多资产投影重建、signing 侧执行结果查询；自动 cold→hot 冷签名腿仍需
+真正冷签名通道与跨服务状态机（人工 cold→hot 受控记账已落地，默认关闭，见 §3.1）。
 
 ## 4. 改动检查清单（动任一条链前先过一遍）
 
