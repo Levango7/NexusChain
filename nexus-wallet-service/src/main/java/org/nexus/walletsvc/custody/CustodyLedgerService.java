@@ -607,6 +607,10 @@ public class CustodyLedgerService {
             throw new IllegalArgumentException(
                     "manual rebalance requires a real chainTxHash, not a SIMULATED- placeholder");
         }
+        // 0x 十六进制哈希大小写等价：统一小写后再查重/落库，防大小写绕过复用检查。
+        if (normalizedTxHash.matches("^0[xX][0-9a-fA-F]+$")) {
+            normalizedTxHash = "0x" + normalizedTxHash.substring(2).toLowerCase(Locale.ROOT);
+        }
         String normalizedEvidence = evidenceRef.trim();
         if (normalizedEvidence.length() > 256) {
             throw new IllegalArgumentException("evidenceRef must be at most 256 chars");
