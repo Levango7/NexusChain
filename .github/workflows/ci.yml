@@ -118,6 +118,9 @@ jobs:
           python scripts/check-app-env-contract.py
           python scripts/test_app_env_contract.py
 
+      - name: 镜像构建 OCI revision/source 标签回归（2026-12-29）
+        run: python scripts/test_workflow_image_provenance.py
+
       # 打包一致性（2026-09-21 新增）
       # 背景：nexus-core 的 jar 任务排除了 application*.properties/yml
       # （为避免 core 作为库时污染下游服务的配置链），但其注释断言
@@ -1651,6 +1654,9 @@ jobs:
           tags: |
             ${{ env.REGISTRY }}/${{ steps.img_prefix.outputs.prefix }}/${{ matrix.module }}:latest
             ${{ env.REGISTRY }}/${{ steps.img_prefix.outputs.prefix }}/${{ matrix.module }}:${{ github.sha }}
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
 
       - name: 重试退避（60s）
         if: steps.push1.outcome == 'failure'
@@ -1672,6 +1678,9 @@ jobs:
           tags: |
             ${{ env.REGISTRY }}/${{ steps.img_prefix.outputs.prefix }}/${{ matrix.module }}:latest
             ${{ env.REGISTRY }}/${{ steps.img_prefix.outputs.prefix }}/${{ matrix.module }}:${{ github.sha }}
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
 
       - name: 重试退避（120s）
         if: steps.push1.outcome == 'failure' && steps.push2.outcome == 'failure'
@@ -1693,6 +1702,9 @@ jobs:
           tags: |
             ${{ env.REGISTRY }}/${{ steps.img_prefix.outputs.prefix }}/${{ matrix.module }}:latest
             ${{ env.REGISTRY }}/${{ steps.img_prefix.outputs.prefix }}/${{ matrix.module }}:${{ github.sha }}
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
 
       # 裁决：三个 outcome 里有一个 success 才算成；其余情况必须判红。
       # cancelled/skipped 不等于实际执行过一次失败重试，错误文案必须保留这个区别。

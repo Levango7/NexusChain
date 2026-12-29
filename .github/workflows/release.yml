@@ -202,6 +202,9 @@ jobs:
           file: ./${{ matrix.module }}/Dockerfile
           push: true
           tags: ${{ env.REGISTRY }}/${{ steps.prefix.outputs.value }}/${{ matrix.module }}:dryrun
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
 
       - name: Build and push image（tag = git tag 版本号）
         id: push
@@ -215,6 +218,9 @@ jobs:
             ${{ env.REGISTRY }}/${{ steps.prefix.outputs.value }}/${{ matrix.module }}:${{ github.ref_name }}
             ${{ env.REGISTRY }}/${{ steps.prefix.outputs.value }}/${{ matrix.module }}:latest
             ${{ env.REGISTRY }}/${{ steps.prefix.outputs.value }}/${{ matrix.module }}:staging
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
 
       # 2026-11-06（发布后 digest 扫描）：把 buildx 自报的 manifest digest 落盘并上传。
       # 为什么必须记 digest：tag 可被覆盖（:latest / :staging 随下个版本移动），
