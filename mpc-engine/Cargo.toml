@@ -19,7 +19,9 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 # === 门限签名密码学库（唯一路径：CGGMP21）===
-# LFDT-Lockness/cggmp21 0.6.3：state-of-art 门限 ECDSA（Kudelski 审计）。
+# LFDT-Lockness/cggmp21 0.6.4：state-of-art 门限 ECDSA（Kudelski 审计）。
+# 0.6.4 修复 RUSTSEC-2026-0739（Ring-Pedersen 参数零知识证明可伪造，
+# critical 9.6；0.6.3 及以下受影响）。
 # 关键能力（旧 GG20 路径无法做到的）：
 #   1. 全部协议消息类型 pub（keygen ThresholdMsg/signing Msg/AuxOnlyMsg）——
 #      分布式转发的前提（GG20 的 OfflineProtocolMessage 是 crate 私有）
@@ -33,7 +35,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # **GG20 退役（PLAN-001-R2，2026-10-08）**：GG20 可信协调器路径及其 GPL-3.0 系
 # crate（multi-party-ecdsa / centipede / bulletproof-kzen / round-based 0.1 /
 # zk-paillier）已从依赖树整体删除——本 crate 现无 GPL/AGPL 依赖。
-cggmp21 = { version = "0.6.3", features = ["state-machine", "curve-secp256k1"] }
+cggmp21 = { version = "0.6.4", features = ["state-machine", "curve-secp256k1"] }
 # sha2 0.10：cggmp21 依赖 digest 0.10 trait（GenericArray 等新 API）。
 # 别名 sha2_010 为历史命名（退役前用于与 GG20 系的 sha2 0.9 隔离）——
 # 依赖树中现已无第二个 sha2 版本，可择机在后续清理批次改回 `sha2`。
