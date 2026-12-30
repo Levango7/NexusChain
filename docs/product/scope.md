@@ -85,6 +85,10 @@
 
 ## 8. 仍未拍板（保留 `[待确认]`，不要擅自视为已定）
 
+- 租户严格模式与旧退款 API 兼容开关：**已定口径**（2026-12-30），
+  `nexus.tenant.require-api-key=false` 与 `nexus.legacy-refund.enabled=true`
+  保持为兼容期默认值，不是安全缺口；启用/关闭窗口见
+  `docs/decision-tenant-strict-mode-and-legacy-refund-2026-12-30.md`；
 - 具体目标客户、地域、招标条款、合规约束、硬性验收与时间节点；
 - 是否/何时承载真实资金；冷→热托管调拨的路线已定（人工/离线冷签 + 受控记账，见
   `money-outlet-boundary.md` §3.1），但启用前仍需按部署填写单笔/日累计限额、hot floor
