@@ -6,16 +6,22 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.client.ClientHttpRequestInterceptor;
+import org.springframework.mock.http.client.MockClientHttpRequest;
+import org.springframework.mock.http.client.MockClientHttpResponse;
 import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestTemplate;
 
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.URI;
 import java.net.UnknownHostException;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /** Webhook 专用 RestTemplate 不得跟随 3xx 重定向（SSRF 旁路）。 */
@@ -80,6 +86,45 @@ class RestTemplateConfigTest {
         } finally {
             server.stop(0);
         }
+    }
+
+    @Test
+    @DisplayName("coreRpcTokenInterceptor: 仅对 core rpc-url 前缀的请求加 token 头")
+    void coreRpcTokenInterceptorAddsTokenOnlyForCoreRpcUri() throws Exception {
+        GatewayConfig cfg = new GatewayConfig();
+        cfg.getChain().setRpcUrl("http://nexus-core:19585");
+        cfg.getChain().setRpcToken("rpc-jwt-token");
+        ClientHttpRequestInterceptor interceptor = RestTemplateConfig.coreRpcTokenInterceptor(cfg);
+
+        MockClientHttpRequest coreReq = new MockClientHttpRequest(HttpMethod.GET,
+                URI.create("http://nexus-core:19585/rpc/v1/transaction/0xabc/status"));
+        interceptor.intercept(coreReq, new byte[0], (r, b) -> new MockClientHttpResponse(new byte[0], HttpStatus.OK));
+        assertEquals("rpc-jwt-token", coreReq.getHeaders().getFirst("token"),
+                "发往 core 的 /rpc/v1 请求必须带 token 头（LocalRpcInterceptor 否则 401）");
+
+        MockClientHttpRequest otherReq = new MockClientHttpRequest(HttpMethod.GET,
+                URI.create("http://nexus-signing-service:8080/api/v1/transfers/sign"));
+        interceptor.intercept(otherReq, new byte[0], (r, b) -> new MockClientHttpResponse(new byte[0], HttpStatus.OK));
+        assertNull(otherReq.getHeaders().getFirst("token"), "非 core RPC 请求不得携带 RPC token");
+
+        MockClientHttpRequest prefixTrick = new MockClientHttpRequest(HttpMethod.GET,
+                URI.create("http://nexus-core:195850/rpc/v1/transaction/0xabc/status"));
+        interceptor.intercept(prefixTrick, new byte[0], (r, b) -> new MockClientHttpResponse(new byte[0], HttpStatus.OK));
+        assertNull(prefixTrick.getHeaders().getFirst("token"), "前缀匹配必须按 host:port 边界，不能误伤");
+    }
+
+    @Test
+    @DisplayName("coreRpcTokenInterceptor: token 为空时不加头（dev/sandbox LOCALONLY=false）")
+    void coreRpcTokenInterceptorSkipsWhenTokenBlank() throws Exception {
+        GatewayConfig cfg = new GatewayConfig();
+        cfg.getChain().setRpcUrl("http://nexus-core:19585");
+        cfg.getChain().setRpcToken("");
+        ClientHttpRequestInterceptor interceptor = RestTemplateConfig.coreRpcTokenInterceptor(cfg);
+
+        MockClientHttpRequest req = new MockClientHttpRequest(HttpMethod.GET,
+                URI.create("http://nexus-core:19585/rpc/v1/transaction/0xabc/status"));
+        interceptor.intercept(req, new byte[0], (r, b) -> new MockClientHttpResponse(new byte[0], HttpStatus.OK));
+        assertNull(req.getHeaders().getFirst("token"));
     }
 
     /** 允许 loopback 的测试 resolver（仅本测试使用，生产 Bean 永远用 PublicOnlyDnsResolver）。 */

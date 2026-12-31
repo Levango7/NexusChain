@@ -93,6 +93,12 @@ stringData:
   NEX_MPC_ENGINE_AUTH_TOKEN: "CHANGE_ME_SAME_AS_MPC_AUTH_TOKEN"
   # core 链节点 JWT（L3 复验缺陷 #37：JWTUtil 启动即校验，fail-closed）
   NEXUS_JWT_APP_SECRET: "CHANGE_ME_BASE64_32BYTE_JWT_APP_SECRET"
+  # core 本地 RPC（LocalRpcInterceptor，LOCALONLY=true）的 token 头：HS256 JWT，由
+  # NEXUS_JWT_APP_ID/SECRET 签发（与 core JWT 同源，90 天；prod-prepare 生成，
+  # compose 路径在 .env.prod 的 NEXUS_RPC_TOKEN）。explorer 与 gateway 经
+  # envFrom nexus-secrets 注入；缺失时 gateway→core /rpc/v1/* 401（v11 冷加载实测），
+  # 确认数推进/最终确认状态拿不到。
+  NEXUS_RPC_TOKEN: "CHANGE_ME_CORE_RPC_JWT_MIN_64_CHARS"
   # 2026-12-31（本线 env 对照盘点发现）：gateway / wallet / signing 的
   # application-prod.yml 均 require-secret: true（JWT_SECRET 缺失或 <32 字节 → 启动
   # fail-fast），explorer BFF 也已按 secret key JWT_SECRET 引用（28-explorer.yml /

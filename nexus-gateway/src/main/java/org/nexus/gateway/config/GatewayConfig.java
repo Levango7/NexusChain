@@ -69,6 +69,15 @@ public class GatewayConfig {
         public void setAllowSimulatedExecution(boolean allowSimulatedExecution) {
             this.allowSimulatedExecution = allowSimulatedExecution;
         }
+        /**
+         * core 本地 RPC（LocalRpcInterceptor，LOCALONLY=true）要求的 {@code token} 头：
+         * HS256 JWT，由 core 的 NEXUS_JWT_APP_ID/SECRET 签发（prod-prepare 生成
+         * NEXUS_RPC_TOKEN，90 天）。缺省空串：仅 dev/sandbox（LOCALONLY=false）可留空；
+         * prod 由 compose / helm(k8s) 注入。
+         */
+        private String rpcToken = "";
+        public String getRpcToken() { return rpcToken; }
+        public void setRpcToken(String rpcToken) { this.rpcToken = rpcToken; }
     }
 
     /**

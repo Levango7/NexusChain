@@ -15,12 +15,18 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Primary;
 import org.springframework.http.client.ClientHttpRequestFactory;
+import org.springframework.http.client.ClientHttpRequestExecution;
+import org.springframework.http.client.ClientHttpRequestInterceptor;
+import org.springframework.http.client.ClientHttpResponse;
 import org.springframework.http.client.HttpComponentsClientHttpRequestFactory;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.web.client.RestTemplate;
 
+import java.io.IOException;
+import java.net.URI;
 import java.net.http.HttpClient;
 import java.time.Duration;
+import java.util.List;
 
 /**
  * RestTemplate 连接池配置（性能优化）。
@@ -89,11 +95,40 @@ public class RestTemplateConfig {
      */
     @Bean("restTemplate")
     @Primary
-    public RestTemplate restTemplate() {
+    public RestTemplate restTemplate(GatewayConfig gatewayConfig) {
         RestTemplate rt = new RestTemplate(buildPooledRequestFactory());
-        log.info("Pooled RestTemplate initialized with JDK HttpClient: connectTimeout={}ms, readTimeout={}ms",
-                CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS);
+        rt.setInterceptors(List.of(coreRpcTokenInterceptor(gatewayConfig)));
+        String token = gatewayConfig.getChain() == null ? null : gatewayConfig.getChain().getRpcToken();
+        log.info("Pooled RestTemplate initialized with JDK HttpClient: connectTimeout={}ms, readTimeout={}ms, coreRpcToken={}",
+                CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS, token != null && !token.isBlank() ? "enabled" : "disabled");
         return rt;
+    }
+
+    /**
+     * 给发往 core 链节点 RPC 的请求补 {@code token} 头（LocalRpcInterceptor，LOCALONLY=true）。
+     *
+     * <p>只对 URI 以 {@code nexus.chain.rpc-url} 为前缀的请求生效；token 为空时不加头
+     * （dev/sandbox LOCALONLY=false 场景）。token 取 {@code NEXUS_RPC_TOKEN}，与 explorer
+     * 同源：由 core 的 NEXUS_JWT_APP_ID/SECRET 签发的 HS256 JWT。</p>
+     */
+    static ClientHttpRequestInterceptor coreRpcTokenInterceptor(GatewayConfig gatewayConfig) {
+        return (request, body, execution) -> {
+            GatewayConfig.ChainConfig chain = gatewayConfig.getChain();
+            String token = chain == null ? null : chain.getRpcToken();
+            if (token != null && !token.isBlank() && isCoreRpcUri(request.getURI(), chain.getRpcUrl())) {
+                request.getHeaders().set("token", token);
+            }
+            return execution.execute(request, body);
+        };
+    }
+
+    private static boolean isCoreRpcUri(URI uri, String rpcUrl) {
+        if (uri == null || rpcUrl == null || rpcUrl.isBlank()) {
+            return false;
+        }
+        String base = rpcUrl.endsWith("/") ? rpcUrl.substring(0, rpcUrl.length() - 1) : rpcUrl;
+        String target = uri.toString();
+        return target.equals(base) || target.startsWith(base + "/");
     }
 
     /**

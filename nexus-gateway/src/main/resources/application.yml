@@ -277,6 +277,10 @@ nexus:
     # 为 false 时，platform-pubkey 缺失或 skip-confirmation=true 会在启动期被
     # OnChainExecutionModeGuard 拒绝，而不是让结算以假哈希落 SETTLED。
     allow-simulated-execution: ${NEX_GATEWAY_ALLOW_SIMULATED_EXECUTION:false}
+    # core 本地 RPC（LocalRpcInterceptor，LOCALONLY=true）要求 token 头（HS256 JWT，
+    # 由 core 的 NEXUS_JWT_APP_ID/SECRET 签发；prod-prepare 生成 NEXUS_RPC_TOKEN，90 天）。
+    # 缺省空串仅 dev/sandbox 可用；prod 由 compose / helm(k8s) 注入，否则 /rpc/v1/* 401。
+    rpc-token: ${NEXUS_RPC_TOKEN:}
 
   # 链上监控：应用就绪后启动定时采集（默认开启；sandbox 显式关闭）。
   # 采集实现见 GatewayChainMetricsProvider，只上报 core RPC 可验证的指标。
