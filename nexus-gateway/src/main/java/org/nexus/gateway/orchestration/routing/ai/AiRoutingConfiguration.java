@@ -44,6 +44,12 @@ public class AiRoutingConfiguration {
     public AiRoutingStrategy aiRoutingStrategy(MetricsCollector metricsCollector,
                                                RoutingModel routingModel,
                                                GatewayConfig gatewayConfig) {
+        String configuredModel = aiConfig(gatewayConfig).getModelType();
+        if (!"heuristic".equalsIgnoreCase(configuredModel)) {
+            throw new IllegalStateException(
+                    "Unsupported nexus.routing.ai.model-type: " + configuredModel
+                            + "; only heuristic is implemented");
+        }
         GatewayConfig.AiMetricsConfig metricsConfig = aiMetricsConfig(gatewayConfig);
         int minSamples = metricsConfig.getMinSamples();
         log.info("AI routing strategy: model={}, minSamples={}", routingModel.modelType(), minSamples);

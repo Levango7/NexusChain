@@ -530,11 +530,11 @@ nexus:
     # 通过 A/B 分流对比实验组与规则组；样本不足或指标异常时降级到规则路由。
     # 注意：此处没有模型文件、训练或推理，对外不得表述为「AI 驱动」。
     ai:
-      enabled: true
+      enabled: false
       # 策略类型：heuristic（启发式加权评分，无外部 ML 依赖）
       model-type: heuristic
       ab-test:
-        enabled: true
+        enabled: false
         # 分配到启发式路由的流量百分比（0=全规则，100=全启发式）
         ai-traffic-percentage: 10
       metrics:

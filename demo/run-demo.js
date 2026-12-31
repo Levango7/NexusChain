@@ -23,6 +23,7 @@ async function get(path, headers = {}) {
 async function main() {
   console.log('\n========================================');
   console.log('  NexusChain Demo - Payment Flow');
+  console.log('  [SIMULATED DEMO] No real funds, no real chain finality.');
   console.log('========================================\n');
 
   // Step 1: Register merchant
@@ -102,7 +103,7 @@ async function main() {
     );
     await sleep(400);
   }
-  console.log('\n  ✅ FINALIZED — 交易已不可逆，大额结算可安全放行');
+  console.log('\n  ✅ SIMULATED FINALITY COMPLETE — not evidence of on-chain irreversibility.');
 
   // Final: Check order status
   console.log('\n----------------------------------------');
