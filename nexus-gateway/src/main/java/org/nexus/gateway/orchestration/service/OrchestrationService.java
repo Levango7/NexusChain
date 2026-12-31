@@ -821,9 +821,13 @@ public class OrchestrationService {
             java.util.regex.Pattern.compile("\\b(s[k|r]_(?:live|test)_[A-Za-z0-9]+|pk_(?:live|test)_[A-Za-z0-9]+)\\b");
     private static final java.util.regex.Pattern FAILURE_SENSITIVE_PARAM =
             java.util.regex.Pattern.compile("(?i)(\\b(?:api[_-]?key|access[_-]?token|token|secret|password|passwd|signature|sign)\\s*[=:]\\s*)[^&\\s\"',;]+");
-    /** 长度 ≥ 40 的连续 base64/hex 串（JWT 段、裸密钥）；paymentId/txHash 不应出现在失败原因里。 */
+    /** JWT（三段 base64url）：整串替换——前两段常 <40 字符，LONG_TOKEN 单靠长度抓不全。 */
+    private static final java.util.regex.Pattern FAILURE_JWT =
+            java.util.regex.Pattern.compile("eyJ[A-Za-z0-9_-]*\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+");
+    /** 长度 ≥ 40 的连续 base64/hex 串（裸密钥）；JWT 由 FAILURE_JWT 单独处理。
+     *  不带嵌套量词——SpotBugs REDOS 门禁会拦 `(?:\.[...]+)*` 形态（2027-01-01 实测）。 */
     private static final java.util.regex.Pattern FAILURE_LONG_TOKEN =
-            java.util.regex.Pattern.compile("\\b[A-Za-z0-9_-]{40,}(?:\\.[A-Za-z0-9_-]+)*\\b");
+            java.util.regex.Pattern.compile("\\b[A-Za-z0-9_-]{40,}\\b");
     private static final String REDACTED = "[REDACTED]";
 
     static String sanitizeFailureReason(String reason) {
@@ -834,6 +838,7 @@ public class OrchestrationService {
         s = FAILURE_BEARER.matcher(s).replaceAll("Bearer " + REDACTED);
         s = FAILURE_VENDOR_KEY.matcher(s).replaceAll(REDACTED);
         s = FAILURE_SENSITIVE_PARAM.matcher(s).replaceAll("$1" + REDACTED);
+        s = FAILURE_JWT.matcher(s).replaceAll(REDACTED);
         s = FAILURE_LONG_TOKEN.matcher(s).replaceAll(REDACTED);
         return s;
     }
