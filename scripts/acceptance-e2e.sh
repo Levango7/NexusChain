@@ -19,6 +19,14 @@
 #   NEX_GATEWAY_URL=http://localhost:8080 NEX_SIGNING_SECRET=xxx \
 #     NEX_API_KEY=xxx NEX_MERCHANT_ID=1 bash scripts/acceptance-e2e.sh
 #
+# prod/冷加载环境要验证真实资金路径时，必须传 NEX_PAYEE_ADDRESS（合法 base58 地址）：
+#   NEX_GATEWAY_URL=http://127.0.0.1:8080 NEX_SIGNING_SECRET=xxx \
+#     NEX_API_KEY=xxx NEX_MERCHANT_ID=1 NEX_PAYEE_ADDRESS=1NVDX... bash scripts/acceptance-e2e.sh
+#   链上支付的 payeeAddress 由调用方必填（OrchestrationService javadoc：链上支付必填，
+#   法币渠道可空）；不传时 chain/consortium 连接器 fail-closed 拒绝
+#   "invalid payee address: null"，支付落 FAILED（fail-closed 正确行为，非配置缺陷）。
+#   商户 settlementAddress 不是默认 payee，drill 惯用的 "1SandboxPlatformPubkey000..."
+#   含 base58 非法字符 '0'，addressToPubkeyHash 解码失败同样被拒（2026-12-31 冷加载实测）。
 # 注：NEX_MERCHANT_ID 未传时会尝试从响应回填 merchantId；支付响应实际不含该字段，
 #     因此对账步骤需要显式传入，否则记 SKIP（SKIP 不等于通过）。
 #
@@ -123,10 +131,15 @@ PAYMENT_ID="$(json_get paymentId id | head -1)"
 PAYMENT_STATUS="$(json_get status | head -1)"
 if [ "$RESP_CODE" = "201" ] && [ -n "$PAYMENT_ID" ]; then
   # 201 仅表示下单接口受理；支付是否成功上链取决于连接器结果。
-  # prod 编排未注入 exchange-wallet platform-pubkey 时链连接器 fail-closed，
-  # 支付落 FAILED——此时不能记 PASS（假绿），如实标 SKIP（真实资金路径未验证）。
+  # 支付落 FAILED 时不能记 PASS（假绿），如实标 SKIP（真实资金路径未验证）。
+  # 失败原因不得臆测：曾把一切 FAILED 硬编码为「prod 未配置 exchange-wallet
+  # platform-pubkey」，但 2026-12-31 冷加载实测真因是未传 payee_address
+  # （gateway 日志 "invalid payee address: null"，platform-pubkey 已配置）。
+  # 故此处透传响应中的错误字段；响应未含错误详情就如实说去看 gateway 日志。
   if [ "$PAYMENT_STATUS" = "FAILED" ]; then
-    record "create payment" "$RESP_CODE" SKIP "id=$PAYMENT_ID status=FAILED（连接器 fail-closed：prod 未配置 exchange-wallet platform-pubkey）— 真实资金路径未验证"
+    FAILURE_DETAIL="$(json_get error failureReason errorMessage message | head -1)"
+    [ -n "$FAILURE_DETAIL" ] || FAILURE_DETAIL="响应未含错误详情（真因见 gateway 日志，如 invalid payee address / 连接器 fail-closed）"
+    record "create payment" "$RESP_CODE" SKIP "id=$PAYMENT_ID status=FAILED（$FAILURE_DETAIL）— 真实资金路径未验证"
   else
     record "create payment" "$RESP_CODE" PASS "id=$PAYMENT_ID status=$PAYMENT_STATUS"
   fi
