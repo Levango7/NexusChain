@@ -233,6 +233,19 @@ services:
       - NEX_MPC_ENGINE_AUTH_TOKEN=${MPC_AUTH_TOKEN:?prod 必需：与 mpc-engine 的 MPC_AUTH_TOKEN 同值}
       # 2026-10-18 补：与 gateway 共享（跨服务 JWT 验签）。
       - JWT_SECRET=${JWT_SECRET:?prod 必需：与 gateway 共享（跨服务 JWT 验签）}
+      # 2026-12-31 冷加载实测补：signing→core 的链上 RPC（/sendNonce、/transactionConfirmed）
+      # 必须携带 core 验签的 RPC JWT（NodeAuthTokenProvider 用这对值签发，见
+      # nexus-signing-service …/node/NodeAuthTokenProvider.java；core 侧 LOCALONLY=true
+      # 时无 token 一律 401，见 nexus-core …/command/LocalRpcInterceptor.java）。
+      # 此前本块漏注入这对值（.env.prod 里有也没用）⇒ doSignAndBroadcast 取 nonce
+      # 失败 → 502 "Error"（nonce_fetch_failed）→ 支付落 EXECUTION_UNKNOWN 卡 PROCESSING，
+      # 永远拿不到 txHash（settlement confirmation 无记录）。core 块已注入同名变量，
+      # 两处必须同值（core 只验签不比对签发方，密钥一致即可通过）。
+      - NEXUS_JWT_APP_ID=${NEXUS_JWT_APP_ID:?prod 必需：与 nexus-core 同值（signing→core RPC JWT）}
+      - NEXUS_JWT_APP_SECRET=${NEXUS_JWT_APP_SECRET:?prod 必需：与 nexus-core 同值（signing→core RPC JWT）}
+      # 2026-12-31 冷加载实测补：NodeController 的链节点地址（nodeNet，默认
+      # localhost:19585 = signing 容器自身）。必须显式指向 core 服务名。
+      - NEX_NODE_NET=nexus-core:19585
       # 2026-12-10 J4 起栈实测补：EncryptedFileKeyShareStore/HmacSigner 启动即
       # fail-closed 校验 MPC KEK/MAK（base64 32 字节），compose 此前漏注入。
       - NEXUS_MPC_KEK=${NEXUS_MPC_KEK:?prod 必需：MPC 份额加密 KEK（32 字节 BASE64）}
