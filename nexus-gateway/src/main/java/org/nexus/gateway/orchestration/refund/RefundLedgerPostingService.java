@@ -81,8 +81,14 @@ public class RefundLedgerPostingService {
             return false;
         }
         ClearingOrder order = clearingOrderRepository
-                .findFirstByPaymentIdOrderByCreatedAtDesc((long) refund.getPaymentId().hashCode())
+                .findFirstByOrchestrationPaymentIdOrderByCreatedAtDesc(refund.getPaymentId())
                 .orElse(null);
+        if (order == null) {
+            order = clearingOrderRepository
+                    .findFirstByPaymentIdAndOrchestrationPaymentIdIsNullOrderByCreatedAtDesc(
+                            (long) refund.getPaymentId().hashCode())
+                    .orElse(null);
+        }
         if (order == null) {
             return false;
         }

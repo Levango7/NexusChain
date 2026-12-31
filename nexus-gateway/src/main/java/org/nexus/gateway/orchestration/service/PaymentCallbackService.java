@@ -110,6 +110,10 @@ public class PaymentCallbackService {
         }
 
         current.setStatus(to);
+        if (to == OrchPaymentStatus.SUCCEEDED) {
+            current.setFailureKind(null);
+            current.setFailureReason(null);
+        }
         if (to == OrchPaymentStatus.SUCCEEDED && current.getConfirmedAt() == null) {
             current.setConfirmedAt(incoming.getConfirmedAt() != null
                     ? incoming.getConfirmedAt() : Instant.now());
@@ -221,6 +225,7 @@ public class PaymentCallbackService {
             applicationEventPublisher.publishEvent(new PaymentCompletedEvent(
                     this,
                     paymentId,
+                    payment.getId(),
                     BigDecimal.valueOf(payment.getAmount()),
                     payment.getCurrency(),
                     payment.getConnectorId(),

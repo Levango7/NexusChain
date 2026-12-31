@@ -246,6 +246,11 @@ public class OrchestrationWebhookDispatcher {
         m.put("event", "payment." + p.getStatus().name().toLowerCase());
         m.put("payment_id", p.getId());
         m.put("status", p.getStatus().name());
+        // 与 PaymentOrchestrationController.toResponse 同口径：结果不明的 PROCESSING 带
+        // 枚举 failure_kind，商户据此区分「等待付款」与「渠道结果未知」而不重发新单。
+        if (p.getFailureKind() != null) {
+            m.put("failure_kind", p.getFailureKind());
+        }
         m.put("amount", p.getAmount());
         m.put("currency", p.getCurrency());
         m.put("connector", p.getConnectorId());

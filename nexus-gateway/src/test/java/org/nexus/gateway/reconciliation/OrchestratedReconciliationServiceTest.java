@@ -52,6 +52,7 @@ class OrchestratedReconciliationServiceTest {
         o.setOrderId("clr_" + paymentId);
         o.setMerchantId("100");
         o.setPaymentId((long) paymentId.hashCode());
+        o.setOrchestrationPaymentId(paymentId);
         o.setAmount(BigDecimal.valueOf(amount));
         o.setStatus(status);
         o.setCreatedAt(Instant.now());
@@ -119,6 +120,38 @@ class OrchestratedReconciliationServiceTest {
                 && "pay_missing".equals(d.get("paymentId"))));
         assertTrue(ds.stream().anyMatch(d -> "CLEARING_AMOUNT_MISMATCH".equals(d.get("code"))
                 && "pay_mismatch".equals(d.get("paymentId"))));
+    }
+
+    @Test
+    void collidingStringHashCodesReconcileAgainstDistinctClearingOrders() {
+        String first = "pay_206a8babf9312d0ee23fd1159207ef70";
+        String second = "pay_ea476c833016a8061d1ddfad75f73d28";
+        assertEquals(first.hashCode(), second.hashCode());
+        stub(List.of(
+                        payment(first, OrchPaymentStatus.SUCCEEDED, 1000),
+                        payment(second, OrchPaymentStatus.SUCCEEDED, 2000)),
+                List.of(),
+                List.of(
+                        clearing(first, 1000, ClearingOrder.OrderStatus.SETTLED),
+                        clearing(second, 2000, ClearingOrder.OrderStatus.SETTLED)),
+                List.of());
+
+        Map<String, Object> summary = service.summarize(100L, date);
+
+        assertEquals(0, summary.get("discrepancyCount"));
+        assertEquals(2, summary.get("clearingSettledCount"));
+    }
+
+    @Test
+    void legacyClearingRowsWithoutOrchestrationIdStillReconcileByCompatibilityKey() {
+        OrchestratedPayment p = payment("pay_legacy", OrchPaymentStatus.SUCCEEDED, 1000);
+        ClearingOrder legacy = clearing("pay_legacy", 1000, ClearingOrder.OrderStatus.SETTLED);
+        legacy.setOrchestrationPaymentId(null);
+        stub(List.of(p), List.of(), List.of(legacy), List.of());
+
+        Map<String, Object> summary = service.summarize(100L, date);
+
+        assertEquals(0, summary.get("discrepancyCount"));
     }
 
     @Test

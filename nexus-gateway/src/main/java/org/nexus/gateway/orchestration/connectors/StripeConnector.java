@@ -124,7 +124,7 @@ public class StripeConnector implements PaymentConnector {
                 log.info("[Stripe] PaymentIntent created: {} status={}", piId, status);
                 return ConnectorPaymentResult.ok(piId, mapped);
             }
-            return ConnectorPaymentResult.fail("Stripe returned empty response");
+            return ConnectorPaymentResult.fail("Stripe returned empty response", FailureKind.UNKNOWN);
         } catch (RuntimeException e) {
             log.error("[Stripe] createPayment failed: {}", e.getMessage());
             return ConnectorPaymentResult.fail("Stripe error: " + e.getMessage(),

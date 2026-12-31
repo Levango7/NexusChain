@@ -419,7 +419,7 @@ app.post("/api/wallet/session", (req: Request, res: Response) => {
       message: "审批人标识不合法（1-64 位字母/数字/中文/._@-）",
     });
   }
-  const { sessionId, expiresAt } = openApprovalSession(approver);
+  const { sessionId, expiresAt } = openApprovalSession(approver, WALLET_JWT_SECRET);
   console.info(
     JSON.stringify({
       event: "wallet.approval_session_opened",

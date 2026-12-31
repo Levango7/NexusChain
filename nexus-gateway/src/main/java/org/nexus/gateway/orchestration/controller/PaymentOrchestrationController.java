@@ -507,6 +507,13 @@ requestId = requireMaxLength("request_id", requestId, 128);
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("id", p.getId());
         m.put("status", p.getStatus().name());
+        // 2027-01-01 reviewer #3：渠道结果不明时支付落 PROCESSING + failure_kind ∈
+        // {UNKNOWN, UNAVAILABLE}。商户若把它当普通「等待付款」按超时重发（新 requestId）
+        // 就会二次下单。故把**枚举** failure_kind 暴露给商户，让其区分并改用同 requestId
+        // 轮询；failure_reason 可能含 PSP 原始错误详情，不对外（只在受控日志/DB）。
+        if (p.getFailureKind() != null) {
+            m.put("failure_kind", p.getFailureKind());
+        }
         m.put("amount", p.getAmount());
         m.put("currency", p.getCurrency());
         m.put("description", p.getDescription());

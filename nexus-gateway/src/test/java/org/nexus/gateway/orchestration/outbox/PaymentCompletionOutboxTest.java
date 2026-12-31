@@ -113,6 +113,7 @@ class PaymentCompletionOutboxTest {
         verify(publisher).publishEvent(eventCaptor.capture());
         PaymentCompletedEvent event = eventCaptor.getValue();
         assertEquals(payload.paymentId, event.getPaymentId());
+        assertEquals(payload.orchestrationPaymentId, event.getOrchestrationPaymentId());
         assertEquals(0, new BigDecimal("12345").compareTo(event.getAmount()));
         assertEquals("wechat", event.getConnector());
         verify(confirmation).initiateConfirmation("pay_outbox_1", "0xTx");

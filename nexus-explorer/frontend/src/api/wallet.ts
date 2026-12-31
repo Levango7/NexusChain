@@ -124,7 +124,7 @@ export async function walletRequest<T>(
 
 /** 待审批队列（按创建时间倒序）。 */
 export function listPendingWithdrawals(signal?: AbortSignal): Promise<WithdrawalRequestDto[]> {
-  return walletRequest<WithdrawalRequestDto[]>("/withdrawal/pending", { signal });
+  return walletRequest<WithdrawalRequestDto[]>("/withdrawal/queue", { signal });
 }
 
 /**

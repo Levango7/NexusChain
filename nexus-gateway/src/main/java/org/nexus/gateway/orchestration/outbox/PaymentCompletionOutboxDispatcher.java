@@ -81,6 +81,7 @@ public class PaymentCompletionOutboxDispatcher {
         eventPublisher.publishEvent(new PaymentCompletedEvent(
                 this,
                 payload.paymentId,
+                payload.orchestrationPaymentId,
                 payload.amount,
                 payload.currency,
                 payload.connector,

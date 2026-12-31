@@ -50,6 +50,7 @@ describe("classifyWalletRoute", () => {
   it("把待核对队列归为只读、reconcile 归为特权写、approve 归为审批写", () => {
     expect(classifyWalletRoute("GET", "/withdrawal/unverified")).toBe("read");
     expect(classifyWalletRoute("GET", "/withdrawal/pending")).toBe("read");
+    expect(classifyWalletRoute("GET", "/withdrawal/queue")).toBe("read");
     expect(classifyWalletRoute("POST", "/withdrawal/approve")).toBe("write");
     expect(classifyWalletRoute("POST", "/withdrawal/reconcile")).toBe("admin");
   });
@@ -114,7 +115,7 @@ describe("resolveApprovalSession", () => {
   });
 
   it("有效会话返回审批人身份", () => {
-    const opened = openApprovalSession("alice");
+    const opened = openApprovalSession("alice", secret);
     const { res } = fakeResponse();
     const session = resolveApprovalSession(
       fakeRequest({ "x-approval-session": opened.sessionId }),
@@ -126,7 +127,7 @@ describe("resolveApprovalSession", () => {
   });
 
   it("过期会话被拒绝，且随后即使再次请求也不会复活", () => {
-    const opened = openApprovalSession("alice");
+    const opened = openApprovalSession("alice", secret);
     vi.useFakeTimers();
     vi.setSystemTime(Date.now() + APPROVAL_SESSION_TTL_MS + 1);
 
@@ -151,6 +152,20 @@ describe("resolveApprovalSession", () => {
       ),
     ).toBeNull();
     expect(second.captured.status).toBe(401);
+  });
+
+  it("会话令牌被篡改时拒绝，且不依赖进程内会话表", () => {
+    const opened = openApprovalSession("alice", secret);
+    const tampered = `${opened.sessionId.slice(0, -1)}${opened.sessionId.endsWith("A") ? "B" : "A"}`;
+    const { res, captured } = fakeResponse();
+    const session = resolveApprovalSession(
+      fakeRequest({ "x-approval-session": tampered }),
+      res,
+      secret,
+      token,
+    );
+    expect(session).toBeNull();
+    expect(captured.status).toBe(401);
   });
 });
 

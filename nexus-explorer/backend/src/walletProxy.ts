@@ -1,4 +1,4 @@
-import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import type { Request, Response } from "express";
 
 /**
@@ -25,12 +25,12 @@ export interface ApprovalSession {
   expiresAt: number;
 }
 
-/** 会话存储：sessionId → { approver, expiresAt }。 */
-const approvalSessions = new Map<string, ApprovalSession>();
+const APPROVAL_SESSION_VERSION = 1;
 
 /** 只读端点白名单（路径相对 `/api/v1/wallet`）。 */
 export const WALLET_READ_ROUTES: ReadonlyArray<{ method: string; path: string }> = [
   { method: "GET", path: "/withdrawal/pending" },
+  { method: "GET", path: "/withdrawal/queue" },
   // 待人工核对队列（EXECUTED_UNVERIFIED）：执行腿结果不明时唯一的人工入口
   { method: "GET", path: "/withdrawal/unverified" },
   { method: "GET", path: "/custody/balance" },
@@ -85,11 +85,31 @@ export function safeEqual(a: string, b: string): boolean {
  * @param approver 审批人标识（已由调用方校验字符集）
  * @returns 新会话（含 sessionId 与过期时间）
  */
-export function openApprovalSession(approver: string): ApprovalSession & { sessionId: string } {
-  const sessionId = randomUUID();
+export function openApprovalSession(
+  approver: string,
+  secret: string,
+): ApprovalSession & { sessionId: string } {
+  if (!secret) {
+    throw new Error("WALLET_JWT_SECRET is required to open an approval session");
+  }
   const expiresAt = Date.now() + APPROVAL_SESSION_TTL_MS;
-  approvalSessions.set(sessionId, { approver, expiresAt });
+  const payload = Buffer.from(
+    JSON.stringify({ v: APPROVAL_SESSION_VERSION, approver, expiresAt }),
+    "utf8",
+  ).toString("base64url");
+  const sessionId = `${payload}.${signApprovalSession(payload, secret)}`;
   return { sessionId, approver, expiresAt };
+}
+
+function approvalSessionKey(secret: string): Buffer {
+  return createHash("sha256")
+    .update("nexus-wallet-approval-session-v1:")
+    .update(secret)
+    .digest();
+}
+
+function signApprovalSession(payload: string, secret: string): string {
+  return createHmac("sha256", approvalSessionKey(secret)).update(payload).digest("base64url");
 }
 
 /**
@@ -140,16 +160,50 @@ export function resolveApprovalSession(
     return null;
   }
   const sessionId = req.header("x-approval-session") ?? "";
-  const session = approvalSessions.get(sessionId);
-  if (!session || session.expiresAt <= Date.now()) {
-    approvalSessions.delete(sessionId);
+  const parts = sessionId.split(".");
+  if (parts.length !== 2) {
     res.status(401).json({
       code: "WALLET_APPROVAL_SESSION_REQUIRED",
       message: "审批会话不存在或已过期，请重新开启",
     });
     return null;
   }
-  return session;
+  const [payload, signature] = parts;
+  const expected = signApprovalSession(payload, jwtSecret);
+  const actualBytes = Buffer.from(signature);
+  const expectedBytes = Buffer.from(expected);
+  if (
+    actualBytes.length !== expectedBytes.length
+    || !timingSafeEqual(actualBytes, expectedBytes)
+  ) {
+    res.status(401).json({
+      code: "WALLET_APPROVAL_SESSION_REQUIRED",
+      message: "审批会话不存在或已过期，请重新开启",
+    });
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as {
+      v?: unknown;
+      approver?: unknown;
+      expiresAt?: unknown;
+    };
+    if (
+      parsed.v !== APPROVAL_SESSION_VERSION
+      || typeof parsed.approver !== "string"
+      || typeof parsed.expiresAt !== "number"
+      || parsed.expiresAt <= Date.now()
+    ) {
+      throw new Error("invalid approval session payload");
+    }
+    return { approver: parsed.approver, expiresAt: parsed.expiresAt };
+  } catch {
+    res.status(401).json({
+      code: "WALLET_APPROVAL_SESSION_REQUIRED",
+      message: "审批会话不存在或已过期，请重新开启",
+    });
+    return null;
+  }
 }
 
 /** 上游请求的构造结果（与 fetch 解耦，便于断言透传是否完整）。 */

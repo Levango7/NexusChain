@@ -447,7 +447,19 @@ public class OrchestrationService {
                         connSpan.attr("payment.connector.latency_ms", elapsedMs)
                                 .attr("payment.connector.error", e.getMessage())
                                 .error(e);
-                        continue;
+                        payment.setConnectorId(connector.getId());
+                        payment.setStatus(OrchPaymentStatus.PROCESSING);
+                        payment.setFailureKind(FailureKind.UNKNOWN.name());
+                        payment.setFailureReason(truncateFailure("connector outcome unknown: "
+                                + e.getClass().getSimpleName() + ": " + e.getMessage()));
+                        payment.setLatencyMs(elapsedMs);
+                        persist(requestId, payment);
+                        routingEngine.recordRouteOutcome(routeDecisionId, false);
+                        rootSpan.attr("payment.connector.id", connector.getId())
+                                .attr("payment.status", payment.getStatus().name())
+                                .attr("payment.connector.failure_kind", FailureKind.UNKNOWN.name())
+                                .error(e);
+                        return payment;
                     } finally {
                         if (inflightMetrics != null) {
                             inflightMetrics.end(connector.getId());
@@ -455,6 +467,23 @@ public class OrchestrationService {
                     }
                     long elapsedNanos = System.nanoTime() - t0;
                     long elapsedMs = TimeUnit.NANOSECONDS.toMillis(elapsedNanos);
+                    if (result == null) {
+                        recordConnectorOutcome(connector.getId(), false, elapsedMs, 0);
+                        connSpan.attr("payment.connector.latency_ms", elapsedMs)
+                                .attr("payment.connector.error", "connector returned null")
+                                .error(null);
+                        payment.setConnectorId(connector.getId());
+                        payment.setStatus(OrchPaymentStatus.PROCESSING);
+                        payment.setFailureKind(FailureKind.UNKNOWN.name());
+                        payment.setFailureReason("connector returned null; outcome unknown");
+                        payment.setLatencyMs(elapsedMs);
+                        persist(requestId, payment);
+                        routingEngine.recordRouteOutcome(routeDecisionId, false);
+                        rootSpan.attr("payment.connector.id", connector.getId())
+                                .attr("payment.status", payment.getStatus().name())
+                                .attr("payment.connector.failure_kind", FailureKind.UNKNOWN.name());
+                        return payment;
+                    }
                     if (result.getLatencyMs() <= 0) {
                         result.setLatencyMs(elapsedMs);
                     }
@@ -545,6 +574,22 @@ public class OrchestrationService {
                     recordConnectorOutcome(connector.getId(), false, result.getLatencyMs(), result.getCostBps());
                     recordBreakerOnFailure(connector.getId(), elapsedNanos, result);
                     connSpan.attr("payment.connector.error", result.getErrorMessage());
+                    if (!result.getFailureKind().isSafeToFailover()) {
+                        payment.setConnectorId(connector.getId());
+                        payment.setConnectorPaymentId(result.getConnectorPaymentId());
+                        payment.setTransactionHash(result.getTransactionHash());
+                        payment.setStatus(OrchPaymentStatus.PROCESSING);
+                        payment.setFailureKind(result.getFailureKind().name());
+                        payment.setFailureReason(truncateFailure(result.getErrorMessage()));
+                        payment.setLatencyMs(result.getLatencyMs());
+                        payment.setCostBps(result.getCostBps());
+                        persist(requestId, payment);
+                        routingEngine.recordRouteOutcome(routeDecisionId, false);
+                        rootSpan.attr("payment.connector.id", connector.getId())
+                                .attr("payment.status", payment.getStatus().name())
+                                .attr("payment.connector.failure_kind", result.getFailureKind().name());
+                        return payment;
+                    }
                 }
             }
 
@@ -615,6 +660,10 @@ public class OrchestrationService {
             PaymentConnector connector = connectorRegistry.get(payment.getConnectorId()).orElse(null);
             if (connector == null) {
                 span.attr("payment.connector.available", false);
+                return payment;
+            }
+            if (payment.getConnectorPaymentId() == null || payment.getConnectorPaymentId().isBlank()) {
+                span.attr("payment.connector.queryable", false);
                 return payment;
             }
 
@@ -756,6 +805,48 @@ public class OrchestrationService {
     }
 
     /**
+     * 落库前对 failure_reason 脱敏并截断（2027-01-01 security 复审 I-1）。
+     *
+     * <p>failure_reason 的输入是 connector 的原始异常消息（{@code e.getMessage()}）：
+     * JDK HttpClient 在 apiKey 含 CR/LF/非 Latin-1 时抛
+     * {@code IllegalArgumentException("invalid header value: \"Bearer sk_live_…\"")}——
+     * 异常消息**含完整密钥**；RestTemplate 系的 {@code HttpStatusCodeException} 带
+     * PSP 完整响应体、{@code ResourceAccessException} 带完整目标 URL（含 query 里
+     * 的 apikey）。这些一律不得明文进 {@code orchestrated_payments.failure_reason}
+     * （随 DB 备份/运营导出扩散）。原文只进受控日志；落库值先脱敏再截断。</p>
+     */
+    private static final java.util.regex.Pattern FAILURE_BEARER =
+            java.util.regex.Pattern.compile("(?i)bearer\\s+[A-Za-z0-9._~+/=-]+");
+    private static final java.util.regex.Pattern FAILURE_VENDOR_KEY =
+            java.util.regex.Pattern.compile("\\b(s[k|r]_(?:live|test)_[A-Za-z0-9]+|pk_(?:live|test)_[A-Za-z0-9]+)\\b");
+    private static final java.util.regex.Pattern FAILURE_SENSITIVE_PARAM =
+            java.util.regex.Pattern.compile("(?i)(\\b(?:api[_-]?key|access[_-]?token|token|secret|password|passwd|signature|sign)\\s*[=:]\\s*)[^&\\s\"',;]+");
+    /** 长度 ≥ 40 的连续 base64/hex 串（JWT 段、裸密钥）；paymentId/txHash 不应出现在失败原因里。 */
+    private static final java.util.regex.Pattern FAILURE_LONG_TOKEN =
+            java.util.regex.Pattern.compile("\\b[A-Za-z0-9_-]{40,}(?:\\.[A-Za-z0-9_-]+)*\\b");
+    private static final String REDACTED = "[REDACTED]";
+
+    static String sanitizeFailureReason(String reason) {
+        if (reason == null) {
+            return null;
+        }
+        String s = reason;
+        s = FAILURE_BEARER.matcher(s).replaceAll("Bearer " + REDACTED);
+        s = FAILURE_VENDOR_KEY.matcher(s).replaceAll(REDACTED);
+        s = FAILURE_SENSITIVE_PARAM.matcher(s).replaceAll("$1" + REDACTED);
+        s = FAILURE_LONG_TOKEN.matcher(s).replaceAll(REDACTED);
+        return s;
+    }
+
+    private static String truncateFailure(String reason) {
+        if (reason == null) {
+            return null;
+        }
+        String sanitized = sanitizeFailureReason(reason);
+        return sanitized.length() <= 512 ? sanitized : sanitized.substring(0, 512);
+    }
+
+    /**
      * 支付成功后触发链上结算确认（写侧接线，板 20261108-1110 的 D3 验收阻塞）。
      *
      * <p>只在拿到链上交易哈希时触发——法币渠道没有链上 tx，不产生确认记录。
@@ -778,7 +869,7 @@ public class OrchestrationService {
 
     /**
      * 发布支付完成事件，由 nexus-analytics 异步采集（进程内 Spring Event）。
-     * paymentId 用 hashCode 转换为 Long（仅作事件关联标识，不存储到 analytics）。
+     * paymentId 的 Long 值仅保留给旧事件消费者；资金身份键使用原始 orchestrationPaymentId。
      */
     private void publishPaymentCompleted(OrchestratedPayment p, String txHash,
                                           long latencyMs, int costBps) {
@@ -788,6 +879,7 @@ public class OrchestrationService {
             applicationEventPublisher.publishEvent(new PaymentCompletedEvent(
                     this,
                     paymentId,
+                    p.getId(),
                     BigDecimal.valueOf(p.getAmount()),
                     p.getCurrency(),
                     p.getConnectorId(),

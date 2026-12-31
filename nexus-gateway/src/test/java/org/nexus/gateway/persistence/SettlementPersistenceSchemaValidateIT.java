@@ -13,10 +13,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 /**
- * 清结算账务核心持久化 Schema 对齐防线（V18 迁移 ↔ JPA 实体）。
+ * 清结算账务核心持久化 Schema 对齐防线（V18/V120/V126 迁移 ↔ JPA 实体）。
  *
  * <p>防线语义：以 H2（MODE=MySQL）执行 gateway 生产迁移目录中的
- * {@code V18__settlement_persistence.sql}（三表 DDL，与生产 Flyway 同一文件），
+ * {@code V18__settlement_persistence.sql} 及后续列迁移（与生产 Flyway 同一文件），
  * 再以 {@code ddl-auto=validate} 让 Hibernate 校验 {@code ClearingOrder} 与
  * {@code SettlementRecord} 实体映射与迁移产物逐列一致——
  * 任何「实体 ↔ 迁移 SQL 漂移」在此即刻失败，先于生产 validate 启动暴露。</p>
@@ -41,9 +41,9 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
         //    迁移在 H2 上解析失败。本防线的建表机制本就是 spring.sql.init（见类注释），
         //    显式关闭 Flyway。
         "spring.flyway.enabled=false",
-        // 1) DataSource 初始化期执行生产 V18 DDL（先于 JPA validate）
+        // 1) DataSource 初始化期执行生产结算 DDL（先于 JPA validate）
         "spring.sql.init.mode=always",
-        "spring.sql.init.schema-locations=classpath:db/migration/V18__settlement_persistence.sql,classpath:db/migration/V120__clearing_claimed_at.sql",
+        "spring.sql.init.schema-locations=classpath:db/migration/V18__settlement_persistence.sql,classpath:db/migration/V120__clearing_claimed_at.sql,classpath:db/migration/V126__clearing_orchestration_payment_id.sql",
         // 2) JPA 只校验不建表：表必须与实体逐列一致
         "spring.jpa.hibernate.ddl-auto=validate"
 })

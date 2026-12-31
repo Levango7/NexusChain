@@ -17,37 +17,39 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * 失败分类测试。
  *
- * <p>核心约束：分不清时一律 DECLINE（不熔断）。误判成 UNAVAILABLE 会掐掉
- * 活着的收款通道；误判成 DECLINE 只是退化回现状。</p>
+ * <p>核心约束：分不清时一律 UNKNOWN（禁止自动 failover）。只有明确未动账的
+ * DECLINE/CONFIG 才允许切换渠道。</p>
  */
 class ConnectorFailureClassifierTest {
 
-    // ==================== 未知 → DECLINE（不熔断） ====================
+    // ==================== 未知 → UNKNOWN（不熔断、不 failover） ====================
 
     @Test
-    void nullClassifiesAsDecline() {
-        assertEquals(FailureKind.DECLINE, ConnectorFailureClassifier.classify(null));
+    void nullClassifiesAsUnknown() {
+        assertEquals(FailureKind.UNKNOWN, ConnectorFailureClassifier.classify(null));
         assertFalse(FailureKind.countsAsBreakerFailure(null));
+        assertFalse(FailureKind.UNKNOWN.isSafeToFailover());
     }
 
     @Test
-    void unknownExceptionWithTimeoutTextStillDeclines() {
+    void unknownExceptionWithTimeoutTextStillUnknown() {
         // 文案不是结构化信号：即使消息里写着 timeout/503，也不得熔断。
         FailureKind kind = ConnectorFailureClassifier.classify(
                 new IllegalStateException("503 Service Unavailable / read timed out"));
-        assertEquals(FailureKind.DECLINE, kind);
+        assertEquals(FailureKind.UNKNOWN, kind);
         assertFalse(kind.isBreakerFailure());
+        assertFalse(kind.isSafeToFailover());
     }
 
     @Test
-    void unknownBusinessExceptionDeclines() {
-        assertEquals(FailureKind.DECLINE,
+    void unknownBusinessExceptionIsUnknown() {
+        assertEquals(FailureKind.UNKNOWN,
                 ConnectorFailureClassifier.classify(new RuntimeException("insufficient funds")));
     }
 
     @Test
-    void unknownExceptionWithNonMatchingCauseDeclines() {
-        assertEquals(FailureKind.DECLINE,
+    void unknownExceptionWithNonMatchingCauseIsUnknown() {
+        assertEquals(FailureKind.UNKNOWN,
                 ConnectorFailureClassifier.classify(
                         new RuntimeException("wrapped", new IllegalArgumentException("bad request"))));
     }
@@ -129,5 +131,10 @@ class ConnectorFailureClassifierTest {
         assertTrue(FailureKind.countsAsBreakerFailure(FailureKind.UNAVAILABLE));
         assertFalse(FailureKind.countsAsBreakerFailure(FailureKind.DECLINE));
         assertFalse(FailureKind.countsAsBreakerFailure(FailureKind.CONFIG));
+        assertFalse(FailureKind.countsAsBreakerFailure(FailureKind.UNKNOWN));
+        assertTrue(FailureKind.DECLINE.isSafeToFailover());
+        assertTrue(FailureKind.CONFIG.isSafeToFailover());
+        assertFalse(FailureKind.UNAVAILABLE.isSafeToFailover());
+        assertFalse(FailureKind.UNKNOWN.isSafeToFailover());
     }
 }

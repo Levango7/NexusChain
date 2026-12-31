@@ -53,6 +53,8 @@ class PaymentCallbackServiceTest {
     @Test
     void successCallbackPublishesCompletionAndWebhookExactlyOnce() {
         OrchestratedPayment current = payment("pay_1", OrchPaymentStatus.PROCESSING);
+        current.setFailureKind("UNKNOWN");
+        current.setFailureReason("connector outcome unknown");
         OrchestratedPayment incoming = payment("pay_1", OrchPaymentStatus.SUCCEEDED);
         incoming.setConfirmedAt(Instant.now());
         when(repository.findByIdForUpdate("pay_1")).thenReturn(Optional.of(current));
@@ -63,6 +65,8 @@ class PaymentCallbackServiceTest {
         assertSame(current, saved);
         assertEquals(OrchPaymentStatus.SUCCEEDED, current.getStatus());
         assertNotNull(current.getConfirmedAt());
+        assertNull(current.getFailureKind());
+        assertNull(current.getFailureReason());
         verify(webhookDispatcher).dispatch(current);
         verify(eventPublisher).publishEvent(any(PaymentCompletedEvent.class));
         verify(confirmationService).initiateConfirmation("pay_1", "0xTx");

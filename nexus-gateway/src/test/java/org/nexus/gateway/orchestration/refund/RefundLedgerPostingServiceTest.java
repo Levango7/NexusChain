@@ -53,6 +53,7 @@ class RefundLedgerPostingServiceTest {
         o.setOrderId(id);
         o.setMerchantId("100");
         o.setPaymentId((long) "pay_1".hashCode());
+        o.setOrchestrationPaymentId("pay_1");
         o.setAmount(BigDecimal.valueOf(amount));
         o.setStatus(status);
         return o;
@@ -61,7 +62,7 @@ class RefundLedgerPostingServiceTest {
     @Test
     void postsPartialRefundReversalWithUniqueReferenceAndIsIdempotent() throws Exception {
         ClearingOrder order = order(ClearingOrder.OrderStatus.SETTLED, "clr_1", 5000);
-        when(clearing.findFirstByPaymentIdOrderByCreatedAtDesc((long) "pay_1".hashCode()))
+        when(clearing.findFirstByOrchestrationPaymentIdOrderByCreatedAtDesc("pay_1"))
                 .thenReturn(Optional.of(order));
         ledger.bookSettlement("100", BigDecimal.valueOf(5000), "clr_1");
         RefundLedgerPostingService service = enabledService();
@@ -80,7 +81,7 @@ class RefundLedgerPostingServiceTest {
     @Test
     void waitsForSettlementThenPostsOnRetry() throws Exception {
         ClearingOrder order = order(ClearingOrder.OrderStatus.PENDING, "clr_2", 5000);
-        when(clearing.findFirstByPaymentIdOrderByCreatedAtDesc((long) "pay_1".hashCode()))
+        when(clearing.findFirstByOrchestrationPaymentIdOrderByCreatedAtDesc("pay_1"))
                 .thenReturn(Optional.of(order));
         RefundLedgerPostingService service = enabledService();
         OrchestratedRefund refund = refund("rf_2", 1000);
@@ -99,7 +100,7 @@ class RefundLedgerPostingServiceTest {
     @Test
     void failedClearingMarksRefundNotApplicableWithoutLedgerPosting() throws Exception {
         ClearingOrder order = order(ClearingOrder.OrderStatus.FAILED, "clr_3", 5000);
-        when(clearing.findFirstByPaymentIdOrderByCreatedAtDesc((long) "pay_1".hashCode()))
+        when(clearing.findFirstByOrchestrationPaymentIdOrderByCreatedAtDesc("pay_1"))
                 .thenReturn(Optional.of(order));
         RefundLedgerPostingService service = enabledService();
         OrchestratedRefund refund = refund("rf_3", 1000);
@@ -108,6 +109,31 @@ class RefundLedgerPostingServiceTest {
         assertEquals(OrchestratedRefund.LEDGER_NOT_APPLICABLE, refund.getLedgerPostingState());
         assertEquals(BigDecimal.ZERO, ledger.balanceOf("MERCHANT:100"));
         verify(refunds).save(refund);
+    }
+
+    @Test
+    void collidingStringHashCodesUseExactRefundPaymentIdentity() throws Exception {
+        String first = "pay_206a8babf9312d0ee23fd1159207ef70";
+        String second = "pay_ea476c833016a8061d1ddfad75f73d28";
+        assertEquals(first.hashCode(), second.hashCode());
+        ClearingOrder wrong = order(ClearingOrder.OrderStatus.SETTLED, "clr_wrong", 5000);
+        wrong.setOrchestrationPaymentId(first);
+        ClearingOrder exact = order(ClearingOrder.OrderStatus.SETTLED, "clr_exact", 5000);
+        exact.setOrchestrationPaymentId(second);
+        when(clearing.findFirstByOrchestrationPaymentIdOrderByCreatedAtDesc(second))
+                .thenReturn(Optional.of(exact));
+        when(clearing.findFirstByPaymentIdAndOrchestrationPaymentIdIsNullOrderByCreatedAtDesc(
+                (long) second.hashCode())).thenReturn(Optional.of(wrong));
+        ledger.bookSettlement("100", BigDecimal.valueOf(5000), "clr_exact");
+        RefundLedgerPostingService service = enabledService();
+        OrchestratedRefund refund = refund("rf_collision", 1000);
+        refund.setPaymentId(second);
+
+        assertTrue(service.postIfPossible(refund));
+
+        assertTrue(ledger.hasSettlementEntries("clr_exact:REFUND:rf_collision:REV"));
+        verify(clearing, never()).findFirstByPaymentIdAndOrchestrationPaymentIdIsNullOrderByCreatedAtDesc(
+                (long) second.hashCode());
     }
 
     @Test

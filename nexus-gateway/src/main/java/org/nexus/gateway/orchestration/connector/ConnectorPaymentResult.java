@@ -31,8 +31,8 @@ public class ConnectorPaymentResult {
     /** 最终性状态（OPTIMISTIC/FINALIZING/FINALIZED/UNKNOWN），默认 OPTIMISTIC。 */
     private FinalityStatus finalityStatus;
     /**
-     * 失败分类（仅失败时有意义）。缺省 {@link FailureKind#DECLINE}：
-     * 分不清时不计入熔断，避免误伤活着的收款通道。
+     * 失败分类（仅失败时有意义）。缺省 {@link FailureKind#UNKNOWN}：
+     * 分不清时禁止自动 failover，避免渠道已受理后再次动账。
      */
     private FailureKind failureKind;
 
@@ -53,15 +53,15 @@ public class ConnectorPaymentResult {
     }
 
     /**
-     * 失败结果，分类缺省 {@link FailureKind#DECLINE}（不熔断）。
-     * 只有能给出结构化分类的调用点才应使用 {@link #fail(String, FailureKind)}。
+     * 失败结果，分类缺省 {@link FailureKind#UNKNOWN}（禁止自动 failover）。
+     * 只有能明确证明未动账的调用点才应使用 {@link #fail(String, FailureKind)}。
      */
     public static ConnectorPaymentResult fail(String errorMessage) {
-        return fail(errorMessage, FailureKind.DECLINE);
+        return fail(errorMessage, FailureKind.UNKNOWN);
     }
 
     /**
-     * 带失败分类的结果。{@code failureKind} 为 null 时按 {@link FailureKind#DECLINE} 处理。
+     * 带失败分类的结果。{@code failureKind} 为 null 时按 {@link FailureKind#UNKNOWN} 处理。
      */
     public static ConnectorPaymentResult fail(String errorMessage, FailureKind failureKind) {
         ConnectorPaymentResult r = new ConnectorPaymentResult();
@@ -70,7 +70,7 @@ public class ConnectorPaymentResult {
         r.errorMessage = errorMessage;
         r.submissionStatus = SubmissionStatus.REJECTED;
         r.finalityStatus = FinalityStatus.UNKNOWN;
-        r.failureKind = failureKind == null ? FailureKind.DECLINE : failureKind;
+        r.failureKind = failureKind == null ? FailureKind.UNKNOWN : failureKind;
         return r;
     }
 
@@ -127,13 +127,13 @@ public class ConnectorPaymentResult {
     public FinalityStatus getFinalityStatus() { return finalityStatus; }
     public void setFinalityStatus(FinalityStatus finalityStatus) { this.finalityStatus = finalityStatus; }
 
-    /** 失败分类；未设置时返回 {@link FailureKind#DECLINE}（不计入熔断）。 */
+    /** 失败分类；未设置时返回 {@link FailureKind#UNKNOWN}（禁止自动 failover）。 */
     public FailureKind getFailureKind() {
-        return failureKind == null ? FailureKind.DECLINE : failureKind;
+        return failureKind == null ? FailureKind.UNKNOWN : failureKind;
     }
 
-    /** 设置失败分类；传 null 等价于 {@link FailureKind#DECLINE}。 */
+    /** 设置失败分类；传 null 等价于 {@link FailureKind#UNKNOWN}。 */
     public void setFailureKind(FailureKind failureKind) {
-        this.failureKind = failureKind == null ? FailureKind.DECLINE : failureKind;
+        this.failureKind = failureKind == null ? FailureKind.UNKNOWN : failureKind;
     }
 }
