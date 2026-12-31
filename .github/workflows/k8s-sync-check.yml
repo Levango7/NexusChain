@@ -573,6 +573,59 @@ jobs:
             || { echo 'FAIL: docker-compose.prod.yml 缺 NEX_NODE_NET=nexus-core:19585'; exit 1; }
           echo '  ✓ docker-compose.prod.yml 同口径（core/signing 共用 NEXUS_JWT_APP_ID；NEX_NODE_NET=nexus-core:19585）'
 
+      # 2026-12-31（本线 env 对照盘点发现）：gateway / wallet / signing 的
+      # application-prod.yml 均 require-secret: true（JWT_SECRET 缺失或 <32 字节 →
+      # 启动 fail-fast），explorer BFF 也已按 secret key JWT_SECRET 引用；但 helm/k8s
+      # 的共享凭据模板 nexus-secrets（deploy/k8s/00-namespace-config.yml）与
+      # SECRET-MANAGEMENT.md 均未列该键。本步把三件事钉死：
+      #   · k8s 静态模板 nexus-secrets 含 JWT_SECRET；
+      #   · SECRET-MANAGEMENT.md 文档列出 JWT_SECRET；
+      #   · helm 渲染产物里不得出现字面量 JWT_SECRET env（只能经 nexus-secrets
+      #     envFrom 注入，防明文入仓）；且三服务 prod 渲染都从 nexus-secrets envFrom。
+      - name: JWT_SECRET 共享密钥注入门禁（helm/k8s）
+        run: |
+          set -e
+          python3 - <<'PYEOF'
+          import re, yaml
+
+          # 1) k8s 静态模板：nexus-secrets Secret 含 JWT_SECRET（非空占位）
+          found = None
+          for d in yaml.safe_load_all(open('deploy/k8s/00-namespace-config.yml', encoding='utf-8-sig')):
+              if d and d.get('kind') == 'Secret' and (d.get('metadata') or {}).get('name') == 'nexus-secrets':
+                  found = (d.get('stringData') or {}).get('JWT_SECRET')
+          assert found, 'FAIL: deploy/k8s/00-namespace-config.yml 的 nexus-secrets 缺 JWT_SECRET'
+          print(f'  ✓ k8s 静态模板 nexus-secrets 含 JWT_SECRET（占位：{found}）')
+
+          # 2) 文档：SECRET-MANAGEMENT.md 列出该键
+          doc = open('deploy/k8s/SECRET-MANAGEMENT.md', encoding='utf-8').read()
+          assert 'JWT_SECRET' in doc, 'FAIL: deploy/k8s/SECRET-MANAGEMENT.md 未列出 JWT_SECRET'
+          print('  ✓ SECRET-MANAGEMENT.md 已列出 JWT_SECRET')
+
+          # 3) helm 渲染产物不得出现字面量 JWT_SECRET env（只允许经 nexus-secrets envFrom）
+          for label, path in [('default', '/tmp/jwt-default.yaml'),
+                              ('staging', '/tmp/jwt-staging.yaml'),
+                              ('prod', '/tmp/jwt-prod.yaml')]:
+              text = open(path).read()
+              assert not re.search(r'(?m)^\s*-\s*name: JWT_SECRET\b', text), (
+                  f'FAIL: {label} 渲染里出现字面量 JWT_SECRET env —— 共享密钥只能经 nexus-secrets envFrom 注入')
+          print('  ✓ helm default/staging/prod 渲染均无字面量 JWT_SECRET（走 nexus-secrets envFrom）')
+
+          # 4) prod 渲染：gateway / wallet / signing 三服务都从 nexus-secrets envFrom 注入
+          def workload(text, name):
+              for doc in text.split('\n---\n'):
+                  if re.search(r'(?m)^kind: (Deployment|StatefulSet)$', doc) and \
+                     re.search(r'(?m)^  name: ' + re.escape(name) + r'$', doc):
+                      return doc
+              return None
+
+          prod = open('/tmp/jwt-prod.yaml').read()
+          for svc in ('nexus-gateway', 'nexus-wallet-service', 'nexus-signing-service'):
+              d = workload(prod, svc)
+              assert d is not None and 'name: nexus-secrets' in d, (
+                  f'FAIL: prod 渲染里 {svc} 未从 nexus-secrets envFrom 注入（JWT_SECRET 无从到达）')
+          print('  ✓ prod 渲染：gateway / wallet / signing 均 envFrom nexus-secrets')
+          PYEOF
+
       # A2 开闸配置门禁（2026-10-30；板 20261030-0112 qoder 复核点 B 的收口，
       # 认领见板 20261030-0300/20261030-0354）。
       # 为什么要有这条：ADR-036 §5 把「开闸前必须下发 nexus.wallet.platform-pubkey」
