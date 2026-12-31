@@ -89,6 +89,16 @@ spec:
               value: "/etc/mpc/certs/node-A/cert.pem"
             - name: NEX_MPC_TRANSPORT_TLS_CLIENT_KEY
               value: "/etc/mpc/certs/node-A/key.pem"
+            # 2026-12-31（v10 冷加载附录未做项，本线补齐）：signing→core 链上 RPC
+            # （/sendNonce、/transactionConfirmed）的 RPC JWT 与节点地址。core 侧
+            # LOCALONLY=true 时无 token 一律 401 → nonce_fetch_failed → 支付卡
+            # EXECUTION_UNKNOWN。NEXUS_JWT_APP_ID 必须与 20-core-statefulset.yml 的
+            # "nexus-core" 同值；NEXUS_JWT_APP_SECRET 由 nexus-secrets 经 envFrom 注入。
+            # NEX_NODE_NET 为 core headless Service 地址（Service 名 nexus-core，rpc 端口 19585）。
+            - name: NEXUS_JWT_APP_ID
+              value: "nexus-core"
+            - name: NEX_NODE_NET
+              value: "nexus-core:19585"
           envFrom:
             - configMapRef:
                 name: nexus-config

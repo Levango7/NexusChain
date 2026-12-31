@@ -76,6 +76,20 @@ spec:
           env:
             - name: SPRING_PROFILES_ACTIVE
               value: {{ .Values.springProfile | default .Values.global.springProfile | default .Values.global.env | default "prod" | quote }}
+            # 2026-12-31（v10 冷加载附录未做项，本线补齐）：signing→core 链上 RPC
+            # （/sendNonce、/transactionConfirmed）的 RPC JWT 与节点地址。此前只在
+            # docker-compose.prod.yml 注入（#1004 补）；helm/k8s 路径两键皆缺 ⇒
+            # NodeAuthTokenProvider 无 app-id（只打 WARN、请求不带 token）→
+            # core LocalRpcInterceptor（LOCALONLY=true）401 → nonce_fetch_failed
+            # （502）→ 支付卡 EXECUTION_UNKNOWN（v10 附录实测）。
+            #   · appId 必须与 nexus-core chart 的 NEXUS_JWT_APP_ID（"nexus-core"）同值；
+            #     app-secret 走共享 Secret nexus-secrets 的 NEXUS_JWT_APP_SECRET（envFrom）。
+            #   · nodeNet 为 core headless Service 地址（Service 名 nexus-core、rpc 端口
+            #     19585；application.yml 默认 localhost:19585 在 Pod 内指向自身，必然连错）。
+            - name: NEXUS_JWT_APP_ID
+              value: {{ .Values.nodeAuth.appId | quote }}
+            - name: NEX_NODE_NET
+              value: {{ .Values.nodeNet | quote }}
             {{- if .Values.dependencies.nacos }}
             - name: NEX_NACOS_SERVER
               value: {{ printf "%s:%s" .Values.global.infrastructure.nacos.host (toString .Values.global.infrastructure.nacos.httpPort) | quote }}
