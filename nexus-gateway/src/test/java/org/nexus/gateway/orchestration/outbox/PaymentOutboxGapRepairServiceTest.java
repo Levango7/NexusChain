@@ -24,16 +24,20 @@ class PaymentOutboxGapRepairServiceTest {
         failed.setId("pay_failed");
         failed.setStatus(OrchPaymentStatus.FAILED);
         failed.setNotifyUrl("https://merchant.example/webhook");
-        when(payments.findMissingOutboxRows(eq("SUCCEEDED"), any(), eq("PAYMENT_COMPLETED"), any()))
+        // 参数类型必须是 OrchPaymentStatus（实体属性类型）：2026-12-31 冷加载实测
+        // String 形参在 Hibernate 7 严格校验下抛 InvalidDataAccessApiUsageException，
+        // mock 传 String 掩盖了该断裂——本测试同步改为枚举形参。
+        when(payments.findMissingOutboxRows(eq(OrchPaymentStatus.SUCCEEDED), any(),
+                eq("PAYMENT_COMPLETED"), any()))
                 .thenReturn(List.of(succeeded));
-        when(payments.findMissingStatusWebhookOutboxRows(eq("FAILED"), any(),
+        when(payments.findMissingStatusWebhookOutboxRows(eq(OrchPaymentStatus.FAILED), any(),
                 eq("PAYMENT_WEBHOOK_FAILED"), any())).thenReturn(List.of(failed));
 
         service.repairMissingOutboxRows();
 
         verify(outbox).enqueue(succeeded);
         verify(outbox).enqueueStatusWebhook(failed);
-        verify(payments).findMissingOutboxRows(eq("SUCCEEDED"), any(),
+        verify(payments).findMissingOutboxRows(eq(OrchPaymentStatus.SUCCEEDED), any(),
                 eq("PAYMENT_COMPLETED"), any());
     }
 
@@ -44,12 +48,13 @@ class PaymentOutboxGapRepairServiceTest {
         PaymentOutboxGapRepairService service = new PaymentOutboxGapRepairService(payments, outbox);
         OrchestratedPayment succeeded = new OrchestratedPayment();
         succeeded.setId("pay_broken");
-        when(payments.findMissingOutboxRows(anyString(), any(), anyString(), any()))
+        when(payments.findMissingOutboxRows(any(OrchPaymentStatus.class), any(),
+                anyString(), any()))
                 .thenReturn(List.of(succeeded));
         doThrow(new RuntimeException("db down")).when(outbox).enqueue(succeeded);
         OrchestratedPayment processing = new OrchestratedPayment();
         processing.setId("pay_processing");
-        when(payments.findMissingStatusWebhookOutboxRows(eq("PROCESSING"), any(),
+        when(payments.findMissingStatusWebhookOutboxRows(eq(OrchPaymentStatus.PROCESSING), any(),
                 eq("PAYMENT_WEBHOOK_PROCESSING"), any())).thenReturn(List.of(processing));
 
         service.repairMissingOutboxRows();

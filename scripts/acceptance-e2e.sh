@@ -172,7 +172,7 @@ if [ -n "$PAYMENT_ID" ]; then
     call GET "/api/v1/settlement-confirmations/$PAYMENT_ID"
     case "$RESP_CODE" in
       200) record "settlement confirmation" "$RESP_CODE" PASS "paymentId=$PAYMENT_ID" ;;
-      404) record "settlement confirmation" "$RESP_CODE" FAIL "无确认记录：initiateConfirmation 无生产调用（写侧未接线），非支付未到结算腿" ;;
+      404) record "settlement confirmation" "$RESP_CODE" FAIL "无确认记录：支付未到结算腿（写侧已于 #637 接线，只有拿到链上 txHash 的支付才建记录；PROCESSING/等审批/链 RPC 不可达均无记录）" ;;
       *)   record "settlement confirmation" "$RESP_CODE" FAIL "$(printf '%s' "$RESP_BODY" | head -c 160)" ;;
     esac
   fi

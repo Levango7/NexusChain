@@ -50,7 +50,7 @@ public class PaymentOutboxGapRepairService {
         Instant since = Instant.now().minusSeconds(lookbackSeconds);
         Pageable page = PageRequest.of(0, batchSize);
         for (OrchestratedPayment payment : paymentRepository.findMissingOutboxRows(
-                OrchPaymentStatus.SUCCEEDED.name(), since,
+                OrchPaymentStatus.SUCCEEDED, since,
                 PaymentCompletionOutbox.EVENT_TYPE, page)) {
             try {
                 outboxService.enqueue(payment);
@@ -63,7 +63,7 @@ public class PaymentOutboxGapRepairService {
         for (OrchPaymentStatus status : NON_SUCCESS) {
             String eventType = PaymentCompletionOutbox.EVENT_TYPE_WEBHOOK_PREFIX + status.name();
             for (OrchestratedPayment payment : paymentRepository.findMissingStatusWebhookOutboxRows(
-                    status.name(), since, eventType, page)) {
+                    status, since, eventType, page)) {
                 try {
                     outboxService.enqueueStatusWebhook(payment);
                     log.warn("Repaired missing status webhook outbox row: paymentId={}, status={}",

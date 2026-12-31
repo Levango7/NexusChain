@@ -37,13 +37,19 @@ public interface OrchestratedPaymentRepository extends JpaRepository<Orchestrate
     /**
      * Gap-repair scans for locally committed payments whose outbox row is
      * missing (for example a helper failure followed by the legacy fallback).
+     *
+     * <p>status 参数类型必须是 {@link OrchPaymentStatus}（实体属性类型）。
+     * 2026-12-31 冷加载实测：声明为 String 时 Hibernate 7（Boot 4）严格参数类型
+     * 校验直接抛 InvalidDataAccessApiUsageException（"String is not assignable
+     * to OrchPaymentStatus"），gap-repair 定时任务每 60s 必失败——mock 单测
+     * 传 String 恰好"能跑"，掩盖了该断裂。</p>
      */
     @Query("select p from OrchestratedPayment p where p.status = :status"
             + " and p.createdAt >= :since"
             + " and not exists (select 1 from PaymentCompletionOutbox o"
             + " where o.paymentId = p.id and o.eventType = :eventType)"
             + " order by p.createdAt asc")
-    List<OrchestratedPayment> findMissingOutboxRows(@Param("status") String status,
+    List<OrchestratedPayment> findMissingOutboxRows(@Param("status") OrchPaymentStatus status,
                                                     @Param("since") java.time.Instant since,
                                                     @Param("eventType") String eventType,
                                                     Pageable pageable);
@@ -54,7 +60,7 @@ public interface OrchestratedPaymentRepository extends JpaRepository<Orchestrate
             + " and not exists (select 1 from PaymentCompletionOutbox o"
             + " where o.paymentId = p.id and o.eventType = :eventType)"
             + " order by p.createdAt asc")
-    List<OrchestratedPayment> findMissingStatusWebhookOutboxRows(@Param("status") String status,
+    List<OrchestratedPayment> findMissingStatusWebhookOutboxRows(@Param("status") OrchPaymentStatus status,
                                                                   @Param("since") java.time.Instant since,
                                                                   @Param("eventType") String eventType,
                                                                   Pageable pageable);
