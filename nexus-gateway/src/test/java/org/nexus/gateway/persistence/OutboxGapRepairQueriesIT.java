@@ -4,16 +4,19 @@ import org.junit.jupiter.api.Test;
 import org.nexus.gateway.orchestration.model.OrchPaymentStatus;
 import org.nexus.gateway.orchestration.model.OrchestratedPayment;
 import org.nexus.gateway.orchestration.outbox.PaymentCompletionOutbox;
+import org.nexus.gateway.orchestration.outbox.PaymentCompletionOutboxRepository;
 import org.nexus.gateway.orchestration.repository.OrchestratedPaymentRepository;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.persistence.autoconfigure.EntityScan;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
 import org.springframework.test.context.ContextConfiguration;
 import org.springframework.test.context.TestPropertySource;
 
 import java.time.Instant;
+import java.time.LocalDateTime;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -31,50 +34,59 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
  * 掩盖了该断裂——本 IT 用真 EntityManagerFactory 执行同一条 JPQL，形参类型
  * 漂移在测试期即红。</p>
  *
- * <p>建表机制同 {@link SettlementPersistenceSchemaValidateIT}：@DataJpaTest 是
- * JPA slice，用 spring.sql.init 执行生产迁移文件（V3 支付表 + V117 outbox 表 +
- * V123 gap-repair 索引），先于 EntityManagerFactory 装配。</p>
+ * <p>设计口径：本防线只钉「查询语义 + 形参类型」，不做生产 DDL 对齐（那是
+ * {@code SettlementPersistenceSchemaValidateIT} 的职责）。故用内嵌 H2 的
+ * create-drop 建表、不加载迁移脚本——若按兄弟 IT 拉 V3/V123 等迁移，会引入
+ * V123 的 MySQL 方言 INSERT IGNORE 与 alert_rules（V28）依赖、以及 validate
+ * 模式下 OrchestratedPayment 全列（V4/V17/V84/V93/V121）与 routing_rules
+ * （V15+V84）的连带建表要求，均与本防线无关。</p>
  */
 @DataJpaTest
 @ContextConfiguration(classes = {OutboxGapRepairQueriesIT.SliceConfig.class})
 @TestPropertySource(properties = {
-        "spring.flyway.enabled=false",
-        "spring.sql.init.mode=always",
-        "spring.sql.init.schema-locations=classpath:db/migration/V3__orchestration_tables.sql,classpath:db/migration/V117__payment_completion_outbox.sql,classpath:db/migration/V123__outbox_gap_repair_and_clearing_alert.sql",
-        "spring.jpa.hibernate.ddl-auto=validate"
+        // Boot 4 的 starter 补齐后 @DataJpaTest slice 也会加载 Flyway 自动配置
+        // （见 SettlementPersistenceSchemaValidateIT 同款说明）：全量 MySQL 迁移
+        // 在 H2 上解析失败，本防线不消费迁移，显式关闭。
+        "spring.flyway.enabled=false"
 })
 class OutboxGapRepairQueriesIT {
 
     @Autowired
     private OrchestratedPaymentRepository payments;
 
+    @Autowired
+    private PaymentCompletionOutboxRepository outboxRepository;
+
     @Test
     void findMissingOutboxRows_executesWithEnumStatus_andFiltersByOutboxExistence() {
         assertNotNull(payments);
-        OrchestratedPayment done = persistedPayment("pay_gap", OrchPaymentStatus.SUCCEEDED, null);
-        // 已有 outbox 行的支付不应命中（not exists 过滤）
-        OrchestratedPayment repaired = persistedPayment("pay_done", OrchPaymentStatus.SUCCEEDED, "PAYMENT_COMPLETED");
+        // gap：SUCCEEDED 且无 outbox 行 —— 应命中
+        persistedPayment("pay_gap", OrchPaymentStatus.SUCCEEDED, null);
+        // 已有 PAYMENT_COMPLETED outbox 行 —— not exists 过滤应排除
+        persistedPayment("pay_repaired", OrchPaymentStatus.SUCCEEDED,
+                PaymentCompletionOutbox.EVENT_TYPE);
 
         List<OrchestratedPayment> missing = payments.findMissingOutboxRows(
                 OrchPaymentStatus.SUCCEEDED, Instant.now().minusSeconds(3600),
-                PaymentCompletionOutbox.EVENT_TYPE,
-                org.springframework.data.domain.PageRequest.of(0, 100));
+                PaymentCompletionOutbox.EVENT_TYPE, PageRequest.of(0, 100));
 
         assertEquals(List.of("pay_gap"), missing.stream().map(OrchestratedPayment::getId).toList());
     }
 
     @Test
     void findMissingStatusWebhookOutboxRows_requiresNotifyUrl() {
-        persistedPayment("pay_hook", OrchPaymentStatus.FAILED, "PAYMENT_WEBHOOK_FAILED");
-        // notifyUrl 为空的支付不产生状态 webhook，不应命中
-        OrchestratedPayment silent = persistedPayment("pay_silent", OrchPaymentStatus.FAILED,
-                "PAYMENT_WEBHOOK_FAILED");
+        // FAILED、有 notifyUrl、无状态 webhook 行 —— 应命中
+        persistedPayment("pay_hook", OrchPaymentStatus.FAILED, null);
+        // FAILED 但 notifyUrl 为空 —— notifyUrl 过滤应排除
+        OrchestratedPayment silent = persistedPayment("pay_silent", OrchPaymentStatus.FAILED, null);
         silent.setNotifyUrl(null);
         payments.save(silent);
 
+        String eventType = PaymentCompletionOutbox.EVENT_TYPE_WEBHOOK_PREFIX
+                + OrchPaymentStatus.FAILED.name();
         List<OrchestratedPayment> missing = payments.findMissingStatusWebhookOutboxRows(
                 OrchPaymentStatus.FAILED, Instant.now().minusSeconds(3600),
-                "PAYMENT_WEBHOOK_FAILED", org.springframework.data.domain.PageRequest.of(0, 100));
+                eventType, PageRequest.of(0, 100));
 
         assertEquals(List.of("pay_hook"), missing.stream().map(OrchestratedPayment::getId).toList());
     }
@@ -96,19 +108,17 @@ class OutboxGapRepairQueriesIT {
             row.setPayload("{}");
             row.setStatus(PaymentCompletionOutbox.STATUS_SENT);
             row.setAttempts(1);
-            row.setNextAttemptAt(java.time.LocalDateTime.now());
-            row.setCreatedAt(java.time.LocalDateTime.now());
+            row.setNextAttemptAt(LocalDateTime.now());
+            row.setCreatedAt(LocalDateTime.now());
             outboxRepository.save(row);
         }
         return p;
     }
 
-    @Autowired
-    private org.nexus.gateway.orchestration.outbox.PaymentCompletionOutboxRepository outboxRepository;
-
     /**
-     * 防线专用切片配置：实体/仓储扫描收窄为 orchestration 的 model/outbox 包，
-     * 不扫 gateway 全实体（Boot 4 slice 下全量实体装配会牵入其它自动配置）。
+     * 防线专用切片配置：实体/仓储扫描收窄为 orchestration 的 model/outbox 包
+     * （与 SettlementPersistenceSchemaValidateIT 的收窄口径一致，避免全量实体
+     * 装配牵入其它自动配置）。
      */
     @Configuration
     @EntityScan(basePackages = {
