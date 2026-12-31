@@ -104,6 +104,21 @@ spec:
             - name: SPRING_REDIS_PORT
               value: {{ toString .Values.global.infrastructure.redis.port | quote }}
             {{- end }}
+            # 2027-01-01 冷加载实测补（compose 侧 #1004 同缺陷类）：signing 调 core 的链上 RPC
+            # （/sendNonce、/sendTransaction）必须携带 core 验签的 RPC JWT——
+            # NodeAuthTokenProvider.enabled() 要求 app-id 与 app-secret **都**非空。
+            # app-secret 经 envFrom nexus-secrets 已有；app-id 此前只有 nexus-core chart
+            # 显式注入（字面量 "nexus-core"，见其 statefulset），本 chart 漏注入 ⇒ token 恒 null
+            # ⇒ /sendNonce 被 LocalRpcInterceptor 401（LOCALONLY=true）⇒ nonce_fetch_failed
+            # ⇒ 支付落 EXECUTION_UNKNOWN 卡 PROCESSING。值必须与 core chart 逐字相同
+            # （JWT 以 base64(appId+appSecret) 签/验）。放在 extraEnv 之前以便按 release 覆盖。
+            - name: NEXUS_JWT_APP_ID
+              value: "nexus-core"
+            # NodeController 读 `nodeNet`（${NEX_NODE_NET:localhost:19585} = 容器自身），必须
+            # 显式指向 core。与 nexus-gateway chart 的 NEX_CHAIN_RPC_URL 同一地址形态
+            # （注意 nodeNet 不带 http:// 前缀）。
+            - name: NEX_NODE_NET
+              value: {{ printf "nexus-core:%s" (.Values.global.infrastructure.chainNodePort | default "19585" | toString) | quote }}
             {{- range $k, $v := .Values.extraEnv }}
             - name: {{ $k }}
               value: {{ $v | quote }}

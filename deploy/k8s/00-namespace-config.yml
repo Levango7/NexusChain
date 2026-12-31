@@ -23,6 +23,18 @@ data:
   # 此前误写 NEXUS_CHAIN_RPC_URL → 恒回落 localhost:19585 → chainNode 健康项
   # DOWN → /actuator/health 503 → liveness 反复杀 Pod。
   NEX_CHAIN_RPC_URL: "http://nexus-core-0.nexus-core:19585"
+  # 2027-01-01 冷加载实测补（compose 侧 #1004 同缺陷类）：nexus-signing-service 调 core
+  # 的链上 RPC（/sendNonce、/sendTransaction）必须携带 core 验签的 RPC JWT——
+  # NodeAuthTokenProvider.enabled() 要求 app-id 与 app-secret **都**非空。secret 经
+  # nexus-secrets 已有，但 app-id 此前只有 20-core-statefulset.yml 以字面量注入 core
+  # 自己；signing 经 envFrom 拿不到 app-id ⇒ token 恒 null ⇒ /sendNonce 401
+  # （LOCALONLY=true）⇒ nonce_fetch_failed ⇒ 支付卡 EXECUTION_UNKNOWN。值必须与
+  # core statefulset 的 NEXUS_JWT_APP_ID 逐字相同（JWT 以 base64(appId+appSecret) 签/验）。
+  NEXUS_JWT_APP_ID: "nexus-core"
+  # signing 的 NodeController 读 `nodeNet`（${NEX_NODE_NET:localhost:19585} = 容器自身），
+  # 必须显式指向 core。与上面 NEX_CHAIN_RPC_URL 同一地址（k8s 侧 core 是 StatefulSet，
+  # 形态为 nexus-core-0.nexus-core，注意 nodeNet 不带 http:// 前缀）。
+  NEX_NODE_NET: "nexus-core-0.nexus-core:19585"
   # 结算开关与平台出款地址（2026-11-05 fail-fast，板 20261104-0746）：
   # nexus-gateway 读取 nexus.settlement.enabled / platform-address。
   # 结算默认开启，地址为占位符时 SettlementPlatformAddressGuard 会在
