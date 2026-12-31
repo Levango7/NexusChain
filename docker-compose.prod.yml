@@ -83,6 +83,12 @@ services:
       - NEX_MASTER_KEY=${NEX_MASTER_KEY:?prod 必需：gateway VaultKeyManager 主密钥（32 字节 BASE64）}
       - NEX_REDIS_PASSWORD=${REDIS_PASSWORD:?prod 必需：gateway Redis 鉴权口令}
       - NEX_CHAIN_RPC_URL=http://nexus-core:19585
+      # gateway→core 本地 RPC（LocalRpcInterceptor，LOCALONLY=true）要求 token 头：
+      # HS256 JWT，由 core 的 NEXUS_JWT_APP_ID/SECRET 签发（prod-prepare 生成
+      # NEXUS_RPC_TOKEN，90 天；explorer 同款）。此前 gateway 面板未注入 ⇒
+      # GET /rpc/v1/transaction/{hash}/status 401 Unauthorized（v11 冷加载实测 3 次），
+      # 确认数推进/最终确认状态拿不到。
+      - NEXUS_RPC_TOKEN=${NEXUS_RPC_TOKEN:?prod 必需：gateway→core RPC JWT（由 core JWT 配置签发，90 天）}
       # 2026-10-26 参考交付口径（docs/deploy/reference-delivery-scope.md）：
       # 最小集交付不含 Kafka，而事件溯源/webhook 死信队列的代码默认都是 kafka
       # （KafkaEventStore / DeadLetterQueueService 均 matchIfMissing=true，

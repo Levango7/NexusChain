@@ -626,6 +626,76 @@ jobs:
           print('  ✓ prod 渲染：gateway / wallet / signing 均 envFrom nexus-secrets')
           PYEOF
 
+      # gateway→core 本地 RPC token 门禁（2026-12-31 v11 冷加载实测）：
+      # core LocalRpcInterceptor（LOCALONLY=true）要求 token 头（HS256 JWT，由
+      # NEXUS_JWT_APP_ID/SECRET 签发）；explorer 早已注入 NEXUS_RPC_TOKEN，而 gateway
+      # 面板此前三路径全缺 ⇒ GET /rpc/v1/transaction/{hash}/status 401（日志实测 3 次），
+      # 确认数推进/最终确认状态拿不到。本步锁死四条路径：
+      #   · k8s 静态模板 nexus-secrets 含 NEXUS_RPC_TOKEN；
+      #   · SECRET-MANAGEMENT.md 文档列出该键；
+      #   · helm 渲染产物不得出现字面量 NEXUS_RPC_TOKEN env，且 prod gateway 必须
+      #     envFrom nexus-secrets（token 才能到达）；
+      #   · compose gateway 面板 `${NEXUS_RPC_TOKEN:?...}` 必填 + gateway
+      #     application.yml `nexus.chain.rpc-token: ${NEXUS_RPC_TOKEN:}`（RestTemplate
+      #     coreRpcTokenInterceptor 读取并加 token 头）。
+      - name: gateway→core RPC token 注入门禁（helm/k8s/compose）
+        run: |
+          set -e
+          python3 - <<'PYEOF'
+          import re, yaml
+
+          # 1) k8s 静态模板：nexus-secrets 含 NEXUS_RPC_TOKEN（非空占位）
+          found = None
+          for d in yaml.safe_load_all(open('deploy/k8s/00-namespace-config.yml', encoding='utf-8-sig')):
+              if d and d.get('kind') == 'Secret' and (d.get('metadata') or {}).get('name') == 'nexus-secrets':
+                  found = (d.get('stringData') or {}).get('NEXUS_RPC_TOKEN')
+          assert found, 'FAIL: deploy/k8s/00-namespace-config.yml 的 nexus-secrets 缺 NEXUS_RPC_TOKEN'
+          print(f'  ✓ k8s 静态模板 nexus-secrets 含 NEXUS_RPC_TOKEN（占位：{found}）')
+
+          # 2) 文档：SECRET-MANAGEMENT.md 列出该键
+          doc = open('deploy/k8s/SECRET-MANAGEMENT.md', encoding='utf-8').read()
+          assert 'NEXUS_RPC_TOKEN' in doc, 'FAIL: deploy/k8s/SECRET-MANAGEMENT.md 未列出 NEXUS_RPC_TOKEN'
+          print('  ✓ SECRET-MANAGEMENT.md 已列出 NEXUS_RPC_TOKEN')
+
+          # 3) helm 渲染产物不得出现字面量 NEXUS_RPC_TOKEN env（只允许经 nexus-secrets envFrom）
+          for label, path in [('default', '/tmp/jwt-default.yaml'),
+                              ('staging', '/tmp/jwt-staging.yaml'),
+                              ('prod', '/tmp/jwt-prod.yaml')]:
+              text = open(path).read()
+              assert not re.search(r'(?m)^\s*-\s*name: NEXUS_RPC_TOKEN\b', text), (
+                  f'FAIL: {label} 渲染里出现字面量 NEXUS_RPC_TOKEN env —— 共享 JWT 只能经 nexus-secrets envFrom 注入')
+          print('  ✓ helm default/staging/prod 渲染均无字面量 NEXUS_RPC_TOKEN（走 nexus-secrets envFrom）')
+
+          # 4) prod 渲染：nexus-gateway 从 nexus-secrets envFrom 注入（NEXUS_RPC_TOKEN 才能到达）
+          def workload(text, name):
+              for doc in text.split('\n---\n'):
+                  if re.search(r'(?m)^kind: (Deployment|StatefulSet)$', doc) and \
+                     re.search(r'(?m)^  name: ' + re.escape(name) + r'$', doc):
+                      return doc
+              return None
+
+          prod = open('/tmp/jwt-prod.yaml').read()
+          gw = workload(prod, 'nexus-gateway')
+          assert gw is not None and 'name: nexus-secrets' in gw, (
+              'FAIL: prod 渲染里 nexus-gateway 未从 nexus-secrets envFrom 注入（NEXUS_RPC_TOKEN 无从到达）')
+          print('  ✓ prod 渲染：nexus-gateway envFrom nexus-secrets')
+
+          # 5) compose：gateway 面板 NEXUS_RPC_TOKEN 必填（:? 缺值即渲染失败）
+          comp = yaml.safe_load(open('docker-compose.prod.yml', encoding='utf-8'))
+          gw_env = (comp['services']['nexus-gateway'].get('environment') or [])
+          if isinstance(gw_env, dict):
+              gw_env = [f'{k}={v}' for k, v in gw_env.items()]
+          assert any(str(e).startswith('NEXUS_RPC_TOKEN=${NEXUS_RPC_TOKEN:?') for e in gw_env), (
+              'FAIL: docker-compose.prod.yml 的 nexus-gateway 缺 NEXUS_RPC_TOKEN=${NEXUS_RPC_TOKEN:?...}')
+          print('  ✓ docker-compose.prod.yml gateway 面板 NEXUS_RPC_TOKEN 必填')
+
+          # 6) gateway application.yml：nexus.chain.rpc-token 绑定 NEXUS_RPC_TOKEN
+          app = yaml.safe_load(open('nexus-gateway/src/main/resources/application.yml', encoding='utf-8'))
+          tok = app['nexus']['chain'].get('rpc-token')
+          assert tok == '${NEXUS_RPC_TOKEN:}', f'FAIL: nexus-gateway application.yml nexus.chain.rpc-token={tok!r}'
+          print('  ✓ nexus-gateway application.yml nexus.chain.rpc-token=${NEXUS_RPC_TOKEN:}')
+          PYEOF
+
       # A2 开闸配置门禁（2026-10-30；板 20261030-0112 qoder 复核点 B 的收口，
       # 认领见板 20261030-0300/20261030-0354）。
       # 为什么要有这条：ADR-036 §5 把「开闸前必须下发 nexus.wallet.platform-pubkey」
