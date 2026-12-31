@@ -56,6 +56,7 @@ kubectl apply -f /tmp/nexus-secrets.yml && rm /tmp/nexus-secrets.yml
 | `NEX_DB_PASSWORD` | MySQL 密码（同时作为内置 MySQL StatefulSet 的 root 口令） | 强随机密码，定期轮换 |
 | `NEX_MASTER_KEY` | 主密钥（AES-256） | **必须 32 字节 BASE64**，用于钱包密钥加密 |
 | `NEX_WEBHOOK_SECRET` | Webhook 回调签名密钥 | 网关与商户共享，强随机字符串 |
+| `NEXUS_JWT_APP_SECRET` | core RPC 应用层 JWT 的共享密钥（core `LocalRpcInterceptor` 验签、signing `NodeAuthTokenProvider` 签发） | 强随机，core 与 signing **同值**（均经 envFrom `nexus-secrets` 注入）。缺失/不一致 ⇒ signing→core `/sendNonce`、`/transactionConfirmed` 401 → `nonce_fetch_failed` → 支付卡 `EXECUTION_UNKNOWN`。配套的非密 env `NEXUS_JWT_APP_ID`（`"nexus-core"`，必须与 core 同值）与 `NEX_NODE_NET`（`nexus-core:19585`，core headless Service 地址）由 signing chart / `25-signing.yml` 直接注入，不放 Secret（2026-12-31 v10 冷加载附录未做项补齐） |
 | `NEXUS_MPC_KEK` | signing-service 本地 MPC 份额加密主钥（AES-256-GCM） | **必须 32 字节 BASE64**；`EncryptedFileKeyShareStore` **构造期**校验，缺失即拒绝启动（2026-12-18 实测 `BeanCreationException: MPC KEK not configured`）。与 mpc-engine 的 `MPC_STORAGE_KEY` **不是同一把**。compose 路径经 `.env.prod` 的 `NEXUS_MPC_KEK`，helm 路径经本 Secret（chart `envFrom: nexus-secrets`） |
 | `WALLET_KEYSTORE_JSON` / `WALLET_KEYSTORE_PASSWORD` | signing-service 平台热钱包 keystore（链上出款的唯一签名密钥；JSON 可内联或填容器内文件路径 + 解密口令） | **prod 必填**：缺失时 `/api/v1/transfers/sign`、结算/退款/TCC 出款全部 500 `No signing key available`。`PlatformKeystore` 按 prod 档 fail-closed（2026-12-18）：未配置、文件读不出、口令错均拒绝启动；确实不做链上出款的部署置 `WALLET_KEYSTORE_REQUIRED=false`。值由平台热钱包持有方提供，**不入仓**；compose 路径经 `.env.prod`，helm 路径经本 Secret（chart `envFrom: nexus-secrets`）或 Nacos `nexus-signing-service.yaml` |
 | `NEXUS_MPC_TRANSPORT_AUTH_TOKEN` | signing-service P2P gRPC 传输层 Bearer token | `mpc.transport.use-plaintext=false`（prod 常态）时**必填**：缺失则 `MpcTransportGrpcServer` 拒绝启动（2026-12-18 由 WARN 升级为 fail-closed）。helm 经本 Secret 注入；**勿与 `MPC_AUTH_TOKEN`（engine 侧）复用同一值** |
@@ -98,5 +99,6 @@ kubectl apply -f /tmp/nexus-secrets.yml && rm /tmp/nexus-secrets.yml
 - [ ] gateway/wallet 的平台公钥与地址由 keystore 派生（`platformWalletEnv` 任务），三处同源、非手抄
 - [ ] `NEXUS_MPC_TRANSPORT_AUTH_TOKEN` 非空且与 `MPC_AUTH_TOKEN` 不同（缺失则 signing-service 启动失败）
 - [ ] `NEX_MPC_ENGINE_AUTH_TOKEN` 已注入且与 mpc-engine 的 `MPC_AUTH_TOKEN` 同值（缺失仅 WARN：signing→engine 调用不带 Authorization）
+- [ ] `NEXUS_JWT_APP_SECRET` 已注入 `nexus-secrets`（core 与 signing 同值）；signing 的 `NEXUS_JWT_APP_ID` / `NEX_NODE_NET` 由 chart / `25-signing.yml` 注入（缺失则 signing→core RPC 401）
 - [ ] 轮换 Secret 后已重启相关 Pod
 - [ ] git 历史中无真实凭据（若有，用 `git filter-repo` 清理）

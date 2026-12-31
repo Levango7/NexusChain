@@ -22,6 +22,17 @@ service:
 
 springProfile: ""
 
+# 2026-12-31（v10 冷加载附录未做项）：signing→core 链上 RPC 的 RPC JWT 与节点地址。
+# application.yml 里 nodeNet: ${NEX_NODE_NET:localhost:19585}；NodeAuthTokenProvider
+# 读 NEXUS_JWT_APP_ID + NEXUS_JWT_APP_SECRET 签发 RPC JWT。
+#   · nodeAuth.appId 必须与 nexus-core chart 的 NEXUS_JWT_APP_ID 同值（core 硬编码
+#     "nexus-core"）；app-secret 不在本处，走共享 Secret nexus-secrets（envFrom）。
+#   · nodeNet 为 core headless Service 地址（Service 名 nexus-core，rpc 端口 19585）；
+#     默认 localhost:19585 在 Pod 内指向自身，必然连错。
+nodeAuth:
+  appId: nexus-core
+nodeNet: nexus-core:19585
+
 # -- 依赖的基础设施
 dependencies:
   nacos: true
