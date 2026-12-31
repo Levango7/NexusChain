@@ -91,9 +91,12 @@ call() {
 }
 
 json_get() {
-  # 只解析顶层字符串字段（本脚本用到 id / merchantId）。不依赖 python/jq：
-  # 离线交付机可能只有 curl/openssl；硬编码 python 会把 201 成功响应误判为 FAIL
-  # （2026-12-08 离线演练实测：python 不存在，PAYMENT_ID 为空，后续三步被跳过）。
+  # 提取 JSON 中 "key":"value" 形态的字符串字段，按传入顺序取第一个非空命中
+  # （本脚本用到 paymentId / id / status / merchantId / error 组键）。grep 匹配
+  # 任意深度，嵌套对象里的同名字段也可能命中——对 error.message 类取值反而有利。
+  # 不依赖 python/jq：离线交付机可能只有 curl/openssl；硬编码 python 会把 201
+  # 成功响应误判为 FAIL（2026-12-08 离线演练实测：python 不存在，PAYMENT_ID
+  # 为空，后续三步被跳过）。已知边界：值含 \" 会在转义处截断，仅影响展示。
   local key val
   for key in "$@"; do
     val="$(printf '%s' "$RESP_BODY" \
@@ -135,10 +138,12 @@ if [ "$RESP_CODE" = "201" ] && [ -n "$PAYMENT_ID" ]; then
   # 失败原因不得臆测：曾把一切 FAILED 硬编码为「prod 未配置 exchange-wallet
   # platform-pubkey」，但 2026-12-31 冷加载实测真因是未传 payee_address
   # （gateway 日志 "invalid payee address: null"，platform-pubkey 已配置）。
-  # 故此处透传响应中的错误字段；响应未含错误详情就如实说去看 gateway 日志。
+  # 下方 json_get 透传错误字段是前向兼容：当前 PaymentOrchestrationController
+  # toResponse() 的键集合不含 error/failureReason，今日实际命中的是回退文案
+  # （真因在 gateway 日志）；DTO 若日后增加错误字段则自动切换为透传。
   if [ "$PAYMENT_STATUS" = "FAILED" ]; then
     FAILURE_DETAIL="$(json_get error failureReason errorMessage message | head -1)"
-    [ -n "$FAILURE_DETAIL" ] || FAILURE_DETAIL="响应未含错误详情（真因见 gateway 日志，如 invalid payee address / 连接器 fail-closed）"
+    [ -n "$FAILURE_DETAIL" ] || FAILURE_DETAIL="响应未含错误详情（真因见 gateway 日志）"
     record "create payment" "$RESP_CODE" SKIP "id=$PAYMENT_ID status=FAILED（$FAILURE_DETAIL）— 真实资金路径未验证"
   else
     record "create payment" "$RESP_CODE" PASS "id=$PAYMENT_ID status=$PAYMENT_STATUS"
