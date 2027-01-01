@@ -144,10 +144,62 @@ test('envelope decoding against fake core', async () => {
     assert.equal(client.wallet.validateAddress('bad!'), false);
     // buildTransfer 拒绝无效地址
     await assert.rejects(() => client.transaction.buildTransfer({ from: 'bad!', to: 'bad!', amount: '1' }));
-    // submitTransfer 无 walletServiceUrl 时明确报错
-    await assert.rejects(() => client.wallet.submitTransfer('a', 'b', '1'), /walletServiceUrl/);
+    // requestWithdrawal 无 walletServiceUrl 时明确报错（submitTransfer 已废弃——wallet-service 没有单调用转账端点）
+    await assert.rejects(() => client.wallet.requestWithdrawal('1L3zkde4kSpfd1L7NYmNYSBf1Bvh6fZLk', '1'), /walletServiceUrl/);
+    await assert.rejects(() => client.wallet.submitTransfer('a', 'b', '1'), /no single-call transfer endpoint/);
   } finally {
     srv.close();
+  }
+});
+
+test('requestWithdrawal posts the real wallet-service contract', async () => {
+  // 假 wallet-service：只应答真实控制器路径 /api/v1/wallet/withdrawal/request。
+  // 之前 SDK 打的是不存在的 /api/v1/transfers，mock 也照抄错误端点 ⇒ 假绿。
+  let seen: { path?: string; query?: Record<string, string>; auth?: string } = {};
+  const walletSrv = http.createServer((req, res) => {
+    const u = new URL(req.url ?? '/', 'http://127.0.0.1');
+    seen = {
+      path: u.pathname,
+      query: Object.fromEntries(u.searchParams.entries()),
+      auth: String(req.headers['authorization'] ?? ''),
+    };
+    if (req.method === 'POST' && u.pathname === '/api/v1/wallet/withdrawal/request') {
+      const out = JSON.stringify({
+        requestId: 'wd-1',
+        toAddress: u.searchParams.get('to'),
+        amount: u.searchParams.get('amount'),
+        currency: u.searchParams.get('currency'),
+        status: 'PENDING',
+        approvers: [],
+        requiredApprovers: 2,
+        approvedCount: 0,
+      });
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(out) });
+      res.end(out);
+      return;
+    }
+    res.writeHead(404, { 'Content-Type': 'application/json' });
+    res.end('{"message":"not found"}');
+  });
+  await new Promise<void>((resolve) => walletSrv.listen(0, '127.0.0.1', () => resolve()));
+  try {
+    const { port } = walletSrv.address() as AddressInfo;
+    const client = new NexusChainClient({
+      network: 'testnet',
+      rpcUrl: 'http://127.0.0.1:1/',
+      walletServiceUrl: `http://127.0.0.1:${port}`,
+      apiKey: 'operator-jwt',
+    });
+    const r = await client.wallet.requestWithdrawal('1L3zkde4kSpfd1L7NYmNYSBf1Bvh6fZLk', '50', 'NEX');
+    assert.equal(seen.path, '/api/v1/wallet/withdrawal/request');
+    assert.equal(seen.query?.['to'], '1L3zkde4kSpfd1L7NYmNYSBf1Bvh6fZLk');
+    assert.equal(seen.query?.['amount'], '50');
+    assert.equal(seen.query?.['currency'], 'NEX');
+    assert.equal(seen.auth, 'Bearer operator-jwt');
+    assert.equal(r['requestId'], 'wd-1');
+    assert.equal(r['status'], 'PENDING');
+  } finally {
+    walletSrv.close();
   }
 });
 

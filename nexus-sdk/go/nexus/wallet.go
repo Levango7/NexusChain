@@ -1,12 +1,13 @@
 package nexus
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
 	"math/big"
 	"net/http"
+	"net/url"
+	"strings"
 
 	"golang.org/x/crypto/sha3"
 )
@@ -74,75 +75,74 @@ func (w *WalletManager) GetTransactionsByAddress(address string, limit int) ([]m
 	return out, nil
 }
 
-// SubmitTransfer signs and submits a transfer through nexus-wallet-service.
+// WithdrawalRequest is the first step of wallet-service's 3-step SoD
+// withdrawal flow: POST /api/v1/wallet/withdrawal/request?to=&amount=&currency=
+// (approval and execution are separate authorized steps). It returns the
+// WithdrawalRequest object (requestId / status=PENDING / ...).
 //
-// core's JSON-RPC has no nexus_sendRawTransaction (deliberate: transaction
-// submission is wallet-service's domain). The SDK posts a structured request;
-// wallet-service enforces KMS/signing/audit and returns the tx hash.
-type SubmitTransferRequest struct {
-	From   string   `json:"from"`
-	To     string   `json:"to"`
-	Amount *big.Int `json:"amount"`
-	Token  string   `json:"token,omitempty"`
-}
-
-// SubmitTransfer posts the transfer to wallet-service /api/v1/transfers and
-// returns the resulting transaction hash.
-func (w *WalletManager) SubmitTransfer(req SubmitTransferRequest) (string, error) {
+// wallet-service exposes NO single-call "transfer" endpoint; the previous
+// SubmitTransfer called POST /api/v1/transfers which does not exist there
+// (controller only serves /api/v1/wallet/*) and was masked by a mock that
+// copied the wrong path. Fixed 2027-01-01.
+func (w *WalletManager) RequestWithdrawal(to string, amount *big.Int, currency string) (map[string]interface{}, error) {
 	if w.client.config.WalletServiceURL == "" {
-		return "", fmt.Errorf("nexus: Config.WalletServiceURL is required for SubmitTransfer " +
-			"(transaction submission goes through nexus-wallet-service, not core JSON-RPC)")
+		return nil, fmt.Errorf("nexus: Config.WalletServiceURL is required for RequestWithdrawal " +
+			"(withdrawals go through nexus-wallet-service, not core JSON-RPC)")
 	}
-	if !ValidateAddress(req.From) || !ValidateAddress(req.To) {
-		return "", fmt.Errorf("nexus: invalid address (from=%q to=%q)", req.From, req.To)
+	if !ValidateAddress(to) {
+		return nil, fmt.Errorf("nexus: invalid to address %q", to)
 	}
-	body, err := json.Marshal(map[string]interface{}{
-		"from":   req.From,
-		"to":     req.To,
-		"amount": req.Amount.String(),
-		"token":  "NEX",
-	})
-	if err != nil {
-		return "", err
+	if amount == nil || amount.Sign() <= 0 {
+		return nil, fmt.Errorf("nexus: withdrawal amount must be positive")
 	}
+	if currency == "" {
+		currency = "NEX"
+	}
+	q := url.Values{}
+	q.Set("to", to)
+	q.Set("amount", amount.String())
+	q.Set("currency", currency)
 	httpReq, err := http.NewRequest("POST",
-		w.client.config.WalletServiceURL+"/api/v1/transfers", bytes.NewReader(body))
+		strings.TrimRight(w.client.config.WalletServiceURL, "/")+"/api/v1/wallet/withdrawal/request?"+q.Encode(), nil)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	httpReq.Header.Set("Content-Type", "application/json")
 	if w.client.config.APIKey != "" {
 		httpReq.Header.Set("Authorization", "Bearer "+w.client.config.APIKey)
 	}
 	resp, err := w.client.httpClient.Do(httpReq)
 	if err != nil {
-		return "", fmt.Errorf("nexus: wallet-service request failed: %w", err)
+		return nil, fmt.Errorf("nexus: wallet-service request failed: %w", err)
 	}
 	defer resp.Body.Close()
 	respBody, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
-		return "", fmt.Errorf("nexus: wallet-service http %d: %s", resp.StatusCode, truncate(respBody, 200))
+		return nil, fmt.Errorf("nexus: wallet-service http %d: %s", resp.StatusCode, truncate(respBody, 200))
 	}
-	var envelope struct {
-		TxHash string `json:"txHash"`
-		Hash   string `json:"hash"`
-		Data   struct {
-			TxHash string `json:"txHash"`
-		} `json:"data"`
+	var out map[string]interface{}
+	if err := json.Unmarshal(respBody, &out); err != nil {
+		return nil, fmt.Errorf("nexus: decode wallet-service response: %w", err)
 	}
-	if err := json.Unmarshal(respBody, &envelope); err != nil {
-		return "", fmt.Errorf("nexus: decode wallet-service response: %w", err)
+	if id, _ := out["requestId"].(string); id == "" {
+		return nil, fmt.Errorf("nexus: wallet-service withdrawal response missing requestId: %s", truncate(respBody, 200))
 	}
-	if h := envelope.TxHash; h != "" {
-		return h, nil
-	}
-	if h := envelope.Hash; h != "" {
-		return h, nil
-	}
-	if h := envelope.Data.TxHash; h != "" {
-		return h, nil
-	}
-	return "", fmt.Errorf("nexus: wallet-service response missing tx hash: %s", truncate(respBody, 200))
+	return out, nil
+}
+
+// SubmitTransfer is deprecated: wallet-service exposes no single-call transfer
+// endpoint. Use RequestWithdrawal (SoD: request -> approve -> execute).
+func (w *WalletManager) SubmitTransfer(req SubmitTransferRequest) (string, error) {
+	return "", fmt.Errorf("nexus: SubmitTransfer is not available: wallet-service exposes no " +
+		"single-call transfer endpoint (use RequestWithdrawal; SoD: request -> approve -> execute)")
+}
+
+// SubmitTransferRequest is kept for source compatibility with callers of the
+// deprecated SubmitTransfer (always errors).
+type SubmitTransferRequest struct {
+	From   string   `json:"from"`
+	To     string   `json:"to"`
+	Amount *big.Int `json:"amount"`
+	Token  string   `json:"token,omitempty"`
 }
 
 // ValidateAddress checks NexusChain address format locally (no network):

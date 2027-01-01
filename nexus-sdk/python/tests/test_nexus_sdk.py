@@ -117,11 +117,87 @@ class TestEnvelopes(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.client.transaction.build_transfer("bad!", "bad!", 1)
 
-    def test_submit_requires_wallet_service_url(self):
+    def test_request_withdrawal_requires_wallet_service_url(self):
+        with self.assertRaises(ValueError):
+            self.client.wallet.request_withdrawal(
+                "1L3zkde4kSpfd1L7NYmNYSBf1Bvh6fZLk", 1)
+
+    def test_submit_transfer_is_deprecated(self):
         with self.assertRaises(ValueError):
             self.client.wallet.submit_transfer(
                 "1L3zkde4kSpfd1L7NYmNYSBf1Bvh6fZLk",
                 "1L3zkde4kSpfd1L7NYmNYSBf1Bvh6fZLk", 1)
+
+
+class FakeWallet(BaseHTTPRequestHandler):
+    """模拟 nexus-wallet-service：只应答真实控制器路径
+    POST /api/v1/wallet/withdrawal/request（此前 SDK 打的是不存在的
+    /api/v1/transfers，mock 也照抄错误端点 ⇒ 假绿）。"""
+
+    seen = {}
+
+    def do_POST(self):
+        from urllib.parse import urlparse, parse_qs
+        u = urlparse(self.path)
+        FakeWallet.seen = {
+            "path": u.path,
+            "query": {k: v[0] for k, v in parse_qs(u.query).items()},
+            "auth": self.headers.get("Authorization", ""),
+        }
+        if u.path == "/api/v1/wallet/withdrawal/request":
+            out = json.dumps({
+                "requestId": "wd-1",
+                "toAddress": FakeWallet.seen["query"].get("to"),
+                "amount": FakeWallet.seen["query"].get("amount"),
+                "currency": FakeWallet.seen["query"].get("currency"),
+                "status": "PENDING",
+                "approvers": [],
+                "requiredApprovers": 2,
+                "approvedCount": 0,
+            }).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+            return
+        self.send_response(404)
+        self.end_headers()
+
+    def log_message(self, *args):
+        pass
+
+
+class TestWalletWithdrawal(unittest.TestCase):
+    """request_withdrawal 打真实 wallet-service 契约（path/query/auth 断言）。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.server = HTTPServer(("127.0.0.1", 0), FakeWallet)
+        cls.port = cls.server.server_address[1]
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+        cls.client = Client(
+            rpc_url="http://127.0.0.1:1/rpc",
+            wallet_service_url=f"http://127.0.0.1:{cls.port}",
+            api_key="operator-jwt",
+        )
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+
+    def test_request_withdrawal_hits_real_endpoint(self):
+        r = self.client.wallet.request_withdrawal(
+            "1L3zkde4kSpfd1L7NYmNYSBf1Bvh6fZLk", 50, "NEX")
+        self.assertEqual(FakeWallet.seen["path"], "/api/v1/wallet/withdrawal/request")
+        self.assertEqual(FakeWallet.seen["query"]["to"], "1L3zkde4kSpfd1L7NYmNYSBf1Bvh6fZLk")
+        self.assertEqual(FakeWallet.seen["query"]["amount"], "50")
+        self.assertEqual(FakeWallet.seen["query"]["currency"], "NEX")
+        self.assertEqual(FakeWallet.seen["auth"], "Bearer operator-jwt")
+        self.assertEqual(r["requestId"], "wd-1")
+        self.assertEqual(r["status"], "PENDING")
+
 
 
 class TestKeccak(unittest.TestCase):

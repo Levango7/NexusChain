@@ -69,8 +69,8 @@ const balance = await client.wallet.getBalance(addr);   // 十进制字符串
 const nonce = await client.wallet.getNonce(addr);       // count 信封
 const ok = validateAddress(addr);                       // 本地校验
 
-// 提交转账（wallet-service 签名与提交）
-const txHash = await client.wallet.submitTransfer(from, to, '100');
+// 提交提现申请（wallet-service 三步 SoD 出款流的第一步；后续 approve/execute 由审批人授权）
+const wd = await client.wallet.requestWithdrawal(to, '100', 'NEX'); // => { requestId, status: 'PENDING', ... }
 ```
 
 ### Python
@@ -88,8 +88,8 @@ balance = client.wallet.get_balance(addr)    # 十进制字符串信封 → int
 nonce = client.wallet.get_nonce(addr)
 ok = validate_address(addr)                  # 本地校验
 
-# 提交转账（wallet-service 签名与提交）
-tx_hash = client.wallet.submit_transfer(from_addr, to, 100)
+# 提交提现申请（wallet-service 三步 SoD 出款流的第一步；后续 approve/execute 由审批人授权）
+wd = client.wallet.request_withdrawal(to, 100, "NEX")  # => {"requestId": ..., "status": "PENDING", ...}
 ```
 
 ### Go
@@ -107,10 +107,8 @@ balance, _ := client.Wallet.GetBalance(addr)   // *big.Int（十进制信封）
 nonce, _ := client.Wallet.GetNonce(addr)
 ok := nexus.ValidateAddress(addr)              // 本地校验
 
-// 提交转账（wallet-service 签名与提交）
-txHash, err := client.Wallet.SubmitTransfer(nexus.SubmitTransferRequest{
-    From: from, To: to, Amount: big.NewInt(100),
-})
+// 提交提现申请（wallet-service 三步 SoD 出款流的第一步；后续 approve/execute 由审批人授权）
+wd, err := client.Wallet.RequestWithdrawal(to, big.NewInt(100), "NEX") // => map{requestId, status:"PENDING", ...}
 ```
 
 ### Java（全能力，见 `java/`）

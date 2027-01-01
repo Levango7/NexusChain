@@ -14,10 +14,11 @@
 > - 地址校验：`validateAddress`（Base58 + 25 字节 + keccak 双哈希校验尾，
 >   纯 TS 实现，keccak-256 已过权威向量；对齐 Java
 >   KeystoreAction.verifyAddress）
-> - 交易提交：`wallet.submitTransfer` 走 **nexus-wallet-service** HTTP
->   （`NexusChainConfig.walletServiceUrl`）——core JSON-RPC 无
->   sendRawTransaction 是架构决策（签名/KMS/审计集中在 wallet-service），
->   非缺陷。原骨架的 `broadcast(nexus_sendRawTransaction)` 已移除。
+> - 出款申请：`wallet.requestWithdrawal` 走 **nexus-wallet-service** HTTP
+>   （`NexusChainConfig.walletServiceUrl`，`POST /api/v1/wallet/withdrawal/request`）
+>   ——wallet-service 没有单调用转账端点，出款是三步 SoD 流（request → approve →
+>   execute，审批与执行为独立授权步骤）。`submitTransfer` 已废弃（恒抛错）。
+>   原骨架的 `broadcast(nexus_sendRawTransaction)` 已移除。
 >
 > 钱包密钥生成（`create`）仍是 wallet-service 的职责（KMS/轮换/审计集中
 > 管控）——这是三语言一致的架构决策，方法保留明确指向 wallet-service 端点。

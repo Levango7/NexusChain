@@ -6,6 +6,7 @@ nexus-wallet-service HTTP（core 无 nexus_sendRawTransaction——签名与
 """
 
 import json
+import urllib.parse
 import urllib.request
 from typing import Any, Dict, List, Optional
 
@@ -50,32 +51,36 @@ class WalletManager:
         return [tx for tx in result if isinstance(tx, dict)]
 
     # ------------------------------------------------------------------
-    # 提交（nexus-wallet-service HTTP）
+    # 出款申请（nexus-wallet-service HTTP，三步 SoD 流第一步）
     # ------------------------------------------------------------------
 
-    def submit_transfer(self, from_addr: str, to: str, amount: int) -> str:
-        """通过 wallet-service 签名并提交转账，返回交易哈希。
+    def request_withdrawal(self, to: str, amount: Any, currency: str = "NEX") -> Dict[str, Any]:
+        """向 wallet-service 提交一笔提现申请，返回 WithdrawalRequest（dict）。
 
-        Requires Client(wallet_service_url=...)；本地先做地址格式校验
-        （Base58 + 25 字节 + keccak 双哈希校验尾）。
+        wallet-service 没有「一次调用即转账」端点：出款是三步制
+        ``POST /api/v1/wallet/withdrawal/request`` → 审批人 ``.../approve``（需
+        APPROVER JWT）→ 执行 ``.../execute``。本方法只做第一步，后续审批与执行
+        是独立授权步骤（SDK 不代替审批）。
+
+        Requires Client(wallet_service_url=...)；Authorization Bearer 须是带
+        OPERATOR 角色的 JWT。2027-01-01 修复：此前 submit_transfer 调用的
+        ``/api/v1/transfers`` 在 wallet-service 里并不存在（只有 /api/v1/wallet/*）。
         """
         if not self._client.wallet_service_url:
             raise ValueError(
-                "wallet_service_url is required for submit_transfer "
-                "(submission goes through nexus-wallet-service, not core JSON-RPC)"
+                "wallet_service_url is required for request_withdrawal "
+                "(withdrawals go through nexus-wallet-service, not core JSON-RPC)"
             )
-        if not validate_address(from_addr):
-            raise ValueError(f"invalid from address: {from_addr!r}")
         if not validate_address(to):
             raise ValueError(f"invalid to address: {to!r}")
 
-        payload = json.dumps({
-            "from": from_addr, "to": to, "amount": str(amount), "token": "NEX",
-        }).encode("utf-8")
+        qs = urllib.parse.urlencode({
+            "to": to, "amount": str(amount), "currency": currency,
+        })
         req = urllib.request.Request(
-            self._client.wallet_service_url.rstrip("/") + "/api/v1/transfers",
-            data=payload, method="POST",
-            headers={"Content-Type": "application/json"},
+            self._client.wallet_service_url.rstrip("/")
+            + "/api/v1/wallet/withdrawal/request?" + qs,
+            method="POST",
         )
         if self._client.api_key:
             req.add_header("Authorization", f"Bearer {self._client.api_key}")
@@ -83,14 +88,13 @@ class WalletManager:
         with urllib.request.urlopen(req, timeout=self._client.timeout) as resp:
             body = json.loads(resp.read().decode("utf-8"))
 
-        for key_path in (("txHash",), ("hash",), ("data", "txHash")):
-            node: Any = body
-            for k in key_path:
-                if isinstance(node, dict) and k in node:
-                    node = node[k]
-                else:
-                    node = None
-                    break
-            if isinstance(node, str) and node:
-                return node
-        raise ValueError(f"wallet-service response missing tx hash: {body!r}")
+        if not isinstance(body, dict) or not body.get("requestId"):
+            raise ValueError(f"wallet-service withdrawal request response missing requestId: {body!r}")
+        return body
+
+    def submit_transfer(self, from_addr: str, to: str, amount: int) -> str:
+        """已废弃：wallet-service 没有单调用转账端点，见 :meth:`request_withdrawal`。"""
+        raise ValueError(
+            "submit_transfer is not available: wallet-service exposes no single-call "
+            "transfer endpoint. Use request_withdrawal() (SoD: request -> approve -> execute)."
+        )

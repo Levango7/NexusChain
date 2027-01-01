@@ -107,7 +107,7 @@ NexusChain 节点支持的 JSON-RPC 方法（nexus_ 前缀）。
 | nexus_getBalance | Implemented | 获取账户余额 | 直接调用 |
 | nexus_getTransactionCount | Implemented | 获取交易计数（nonce） | 直接调用 |
 | nexus_estimateGas | Implemented | 估算交易 Gas | 直接调用 |
-| nexus_sendRawTransaction | **Not Implemented** (nexus-core) | 广播已签名交易——**SDK `broadcast()` 不可用** | SDK 保留接口但调用必失败；改用 wallet-service `submitTransfer` 或 core `POST /sendTransaction` |
+| nexus_sendRawTransaction | **Not Implemented** (nexus-core) | 广播已签名交易——**SDK `broadcast()` 不可用** | SDK 保留接口但调用必失败；改用 wallet-service `requestWithdrawal`（三步 SoD 提现流）或 core `POST /sendTransaction` |
 | nexus_getTransactionReceipt | Implemented | 获取交易回执 | 直接调用 |
 
 > **广播不可用（2026-11，B-4）**：core 的 JSON-RPC 方法表（`JsonRpcController.java:144-174`）
