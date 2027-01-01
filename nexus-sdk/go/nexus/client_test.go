@@ -5,6 +5,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 )
@@ -139,14 +140,50 @@ func TestBuildTransferFillsNonceAndValidatesAddress(t *testing.T) {
 	}
 }
 
-func TestSubmitTransferRequiresWalletServiceURL(t *testing.T) {
+func TestSubmitTransferIsDeprecated(t *testing.T) {
 	c, _ := newTestClient(t, "", "")
 	_, err := c.Wallet.SubmitTransfer(SubmitTransferRequest{
 		From: "1L3zkde4kSpfd1L7NYmNYSBf1Bvh6fZLk", To: "1L3zkde4kSpfd1L7NYmNYSBf1Bvh6fZLk",
 		Amount: big.NewInt(1),
 	})
-	if err == nil || !strings.Contains(err.Error(), "WalletServiceURL") {
-		t.Fatalf("err = %v, want WalletServiceURL requirement", err)
+	if err == nil || !strings.Contains(err.Error(), "no single-call transfer endpoint") {
+		t.Fatalf("err = %v, want deprecated single-call transfer error", err)
+	}
+}
+
+func TestRequestWithdrawalHitsRealEndpoint(t *testing.T) {
+	var seen struct {
+		path  string
+		query url.Values
+		auth  string
+	}
+	walletSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen.path = r.URL.Path
+		seen.query = r.URL.Query()
+		seen.auth = r.Header.Get("Authorization")
+		if r.Method == "POST" && r.URL.Path == "/api/v1/wallet/withdrawal/request" {
+			_, _ = w.Write([]byte(`{"requestId":"wd-1","status":"PENDING"}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer walletSrv.Close()
+
+	c, _ := newTestClient(t, "", walletSrv.URL)
+	out, err := c.Wallet.RequestWithdrawal("1L3zkde4kSpfd1L7NYmNYSBf1Bvh6fZLk", big.NewInt(50), "NEX")
+	if err != nil {
+		t.Fatalf("RequestWithdrawal: %v", err)
+	}
+	if seen.path != "/api/v1/wallet/withdrawal/request" {
+		t.Fatalf("path = %q", seen.path)
+	}
+	if seen.query.Get("to") != "1L3zkde4kSpfd1L7NYmNYSBf1Bvh6fZLk" ||
+		seen.query.Get("amount") != "50" ||
+		seen.query.Get("currency") != "NEX" {
+		t.Fatalf("query = %v", seen.query)
+	}
+	if out["requestId"] != "wd-1" || out["status"] != "PENDING" {
+		t.Fatalf("out = %v", out)
 	}
 }
 

@@ -2,7 +2,8 @@
  * NexusChain SDK 交易模块（v2.2.0 补真，2026-09-01）。
  *
  * 构建转账（nonce 实时取链 {"count":N} 信封）、查询确认交易、跨链桥视图。
- * 签名/广播不是本模块职责——走 wallet-service（WalletManager.submitTransfer）。
+ * 签名/广播不是本模块职责——走 wallet-service（WalletManager.requestWithdrawal，
+ * 三步 SoD 提现流：request → approve → execute）。
  * 原骨架的 broadcast(nexus_sendRawTransaction) 调用不存在的 RPC 方法，
  * v2.2.0 移除并以 wallet-service 路径替代。
  */

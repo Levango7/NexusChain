@@ -78,39 +78,59 @@ export class WalletManager {
   }
 
   /**
-   * 通过 wallet-service 签名并提交转账，返回交易哈希。
+   * 向 wallet-service 提交一笔提现申请（三步 SoD 出款流的第一步）。
    *
-   * 需要 NexusChainConfig.walletServiceUrl；本地先做地址格式校验。
+   * <p>wallet-service 没有「一次调用即转账」端点：出款是三步制
+   * `POST /api/v1/wallet/withdrawal/request` → 审批人 `POST .../approve`（需
+   * APPROVER JWT）→ 执行 `POST .../execute`。本方法只做第一步，返回
+   * WithdrawalRequest（requestId/status=PENDING 等，后续审批与执行为独立
+   * 授权步骤，SDK 不代替审批）。需要 walletServiceUrl，且 Authorization
+   * Bearer 须是带 OPERATOR 角色的 JWT（wallet-service 端点 @PreAuthorize）。</p>
+   *
+   * <p>2027-01-01 修复：此前 submitTransfer 调用的是并不存在的
+   * `POST /api/v1/transfers`（wallet-service 控制器只有 /api/v1/wallet/*），
+   * 且 mock 测试固化了错误端点。</p>
    */
-  async submitTransfer(from: string, to: string, amount: string): Promise<string> {
+  async requestWithdrawal(
+    to: string,
+    amount: string,
+    currency = 'NEX',
+  ): Promise<Record<string, unknown>> {
     if (!this.walletServiceUrl) {
       throw new Error(
-        'walletServiceUrl is required for submitTransfer ' +
-          '(submission goes through nexus-wallet-service, not core JSON-RPC)',
+        'walletServiceUrl is required for requestWithdrawal ' +
+          '(withdrawals go through nexus-wallet-service, not core JSON-RPC)',
       );
     }
-    if (!validateAddress(from)) throw new Error(`invalid from address: ${from}`);
     if (!validateAddress(to)) throw new Error(`invalid to address: ${to}`);
 
     const resp = await axios.post(
-      `${this.walletServiceUrl.replace(/\/$/, '')}/api/v1/transfers`,
-      { from, to, amount, token: 'NEX' },
+      `${this.walletServiceUrl.replace(/\/$/, '')}/api/v1/wallet/withdrawal/request`,
+      null,
       {
+        params: { to, amount, currency },
         headers: {
-          'Content-Type': 'application/json',
           ...(this.apiKey ? { Authorization: `Bearer ${this.apiKey}` } : {}),
         },
       },
     );
-    const body = resp.data as Record<string, unknown>;
-    const candidates = [
-      body.txHash,
-      body.hash,
-      (body.data as Record<string, unknown> | undefined)?.txHash,
-    ];
-    for (const c of candidates) {
-      if (typeof c === 'string' && c) return c;
+    const body = resp.data as Record<string, unknown> | null;
+    if (!body || typeof body !== 'object' || typeof body.requestId !== 'string' || !body.requestId) {
+      throw new Error(
+        `wallet-service withdrawal request response missing requestId: ${JSON.stringify(body)}`,
+      );
     }
-    throw new Error(`wallet-service response missing tx hash: ${JSON.stringify(body)}`);
+    return body;
+  }
+
+  /**
+   * @deprecated wallet-service 没有单调用转账端点——出款必须走三步 SoD 提现流：
+   * 用 {@link requestWithdrawal} 提交申请，由审批人批准、执行。
+   */
+  async submitTransfer(_from: string, _to: string, _amount: string): Promise<string> {
+    throw new Error(
+      'submitTransfer is not available: wallet-service exposes no single-call transfer endpoint. ' +
+        'Use requestWithdrawal() (SoD: request -> approve -> execute).',
+    );
   }
 }

@@ -1,7 +1,8 @@
 """NexusChain SDK 交易模块（真实信封契约）。
 
 构建转账（nonce 取自 nexus_getTransactionCount 真实信封）、查询确认交易。
-签名/广播不是本模块职责——走 wallet-service（见 WalletManager.submit_transfer）。
+签名/广播不是本模块职责——走 wallet-service（见 WalletManager.request_withdrawal，
+三步 SoD 提现流：request → approve → execute）。
 """
 
 from typing import Any, Dict, List, Optional
