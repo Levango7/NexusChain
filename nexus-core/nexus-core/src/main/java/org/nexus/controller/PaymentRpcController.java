@@ -67,7 +67,7 @@ public class PaymentRpcController {
      * Returns confirmation status of a transaction.
      */
     @GetMapping("/transaction/{txHash}/status")
-    public Map<String, Object> getTransactionStatus(@PathVariable String txHash) {
+    public Map<String, Object> getTransactionStatus(@PathVariable("txHash") String txHash) {
         try {
             byte[] hashBytes = Hex.decodeHex(txHash.toCharArray());
             Transaction tx = bc.getTransaction(hashBytes);
@@ -114,7 +114,7 @@ public class PaymentRpcController {
      * 不依赖任何地址编码实现细节。</p>
      */
     @GetMapping("/transaction/{txHash}")
-    public Map<String, Object> getTransactionDetail(@PathVariable String txHash) {
+    public Map<String, Object> getTransactionDetail(@PathVariable("txHash") String txHash) {
         try {
             byte[] hashBytes = Hex.decodeHex(txHash.toCharArray());
             Transaction tx = bc.getTransaction(hashBytes);
@@ -146,7 +146,7 @@ public class PaymentRpcController {
      * Returns next nonce for an account (by public key hash hex).
      */
     @GetMapping("/account/{pubKeyHash}/nonce")
-    public Map<String, Object> getNonce(@PathVariable String pubKeyHash) {
+    public Map<String, Object> getNonce(@PathVariable("pubKeyHash") String pubKeyHash) {
         try {
             byte[] pkhBytes = Hex.decodeHex(pubKeyHash.toCharArray());
             var accountOpt = accountDB.hasAccount(pkhBytes);
