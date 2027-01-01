@@ -70,6 +70,20 @@ if [ -n "$STALE_CLAIMS" ]; then
     exit 1
 fi
 
+# 断言 3b（2027-01-01 补）：AGENTS.md 的「当前版本」行必须等于当前版本。
+# 它是 agent 进入本仓读的第一份口径文件，此前不在本门禁覆盖面内 ⇒ 2027-01-01
+# 审计发现它停在 2.77.0（实际 2.78.1，README/CHANGELOG/两处构建源均已是新值）。
+# 只钉「- **当前版本**：`X.Y.Z`」这一行的反引号版本号；历史叙述（如「归版 2.77.0」）不钉。
+AGENTS_VERSION=$(grep -E '^\- \*\*当前版本\*\*：`[0-9]+\.[0-9]+\.[0-9]+`' AGENTS.md \
+    | head -1 | sed -E 's/.*`([0-9]+\.[0-9]+\.[0-9]+)`.*/\1/' | tr -d '\r' || true)
+if [ -z "$AGENTS_VERSION" ]; then
+    fail "AGENTS.md 未找到「- **当前版本**：\`X.Y.Z\`」行 —— 格式被改动或删除，请按 AGENTS.md §1 原格式恢复"
+fi
+if [ "$AGENTS_VERSION" != "$GRADLE_VERSION" ]; then
+    fail "AGENTS.md「当前版本」= $AGENTS_VERSION != 构建版本 $GRADLE_VERSION —— agent 首读口径漂移；跑 bash scripts/bump-version.sh $GRADLE_VERSION 或手工同步该行"
+fi
+echo "AGENTS.md 当前版本 = $AGENTS_VERSION"
+
 # 断言 4：CHANGELOG 版本条目（## [x]）唯一性。
 CHANGELOG_DUP=$(grep -oE '^## \[[^]]+\]' CHANGELOG.md | sort | uniq -d || true)
 if [ -n "$CHANGELOG_DUP" ]; then
