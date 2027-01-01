@@ -313,7 +313,7 @@ class AlipayConnectorTest {
     }
 
     @Test
-    @DisplayName("状态映射：未知状态 → FAILED (fail-closed)")
+    @DisplayName("状态映射：未知状态 → UNKNOWN（三态化，不落 FAILED）")
     void mapStatus_unknown() throws Exception {
         AlipayConnector c = newConnector();
         setRealMode(c);
@@ -324,7 +324,8 @@ class AlipayConnectorTest {
                         Map.of("trade_no", "t5", "trade_status", "UNKNOWN_STATUS"),
                         HttpStatus.OK));
 
-        assertEquals(PaymentStatus.FAILED, c.createPayment(sampleRequest()).getStatus());
+        // 2xx 但未识别状态串：不再落 FAILED（可能已受理），三态化为 UNKNOWN
+        assertEquals(PaymentStatus.UNKNOWN, c.createPayment(sampleRequest()).getStatus());
     }
 
     // ==================== Real 模式：查询 ====================
