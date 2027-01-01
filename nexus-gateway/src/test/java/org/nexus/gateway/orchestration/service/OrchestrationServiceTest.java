@@ -788,6 +788,24 @@ class OrchestrationServiceTest {
         verify(webhookDispatcher).dispatch(any());
     }
 
+    @Test
+    @DisplayName("refreshStatus: 连接器查询 UNKNOWN -> 保持现状，不落 FAILED、不发 webhook（三态化）")
+    void refreshStatus_connectorUnknown_keepsCurrentStatus() {
+        OrchestratedPayment p = samplePayment("pay-1", OrchPaymentStatus.PROCESSING);
+        p.setConnectorId("chain");
+        p.setConnectorPaymentId("c-1");
+        when(repo.findById("pay-1")).thenReturn(Optional.of(p));
+        PaymentConnector connector = mock(PaymentConnector.class);
+        when(connectorRegistry.get("chain")).thenReturn(Optional.of(connector));
+        when(connector.queryPayment("c-1")).thenReturn(PaymentStatus.UNKNOWN);
+
+        OrchestratedPayment result = service.refreshStatus("pay-1");
+        // 查询结果不明 ≠ 失败：保持 PROCESSING，不写库、不发 webhook
+        assertEquals(OrchPaymentStatus.PROCESSING, result.getStatus());
+        verify(repo, never()).save(any());
+        verify(webhookDispatcher, never()).dispatch(any());
+    }
+
     private OrchestratedPayment samplePayment(String id, OrchPaymentStatus status) {
         OrchestratedPayment p = new OrchestratedPayment();
         p.setId(id);

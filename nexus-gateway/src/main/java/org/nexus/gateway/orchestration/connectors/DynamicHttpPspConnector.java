@@ -147,9 +147,10 @@ public class DynamicHttpPspConnector implements PaymentConnector {
 
     @Override
     public PaymentStatus queryPayment(String connectorPaymentId) {
+        // 三态化（2027-01-01 审计 P1）：查不到/没凭据/查询异常 → UNKNOWN（不是失败）。
         String apiKey = resolveApiKey();
         if (apiKey == null) {
-            return payments.getOrDefault(connectorPaymentId, PaymentStatus.FAILED);
+            return payments.getOrDefault(connectorPaymentId, PaymentStatus.UNKNOWN);
         }
         try {
             HttpRequest httpRequest = newBuilder(apiKey)
@@ -159,14 +160,14 @@ public class DynamicHttpPspConnector implements PaymentConnector {
             HttpResponse<String> resp = httpClient.send(httpRequest, HttpResponse.BodyHandlers.ofString());
             if (resp.statusCode() >= 200 && resp.statusCode() < 300) {
                 JsonNode node = MAPPER.readTree(resp.body());
-                PaymentStatus s = mapStatus(node.path("status").asText("failed"));
+                PaymentStatus s = mapStatus(node.path("status").asText("unknown"));
                 payments.put(connectorPaymentId, s);
                 return s;
             }
         } catch (Exception e) {
             log.warn("Dynamic HTTP PSP [{}] query failed for {}: {}", id, connectorPaymentId, e.getMessage());
         }
-        return payments.getOrDefault(connectorPaymentId, PaymentStatus.FAILED);
+        return payments.getOrDefault(connectorPaymentId, PaymentStatus.UNKNOWN);
     }
 
     @Override
@@ -240,13 +241,15 @@ public class DynamicHttpPspConnector implements PaymentConnector {
      * fail-closed to {@link PaymentStatus#FAILED}.
      */
     private PaymentStatus mapStatus(String status) {
-        if (status == null) return PaymentStatus.FAILED;
+        if (status == null) return PaymentStatus.UNKNOWN;
         return switch (status.toLowerCase()) {
             case "succeeded", "success", "authorised" -> PaymentStatus.SUCCEEDED;
             case "processing", "pending", "requires_capture", "requires_confirmation" -> PaymentStatus.PROCESSING;
             case "cancelled", "canceled" -> PaymentStatus.CANCELLED;
             case "refunded" -> PaymentStatus.REFUNDED;
-            default -> PaymentStatus.FAILED;
+            // 明确失败串 → FAILED；未识别串 → UNKNOWN（不把「不认识」当「失败」）。
+            case "failed", "failure", "declined", "rejected", "denied", "error" -> PaymentStatus.FAILED;
+            default -> PaymentStatus.UNKNOWN;
         };
     }
 

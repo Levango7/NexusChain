@@ -216,8 +216,9 @@ public class WeChatPayConnector implements PaymentConnector, RefundStatusQuery, 
 
     @Override
     public PaymentStatus queryPayment(String connectorPaymentId) {
+        // 三态化（2027-01-01 审计 P1）：查不到/查询异常 → UNKNOWN（不是失败）。
         if (isDryRun()) {
-            return localState.getOrDefault(connectorPaymentId, PaymentStatus.FAILED);
+            return localState.getOrDefault(connectorPaymentId, PaymentStatus.UNKNOWN);
         }
         try {
             // 查询订单 API：GET /v3/pay/transactions/out-trade-no/{out_trade_no}
@@ -239,7 +240,7 @@ public class WeChatPayConnector implements PaymentConnector, RefundStatusQuery, 
         } catch (Exception e) {
             log.warn("[WeChat] queryPayment failed for {}: {}", connectorPaymentId, e.getMessage());
         }
-        return localState.getOrDefault(connectorPaymentId, PaymentStatus.FAILED);
+        return localState.getOrDefault(connectorPaymentId, PaymentStatus.UNKNOWN);
     }
 
     /**
@@ -536,7 +537,7 @@ public class WeChatPayConnector implements PaymentConnector, RefundStatusQuery, 
             case "NOTPAY", "USERPAYING" -> PaymentStatus.PROCESSING;
             case "CLOSED", "REVOKED" -> PaymentStatus.CANCELLED;
             case "PAYERROR" -> PaymentStatus.FAILED;
-            default -> PaymentStatus.FAILED; // fail-closed
+            default -> PaymentStatus.UNKNOWN; // 未识别状态不落失败
         };
     }
 

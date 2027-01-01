@@ -164,9 +164,9 @@ class WeChatPayConnectorTest {
     }
 
     @Test
-    @DisplayName("dry-run queryPayment：未知 ID 返回 FAILED")
+    @DisplayName("dry-run queryPayment：未知 ID 返回 UNKNOWN（三态化）")
     void dryRun_queryPayment_unknown() throws Exception {
-        assertEquals(PaymentStatus.FAILED, dryRunConnector().queryPayment("unknown"));
+        assertEquals(PaymentStatus.UNKNOWN, dryRunConnector().queryPayment("unknown"));
     }
 
     // ==================== Dry-run 模式：退款 ====================
@@ -335,7 +335,7 @@ class WeChatPayConnectorTest {
     }
 
     @Test
-    @DisplayName("状态映射：未知状态 → FAILED (fail-closed)")
+    @DisplayName("状态映射：未知状态 → UNKNOWN（三态化，不落 FAILED）")
     void mapStatus_unknown() throws Exception {
         WeChatPayConnector c = newConnector();
         setRealMode(c);
@@ -346,7 +346,7 @@ class WeChatPayConnectorTest {
                         Map.of("trade_state", "WEIRD_STATUS"),
                         HttpStatus.OK));
 
-        assertEquals(PaymentStatus.FAILED, c.queryPayment("pay_1"));
+        assertEquals(PaymentStatus.UNKNOWN, c.queryPayment("pay_1"));
     }
 
     // ==================== Real 模式：下单 ====================

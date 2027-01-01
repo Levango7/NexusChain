@@ -112,12 +112,12 @@ class AlipayConnectorTest {
     // ==================== Dry-run 模式：查询 ====================
 
     @Test
-    @DisplayName("dry-run queryPayment：已创建 → SUCCEEDED；未知 → FAILED")
+    @DisplayName("dry-run queryPayment：已创建 → SUCCEEDED；未知 → UNKNOWN（三态化）")
     void dryRun_queryPayment_cachedState() throws Exception {
         AlipayConnector c = dryRunConnector();
         ConnectorPaymentResult created = c.createPayment(sampleRequest());
         assertEquals(PaymentStatus.SUCCEEDED, c.queryPayment(created.getConnectorPaymentId()));
-        assertEquals(PaymentStatus.FAILED, c.queryPayment("unknown"));
+        assertEquals(PaymentStatus.UNKNOWN, c.queryPayment("unknown"));
     }
 
     // ==================== Dry-run 模式：退款 ====================
@@ -313,7 +313,7 @@ class AlipayConnectorTest {
     }
 
     @Test
-    @DisplayName("状态映射：未知状态 → FAILED (fail-closed)")
+    @DisplayName("状态映射：未知状态 → UNKNOWN（三态化，不落 FAILED）")
     void mapStatus_unknown() throws Exception {
         AlipayConnector c = newConnector();
         setRealMode(c);
@@ -324,7 +324,8 @@ class AlipayConnectorTest {
                         Map.of("trade_no", "t5", "trade_status", "UNKNOWN_STATUS"),
                         HttpStatus.OK));
 
-        assertEquals(PaymentStatus.FAILED, c.createPayment(sampleRequest()).getStatus());
+        // 2xx 但未识别状态串：不再落 FAILED（可能已受理），三态化为 UNKNOWN
+        assertEquals(PaymentStatus.UNKNOWN, c.createPayment(sampleRequest()).getStatus());
     }
 
     // ==================== Real 模式：查询 ====================
@@ -345,7 +346,7 @@ class AlipayConnectorTest {
     }
 
     @Test
-    @DisplayName("real queryPayment：异常 → 回退 localState FAILED")
+    @DisplayName("real queryPayment：异常 → 回退 localState UNKNOWN（三态化，不落 FAILED）")
     void real_queryPayment_exception() throws Exception {
         AlipayConnector c = newConnector();
         setRealMode(c);
@@ -354,7 +355,7 @@ class AlipayConnectorTest {
         when(rt.postForEntity(anyString(), any(HttpEntity.class), eq(Map.class)))
                 .thenThrow(new RuntimeException("network error"));
 
-        assertEquals(PaymentStatus.FAILED, c.queryPayment("unknown_id"));
+        assertEquals(PaymentStatus.UNKNOWN, c.queryPayment("unknown_id"));
     }
 
     // ==================== Real 模式：退款 ====================

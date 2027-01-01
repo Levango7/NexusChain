@@ -217,7 +217,8 @@ class StripeConnectorWireMockTest {
         StripeConnector c = newConnector("sk_test_abc", true);
         ConnectorPaymentResult r = c.createPayment(sampleRequest());
         assertTrue(r.isSuccess());
-        assertEquals(PaymentStatus.FAILED, r.getStatus());
+        // 未识别状态串不再落 FAILED（三态化：UNKNOWN）
+        assertEquals(PaymentStatus.UNKNOWN, r.getStatus());
     }
 
     @Test
@@ -276,14 +277,14 @@ class StripeConnectorWireMockTest {
     }
 
     @Test
-    @DisplayName("real queryPayment: 404 → 回退 localState FAILED")
+    @DisplayName("real queryPayment: 404 → 回退 localState UNKNOWN（三态化）")
     void real_queryPayment_notFound() throws Exception {
         stubFor(get(urlPathMatching("/v1/payment_intents/pi_unknown"))
                 .willReturn(aResponse().withStatus(404)));
 
         StripeConnector c = newConnector("sk_test_abc", true);
         PaymentStatus s = c.queryPayment("pi_unknown");
-        assertEquals(PaymentStatus.FAILED, s);
+        assertEquals(PaymentStatus.UNKNOWN, s);
     }
 
     // ---------- real mode: refund ----------

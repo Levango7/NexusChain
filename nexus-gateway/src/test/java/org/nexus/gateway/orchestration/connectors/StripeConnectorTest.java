@@ -88,13 +88,13 @@ class StripeConnectorTest {
     }
 
     @Test
-    @DisplayName("dry-run queryPayment: 已创建 -> SUCCEEDED；未知 -> FAILED")
+    @DisplayName("dry-run queryPayment: 已创建 -> SUCCEEDED；未知 -> UNKNOWN（三态化）")
     void dryRun_queryPayment() throws Exception {
         StripeConnector c = newConnector();
         setField(c, "dryRun", true);
         ConnectorPaymentResult created = c.createPayment(sampleRequest());
         assertEquals(PaymentStatus.SUCCEEDED, c.queryPayment(created.getConnectorPaymentId()));
-        assertEquals(PaymentStatus.FAILED, c.queryPayment("unknown"));
+        assertEquals(PaymentStatus.UNKNOWN, c.queryPayment("unknown"));
     }
 
     @Test
@@ -229,7 +229,8 @@ class StripeConnectorTest {
 
         ConnectorPaymentResult r = c.createPayment(sampleRequest());
         assertTrue(r.isSuccess());
-        assertEquals(PaymentStatus.FAILED, r.getStatus());
+        // 未识别状态串不再落 FAILED（三态化：UNKNOWN）
+        assertEquals(PaymentStatus.UNKNOWN, r.getStatus());
     }
 
     @Test
@@ -300,11 +301,11 @@ class StripeConnectorTest {
                 .thenReturn(new ResponseEntity<>((Map) null, HttpStatus.OK));
 
         PaymentStatus s = c.queryPayment("pi_unknown");
-        assertEquals(PaymentStatus.FAILED, s);
+        assertEquals(PaymentStatus.UNKNOWN, s);
     }
 
     @Test
-    @DisplayName("real queryPayment: exchange 抛异常 -> 回退 localState FAILED")
+    @DisplayName("real queryPayment: exchange 抛异常 -> 回退 localState UNKNOWN（三态化）")
     void real_queryPayment_exception() throws Exception {
         StripeConnector c = newConnector();
         setField(c, "apiKey", "sk_test_123");
@@ -314,7 +315,7 @@ class StripeConnectorTest {
                 .thenThrow(new RuntimeException("network error"));
 
         PaymentStatus s = c.queryPayment("pi_unknown");
-        assertEquals(PaymentStatus.FAILED, s);
+        assertEquals(PaymentStatus.UNKNOWN, s);
     }
 
     @Test
