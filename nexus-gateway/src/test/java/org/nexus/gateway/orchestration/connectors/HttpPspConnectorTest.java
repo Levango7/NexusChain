@@ -87,12 +87,12 @@ class HttpPspConnectorTest {
     }
 
     @Test
-    @DisplayName("dry-run queryPayment: 已创建 -> PROCESSING；未知 -> FAILED")
+    @DisplayName("dry-run queryPayment: 已创建 -> PROCESSING；未知 -> UNKNOWN（三态化）")
     void dryRun_queryPayment_knownAndUnknown() {
         HttpPspConnector c = dryRunConnector();
         ConnectorPaymentResult created = c.createPayment(sampleRequest());
         assertEquals(PaymentStatus.PROCESSING, c.queryPayment(created.getConnectorPaymentId()));
-        assertEquals(PaymentStatus.FAILED, c.queryPayment("non-existent"));
+        assertEquals(PaymentStatus.UNKNOWN, c.queryPayment("non-existent"));
     }
 
     @Test
@@ -242,7 +242,7 @@ class HttpPspConnectorTest {
     }
 
     @Test
-    @DisplayName("real queryPayment: 异常 -> 回退 localState FAILED")
+    @DisplayName("real queryPayment: 异常 -> 回退 localState UNKNOWN（三态化）")
     void real_queryPayment_exception() {
         RestTemplate rt = mock(RestTemplate.class);
         when(rt.exchange(anyString(), eq(HttpMethod.GET), any(HttpEntity.class), eq(Map.class)))
@@ -250,7 +250,7 @@ class HttpPspConnectorTest {
         HttpPspConnector c = realConnector(rt);
 
         PaymentStatus s = c.queryPayment("pay_unknown");
-        assertEquals(PaymentStatus.FAILED, s);
+        assertEquals(PaymentStatus.UNKNOWN, s);
     }
 
     @Test

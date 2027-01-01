@@ -81,7 +81,7 @@ class AlipayTargetAddressFailClosedTest {
         assertEquals(AlipayConnector.TARGET_ADDRESS_REFUSAL, refund.getErrorMessage());
 
         // 查询不新造状态：与本方法既有的"外呼失败"分支同形（回落本地状态）
-        assertEquals(PaymentStatus.FAILED, c.queryPayment("pay_target_1"));
+        assertEquals(PaymentStatus.UNKNOWN, c.queryPayment("pay_target_1"));
 
         verifyNoInteractions(rt);
     }

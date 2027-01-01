@@ -86,13 +86,13 @@ class AdyenConnectorTest {
     }
 
     @Test
-    @DisplayName("dry-run queryPayment: 已创建 -> SUCCEEDED；未知 -> FAILED")
+    @DisplayName("dry-run queryPayment: 已创建 -> SUCCEEDED；未知 -> UNKNOWN（三态化）")
     void dryRun_queryPayment() throws Exception {
         AdyenConnector c = newConnector();
         setField(c, "dryRun", true);
         ConnectorPaymentResult created = c.createPayment(sampleRequest());
         assertEquals(PaymentStatus.SUCCEEDED, c.queryPayment(created.getConnectorPaymentId()));
-        assertEquals(PaymentStatus.FAILED, c.queryPayment("unknown"));
+        assertEquals(PaymentStatus.UNKNOWN, c.queryPayment("unknown"));
     }
 
     @Test

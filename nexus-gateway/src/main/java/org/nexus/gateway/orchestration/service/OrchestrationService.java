@@ -621,6 +621,15 @@ public class OrchestrationService {
             long t0 = System.nanoTime();
             PaymentStatus status = connector.queryPayment(payment.getConnectorPaymentId());
             long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0);
+            if (status == PaymentStatus.UNKNOWN) {
+                // 三态化（2027-01-01 审计 P1）：查询结果不明 ≠ 失败（查询异常/无凭据/
+                // 本地缓存无记录/无法识别的 PSP 状态都落这里）。保持支付现状
+                // （PROCESSING），不推进、不落 FAILED、不发 webhook；等下次刷新、
+                // 异步回调或人工核对来收口。
+                span.attr("payment.connector.query", "UNKNOWN")
+                        .attr("payment.connector.latency_ms", elapsedMs);
+                return payment;
+            }
             payment.setStatus(mapStatus(status));
             if (status == PaymentStatus.SUCCEEDED && payment.getConfirmedAt() == null) {
                 payment.setConfirmedAt(Instant.now());
@@ -815,6 +824,9 @@ public class OrchestrationService {
             case EXPIRED -> OrchPaymentStatus.EXPIRED;
             case CANCELLED -> OrchPaymentStatus.CANCELLED;
             case REFUNDED -> OrchPaymentStatus.REFUNDED;
+            // UNKNOWN 在 refreshStatus 中已提前 return（保持现状）；此处兜底映射为
+            // PROCESSING（绝不落 FAILED——「查不到」不是「失败」）。
+            case UNKNOWN -> OrchPaymentStatus.PROCESSING;
         };
     }
 }

@@ -295,14 +295,15 @@ public class AlipayConnector implements PaymentConnector, KeyedRefundConnector {
 
     @Override
     public PaymentStatus queryPayment(String connectorPaymentId) {
+        // 三态化（2027-01-01 审计 P1）：查不到/查询异常 → UNKNOWN（不是失败）。
         if (isDryRun()) {
-            return localState.getOrDefault(connectorPaymentId, PaymentStatus.FAILED);
+            return localState.getOrDefault(connectorPaymentId, PaymentStatus.UNKNOWN);
         }
         if (!targetAddressAllowed()) {
             // 不外发也不新造状态：与本方法既有的"外呼失败"分支同形（返回本地已知状态），
             // 免得把"我没法查"变成"这笔单子失败了"。
             log.error("[Alipay] 目标地址不可用，跳过外呼查询（fail-closed）: out_trade_no={}", connectorPaymentId);
-            return localState.getOrDefault(connectorPaymentId, PaymentStatus.FAILED);
+            return localState.getOrDefault(connectorPaymentId, PaymentStatus.UNKNOWN);
         }
 
         try {
@@ -314,7 +315,7 @@ public class AlipayConnector implements PaymentConnector, KeyedRefundConnector {
                 bizContent = objectMapper.writeValueAsString(bizContentMap);
             } catch (JsonProcessingException e) {
                 log.error("[Alipay] bizContent 序列化失败: {}", e.getMessage());
-                return PaymentStatus.FAILED;
+                return PaymentStatus.UNKNOWN;
             }
 
             String body = buildSignedRequest("alipay.trade.query", bizContent);
@@ -329,7 +330,7 @@ public class AlipayConnector implements PaymentConnector, KeyedRefundConnector {
                         resp.getBody(), "alipay.trade.query");
                 if (!isAlipaySuccess(payload)) {
                     log.warn("[Alipay] 查询订单失败: out_trade_no={}, {}", connectorPaymentId, alipayError(payload));
-                    return localState.getOrDefault(connectorPaymentId, PaymentStatus.FAILED);
+                    return localState.getOrDefault(connectorPaymentId, PaymentStatus.UNKNOWN);
                 }
                 String tradeStatus = String.valueOf(payload.getOrDefault("trade_status", ""));
                 PaymentStatus mapped = mapAlipayStatus(tradeStatus);
@@ -341,7 +342,7 @@ public class AlipayConnector implements PaymentConnector, KeyedRefundConnector {
         } catch (RuntimeException e) {
             log.warn("[Alipay] query failed for {}: {}", connectorPaymentId, e.getMessage());
         }
-        return localState.getOrDefault(connectorPaymentId, PaymentStatus.FAILED);
+        return localState.getOrDefault(connectorPaymentId, PaymentStatus.UNKNOWN);
     }
 
     /**
@@ -579,7 +580,7 @@ public class AlipayConnector implements PaymentConnector, KeyedRefundConnector {
             case "WAIT_BUYER_PAY" -> PaymentStatus.PROCESSING;
             case "TRADE_CLOSED" -> PaymentStatus.CANCELLED;
             case "TRADE_REFUND" -> PaymentStatus.REFUNDED;
-            default -> PaymentStatus.FAILED; // fail-closed
+            default -> PaymentStatus.UNKNOWN; // 未识别状态不落失败
         };
     }
 

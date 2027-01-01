@@ -118,7 +118,9 @@ public class AdyenConnector implements PaymentConnector {
 
     @Override
     public PaymentStatus queryPayment(String connectorPaymentId) {
-        return localState.getOrDefault(connectorPaymentId, PaymentStatus.FAILED);
+        // 三态化（2027-01-01 审计 P1）：本地无记录 → UNKNOWN（不是失败）。Adyen 目前
+        // 没有真实查询外呼（审计点名），本地状态仅来自本进程 createPayment 的回执。
+        return localState.getOrDefault(connectorPaymentId, PaymentStatus.UNKNOWN);
     }
 
     @Override
@@ -196,7 +198,8 @@ public class AdyenConnector implements PaymentConnector {
             case "Authorised", "Received" -> PaymentStatus.SUCCEEDED;
             case "Pending", "RedirectShopper", "IdentifyShopper", "ChallengeShopper" -> PaymentStatus.PROCESSING;
             case "Cancelled" -> PaymentStatus.CANCELLED;
-            default -> PaymentStatus.FAILED; // Refused, Error
+            case "Refused", "Error" -> PaymentStatus.FAILED; // 明确失败
+            default -> PaymentStatus.UNKNOWN; // 未识别状态不落失败
         };
     }
 }

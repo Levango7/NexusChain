@@ -112,12 +112,12 @@ class AlipayConnectorTest {
     // ==================== Dry-run 模式：查询 ====================
 
     @Test
-    @DisplayName("dry-run queryPayment：已创建 → SUCCEEDED；未知 → FAILED")
+    @DisplayName("dry-run queryPayment：已创建 → SUCCEEDED；未知 → UNKNOWN（三态化）")
     void dryRun_queryPayment_cachedState() throws Exception {
         AlipayConnector c = dryRunConnector();
         ConnectorPaymentResult created = c.createPayment(sampleRequest());
         assertEquals(PaymentStatus.SUCCEEDED, c.queryPayment(created.getConnectorPaymentId()));
-        assertEquals(PaymentStatus.FAILED, c.queryPayment("unknown"));
+        assertEquals(PaymentStatus.UNKNOWN, c.queryPayment("unknown"));
     }
 
     // ==================== Dry-run 模式：退款 ====================
@@ -345,7 +345,7 @@ class AlipayConnectorTest {
     }
 
     @Test
-    @DisplayName("real queryPayment：异常 → 回退 localState FAILED")
+    @DisplayName("real queryPayment：异常 → 回退 localState UNKNOWN（三态化，不落 FAILED）")
     void real_queryPayment_exception() throws Exception {
         AlipayConnector c = newConnector();
         setRealMode(c);
@@ -354,7 +354,7 @@ class AlipayConnectorTest {
         when(rt.postForEntity(anyString(), any(HttpEntity.class), eq(Map.class)))
                 .thenThrow(new RuntimeException("network error"));
 
-        assertEquals(PaymentStatus.FAILED, c.queryPayment("unknown_id"));
+        assertEquals(PaymentStatus.UNKNOWN, c.queryPayment("unknown_id"));
     }
 
     // ==================== Real 模式：退款 ====================

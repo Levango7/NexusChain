@@ -134,12 +134,13 @@ public class StripeConnector implements PaymentConnector {
 
     @Override
     public PaymentStatus queryPayment(String connectorPaymentId) {
+        // 三态化（2027-01-01 审计 P1）：查不到/没凭据/查询异常 → UNKNOWN（不是失败）。
         if (isDryRun()) {
-            return localState.getOrDefault(connectorPaymentId, PaymentStatus.FAILED);
+            return localState.getOrDefault(connectorPaymentId, PaymentStatus.UNKNOWN);
         }
         if (!hasCredentials()) {
             log.error("[Stripe] api-key 缺失且 dry-run 已关闭，无法查询（fail-closed）");
-            return PaymentStatus.FAILED;
+            return PaymentStatus.UNKNOWN;
         }
         try {
             HttpHeaders headers = new HttpHeaders();
@@ -155,7 +156,7 @@ public class StripeConnector implements PaymentConnector {
         } catch (RuntimeException e) {
             log.warn("[Stripe] query failed for {}: {}", connectorPaymentId, e.getMessage());
         }
-        return localState.getOrDefault(connectorPaymentId, PaymentStatus.FAILED);
+        return localState.getOrDefault(connectorPaymentId, PaymentStatus.UNKNOWN);
     }
 
     @Override
@@ -233,7 +234,8 @@ public class StripeConnector implements PaymentConnector {
             case "succeeded" -> PaymentStatus.SUCCEEDED;
             case "processing", "requires_capture", "requires_confirmation" -> PaymentStatus.PROCESSING;
             case "canceled" -> PaymentStatus.CANCELLED;
-            default -> PaymentStatus.FAILED;
+            case "requires_payment_method" -> PaymentStatus.FAILED; // 支付方式失败
+            default -> PaymentStatus.UNKNOWN; // 未识别状态不落失败
         };
     }
 }

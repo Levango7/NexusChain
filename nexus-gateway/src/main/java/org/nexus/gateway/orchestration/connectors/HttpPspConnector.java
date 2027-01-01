@@ -160,12 +160,13 @@ public class HttpPspConnector implements PaymentConnector {
 
     @Override
     public PaymentStatus queryPayment(String connectorPaymentId) {
+        // 三态化（2027-01-01 审计 P1）：查不到/没凭据/查询异常 → UNKNOWN（不是失败）。
         if (isDryRun()) {
-            return payments.getOrDefault(connectorPaymentId, PaymentStatus.FAILED);
+            return payments.getOrDefault(connectorPaymentId, PaymentStatus.UNKNOWN);
         }
         if (!hasCredentials()) {
             log.error("HTTP PSP [{}] apiKey 缺失且 dry-run 已关闭，无法查询（fail-closed）", id);
-            return PaymentStatus.FAILED;
+            return PaymentStatus.UNKNOWN;
         }
         try {
             HttpHeaders headers = jsonHeadersWithAuth();
@@ -182,7 +183,7 @@ public class HttpPspConnector implements PaymentConnector {
         } catch (RuntimeException e) {
             log.warn("HTTP PSP [{}] query unexpected error for {}: {}", id, connectorPaymentId, e.getMessage());
         }
-        return payments.getOrDefault(connectorPaymentId, PaymentStatus.FAILED);
+        return payments.getOrDefault(connectorPaymentId, PaymentStatus.UNKNOWN);
     }
 
     @Override
@@ -264,13 +265,15 @@ public class HttpPspConnector implements PaymentConnector {
      * default to {@link PaymentStatus#FAILED} (fail-closed).
      */
     private PaymentStatus mapStatus(String status) {
-        if (status == null) return PaymentStatus.FAILED;
+        if (status == null) return PaymentStatus.UNKNOWN;
         return switch (status.toLowerCase()) {
             case "succeeded", "success", "authorised" -> PaymentStatus.SUCCEEDED;
             case "processing", "pending", "requires_capture", "requires_confirmation" -> PaymentStatus.PROCESSING;
             case "cancelled", "canceled" -> PaymentStatus.CANCELLED;
             case "refunded" -> PaymentStatus.REFUNDED;
-            default -> PaymentStatus.FAILED;
+            // 明确失败串 → FAILED；未识别串 → UNKNOWN（不把「不认识」当「失败」）。
+            case "failed", "failure", "declined", "rejected", "denied", "error" -> PaymentStatus.FAILED;
+            default -> PaymentStatus.UNKNOWN;
         };
     }
 }
