@@ -9,6 +9,7 @@ import java.time.Instant;
  */
 public class PaymentCompletionPayload {
     public String orchestrationPaymentId;
+    /** Legacy compatibility correlation only; never use as a financial identity key. */
     public Long paymentId;
     public BigDecimal amount;
     public String currency;

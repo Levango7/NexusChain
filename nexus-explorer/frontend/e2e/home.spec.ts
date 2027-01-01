@@ -280,7 +280,8 @@ test("提现审批：开启审批会话 → 余额/队列/白名单真实 HTTP �
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
     let payload: unknown = { message: "not found" };
     let status = 404;
-    if (url.pathname === "/api/v1/wallet/withdrawal/pending") {
+    if (url.pathname === "/api/v1/wallet/withdrawal/pending" ||
+        url.pathname === "/api/v1/wallet/withdrawal/queue") {
       status = 200;
       payload = [
         {
@@ -420,7 +421,8 @@ test("提现审批：鉴权失败与上游不可达明确分流且可重取", as
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
     let payload: unknown = { message: "not found" };
     let status = 404;
-    if (url.pathname === "/api/v1/wallet/withdrawal/pending") {
+    if (url.pathname === "/api/v1/wallet/withdrawal/pending" ||
+        url.pathname === "/api/v1/wallet/withdrawal/queue") {
       status = 200;
       payload = [
         {

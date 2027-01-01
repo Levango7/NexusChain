@@ -119,7 +119,7 @@ describe("api/wallet (BFF 代理)", () => {
 
     const urls = fetchMock.mock.calls.map((c) => (c as [string])[0]);
     expect(urls).toEqual([
-      "/api/wallet/withdrawal/pending",
+      "/api/wallet/withdrawal/queue",
       "/api/wallet/custody/balance",
       "/api/wallet/whitelist/check?address=0xABC",
     ]);

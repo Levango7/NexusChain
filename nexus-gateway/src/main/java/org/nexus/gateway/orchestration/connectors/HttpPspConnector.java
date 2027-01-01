@@ -139,9 +139,17 @@ public class HttpPspConnector implements PaymentConnector {
 
             ResponseEntity<Map> resp = restTemplate.postForEntity(baseUrl + "/payments", entity, Map.class);
             if (resp.getBody() == null) {
-                return ConnectorPaymentResult.fail("PSP [" + id + "] returned empty response");
+                return ConnectorPaymentResult.fail("PSP [" + id + "] returned empty response",
+                        FailureKind.UNKNOWN);
             }
             String connectorPaymentId = String.valueOf(resp.getBody().getOrDefault("id", ""));
+            // 2xx 但缺 id：String.valueOf 在 key 缺失时得 ""、值为 null 时得字面量 "null"，
+            // 两者都不是可查询的 PSP 单号——PSP 可能已受理，结果不明 ⇒ UNKNOWN（禁止 failover），
+            // 与 DynamicHttpPspConnector 对齐（2027-01-01 reviewer #4）。
+            if (connectorPaymentId.isBlank() || "null".equals(connectorPaymentId)) {
+                return ConnectorPaymentResult.fail("PSP [" + id + "] returned empty payment id",
+                        FailureKind.UNKNOWN);
+            }
             String status = String.valueOf(resp.getBody().getOrDefault("status", "processing"));
             PaymentStatus mapped = mapStatus(status);
             payments.put(connectorPaymentId, mapped);

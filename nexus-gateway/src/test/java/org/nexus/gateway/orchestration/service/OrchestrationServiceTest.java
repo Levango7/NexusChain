@@ -382,12 +382,12 @@ class OrchestrationServiceTest {
     // === createPayment: failover ===
 
     @Test
-    @DisplayName("createPayment: 首连接器失败 -> failover 到第二个连接器成功")
+    @DisplayName("createPayment: 首连接器明确拒绝 -> failover 到第二个连接器成功")
     void createPayment_failover() {
         when(riskService.evaluatePayment(any())).thenReturn(RiskDecision.APPROVED);
         PaymentConnector c1 = mock(PaymentConnector.class);
         when(c1.getId()).thenReturn("chain");
-        when(c1.createPayment(any())).thenReturn(ConnectorPaymentResult.fail("down"));
+        when(c1.createPayment(any())).thenReturn(ConnectorPaymentResult.fail("down", FailureKind.DECLINE));
         PaymentConnector c2 = mock(PaymentConnector.class);
         when(c2.getId()).thenReturn("consortium");
         when(c2.createPayment(any())).thenReturn(
@@ -403,16 +403,14 @@ class OrchestrationServiceTest {
     }
 
     @Test
-    @DisplayName("createPayment: 首连接器抛异常 -> failover 到第二个连接器成功")
-    void createPayment_failoverOnException() {
+    @DisplayName("createPayment: 首连接器抛异常 -> 结果未知，禁止 failover")
+    void createPayment_exceptionStopsFailoverWithUnknownOutcome() {
         when(riskService.evaluatePayment(any())).thenReturn(RiskDecision.APPROVED);
         PaymentConnector c1 = mock(PaymentConnector.class);
         when(c1.getId()).thenReturn("chain");
         when(c1.createPayment(any())).thenThrow(new RuntimeException("conn error"));
         PaymentConnector c2 = mock(PaymentConnector.class);
         when(c2.getId()).thenReturn("consortium");
-        when(c2.createPayment(any())).thenReturn(
-                ConnectorPaymentResult.ok("c-2", PaymentStatus.PROCESSING, "0xTx2"));
         when(routingEngine.resolveDetailed(any())).thenReturn(w16(List.of(c1, c2)));
         when(repo.save(any())).thenAnswer(inv -> inv.getArgument(0));
 
@@ -420,7 +418,10 @@ class OrchestrationServiceTest {
                 null, null, null, null);
 
         assertEquals(OrchPaymentStatus.PROCESSING, result.getStatus());
-        assertEquals("consortium", result.getConnectorId());
+        assertEquals("chain", result.getConnectorId());
+        assertEquals(FailureKind.UNKNOWN.name(), result.getFailureKind());
+        assertNotNull(result.getFailureReason());
+        verify(c2, never()).createPayment(any());
     }
 
     @Test
@@ -429,10 +430,10 @@ class OrchestrationServiceTest {
         when(riskService.evaluatePayment(any())).thenReturn(RiskDecision.APPROVED);
         PaymentConnector c1 = mock(PaymentConnector.class);
         when(c1.getId()).thenReturn("chain");
-        when(c1.createPayment(any())).thenReturn(ConnectorPaymentResult.fail("down1"));
+        when(c1.createPayment(any())).thenReturn(ConnectorPaymentResult.fail("down1", FailureKind.DECLINE));
         PaymentConnector c2 = mock(PaymentConnector.class);
         when(c2.getId()).thenReturn("consortium");
-        when(c2.createPayment(any())).thenReturn(ConnectorPaymentResult.fail("down2"));
+        when(c2.createPayment(any())).thenReturn(ConnectorPaymentResult.fail("down2", FailureKind.DECLINE));
         when(routingEngine.resolveDetailed(any())).thenReturn(w16(List.of(c1, c2)));
         when(repo.save(any())).thenAnswer(inv -> inv.getArgument(0));
 
@@ -440,6 +441,50 @@ class OrchestrationServiceTest {
                 null, null, null, null);
 
         assertEquals(OrchPaymentStatus.FAILED, result.getStatus());
+    }
+
+    @Test
+    @DisplayName("createPayment: 渠道返回 UNKNOWN -> 保留 PROCESSING，禁止 failover")
+    void createPayment_unknownResultStopsFailover() {
+        when(riskService.evaluatePayment(any())).thenReturn(RiskDecision.APPROVED);
+        PaymentConnector c1 = mock(PaymentConnector.class);
+        when(c1.getId()).thenReturn("chain");
+        when(c1.createPayment(any())).thenReturn(
+                ConnectorPaymentResult.fail("empty response", FailureKind.UNKNOWN));
+        PaymentConnector c2 = mock(PaymentConnector.class);
+        when(c2.getId()).thenReturn("consortium");
+        when(routingEngine.resolveDetailed(any())).thenReturn(w16(List.of(c1, c2)));
+        when(repo.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        OrchestratedPayment result = service.createPayment(100L, 1000, "NEX", "d",
+                null, null, null, null);
+
+        assertEquals(OrchPaymentStatus.PROCESSING, result.getStatus());
+        assertEquals("chain", result.getConnectorId());
+        assertEquals(FailureKind.UNKNOWN.name(), result.getFailureKind());
+        assertEquals("empty response", result.getFailureReason());
+        verify(c2, never()).createPayment(any());
+    }
+
+    @Test
+    @DisplayName("createPayment: 渠道返回 null -> 结果未知，禁止 failover")
+    void createPayment_nullResultStopsFailover() {
+        when(riskService.evaluatePayment(any())).thenReturn(RiskDecision.APPROVED);
+        PaymentConnector c1 = mock(PaymentConnector.class);
+        when(c1.getId()).thenReturn("chain");
+        when(c1.createPayment(any())).thenReturn(null);
+        PaymentConnector c2 = mock(PaymentConnector.class);
+        when(c2.getId()).thenReturn("consortium");
+        when(routingEngine.resolveDetailed(any())).thenReturn(w16(List.of(c1, c2)));
+        when(repo.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        OrchestratedPayment result = service.createPayment(100L, 1000, "NEX", "d",
+                null, null, null, null);
+
+        assertEquals(OrchPaymentStatus.PROCESSING, result.getStatus());
+        assertEquals("chain", result.getConnectorId());
+        assertEquals(FailureKind.UNKNOWN.name(), result.getFailureKind());
+        verify(c2, never()).createPayment(any());
     }
 
     @Test
@@ -518,7 +563,8 @@ class OrchestrationServiceTest {
         PaymentConnector connector = mock(PaymentConnector.class);
         when(connector.getId()).thenReturn("chain");
         when(connector.feeBasisPoints()).thenReturn(5);
-        when(connector.createPayment(any())).thenReturn(ConnectorPaymentResult.fail("down"));
+        when(connector.createPayment(any())).thenReturn(
+                ConnectorPaymentResult.fail("down", FailureKind.DECLINE));
         PaymentConnector fallback = mock(PaymentConnector.class);
         when(fallback.getId()).thenReturn("consortium");
         when(fallback.feeBasisPoints()).thenReturn(2);
@@ -547,18 +593,17 @@ class OrchestrationServiceTest {
         when(c1.createPayment(any())).thenThrow(new RuntimeException("conn error"));
         PaymentConnector c2 = mock(PaymentConnector.class);
         when(c2.getId()).thenReturn("consortium");
-        when(c2.feeBasisPoints()).thenReturn(2);
-        when(c2.createPayment(any())).thenReturn(
-                ConnectorPaymentResult.ok("c-2", PaymentStatus.SUCCEEDED, "0xTx2"));
         when(routingEngine.resolveDetailed(any())).thenReturn(w16(List.of(c1, c2)));
         when(repo.save(any())).thenAnswer(inv -> inv.getArgument(0));
 
         OrchestratedPayment result = service.createPayment(100L, 1000, "NEX", "d",
                 null, null, null, null);
 
-        assertEquals(OrchPaymentStatus.SUCCEEDED, result.getStatus());
+        assertEquals(OrchPaymentStatus.PROCESSING, result.getStatus());
+        assertEquals("chain", result.getConnectorId());
+        assertEquals(FailureKind.UNKNOWN.name(), result.getFailureKind());
         verify(metricsCollector).record(eq("chain"), eq(false), anyLong(), eq(0));
-        verify(metricsCollector).record(eq("consortium"), eq(true), anyLong(), eq(2));
+        verify(c2, never()).createPayment(any());
     }
 
     @Test
@@ -607,6 +652,7 @@ class OrchestrationServiceTest {
         verify(applicationEventPublisher).publishEvent(captor.capture());
 
         PaymentCompletedEvent event = captor.getValue();
+        assertEquals(result.getId(), event.getOrchestrationPaymentId());
         assertEquals(new java.math.BigDecimal("1000"), event.getAmount());
         assertEquals("chain", event.getConnector());
         assertEquals("0xTx", event.getChainTxHash());
@@ -831,7 +877,7 @@ class OrchestrationServiceTest {
     }
 
     @Test
-    @DisplayName("createPayment: 渠道返回 UNAVAILABLE -> 熔断器收到 UNAVAILABLE 分类")
+    @DisplayName("createPayment: 渠道返回 UNAVAILABLE -> 保留 PROCESSING，禁止 failover")
     void createPayment_unavailableResult_feedsUnavailableClassification() {
         when(riskService.evaluatePayment(any())).thenReturn(RiskDecision.APPROVED);
         PaymentConnector c1 = mock(PaymentConnector.class);
@@ -844,7 +890,9 @@ class OrchestrationServiceTest {
         OrchestratedPayment result = serviceWithBreaker().createPayment(100L, 1000, "NEX", "d",
                 null, null, null, null);
 
-        assertEquals(OrchPaymentStatus.FAILED, result.getStatus());
+        assertEquals(OrchPaymentStatus.PROCESSING, result.getStatus());
+        assertEquals(FailureKind.UNAVAILABLE.name(), result.getFailureKind());
+        assertEquals("timeout", result.getFailureReason());
         verify(circuitBreaker).recordClassifiedFailure(eq("chain"), anyLong(), eq(FailureKind.UNAVAILABLE));
     }
 
@@ -859,17 +907,18 @@ class OrchestrationServiceTest {
         when(c1.createPayment(any())).thenThrow(infra);
         PaymentConnector c2 = mock(PaymentConnector.class);
         when(c2.getId()).thenReturn("consortium");
-        when(c2.createPayment(any())).thenReturn(
-                ConnectorPaymentResult.ok("c-2", PaymentStatus.SUCCEEDED, "0xTx2"));
         when(routingEngine.resolveDetailed(any())).thenReturn(w16(List.of(c1, c2)));
         when(repo.save(any())).thenAnswer(inv -> inv.getArgument(0));
 
         OrchestratedPayment result = serviceWithBreaker().createPayment(100L, 1000, "NEX", "d",
                 null, null, null, null);
 
-        assertEquals(OrchPaymentStatus.SUCCEEDED, result.getStatus());
+        assertEquals(OrchPaymentStatus.PROCESSING, result.getStatus());
+        assertEquals("chain", result.getConnectorId());
+        assertEquals(FailureKind.UNKNOWN.name(), result.getFailureKind());
         verify(circuitBreaker).recordFailure(eq("chain"), anyLong(), same(infra));
         verify(circuitBreaker, never()).recordClassifiedFailure(anyString(), anyLong(), any());
+        verify(c2, never()).createPayment(any());
     }
 
     @Test
@@ -881,16 +930,17 @@ class OrchestrationServiceTest {
         when(c1.createPayment(any())).thenThrow(new IllegalArgumentException("psp declined"));
         PaymentConnector c2 = mock(PaymentConnector.class);
         when(c2.getId()).thenReturn("consortium");
-        when(c2.createPayment(any())).thenReturn(
-                ConnectorPaymentResult.ok("c-2", PaymentStatus.SUCCEEDED, "0xTx2"));
         when(routingEngine.resolveDetailed(any())).thenReturn(w16(List.of(c1, c2)));
         when(repo.save(any())).thenAnswer(inv -> inv.getArgument(0));
 
         OrchestratedPayment result = serviceWithBreaker().createPayment(100L, 1000, "NEX", "d",
                 null, null, null, null);
 
-        assertEquals(OrchPaymentStatus.SUCCEEDED, result.getStatus());
+        assertEquals(OrchPaymentStatus.PROCESSING, result.getStatus());
+        assertEquals("chain", result.getConnectorId());
+        assertEquals(FailureKind.UNKNOWN.name(), result.getFailureKind());
         verify(circuitBreaker, never()).recordFailure(anyString(), anyLong(), any());
         verify(circuitBreaker, never()).recordClassifiedFailure(anyString(), anyLong(), any());
+        verify(c2, never()).createPayment(any());
     }
 }

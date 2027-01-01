@@ -2,6 +2,7 @@ package org.nexus.gateway.settlement;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.nexus.analytics.event.PaymentCompletedEvent;
 import org.nexus.settlement.clearing.ClearingOrder;
 import org.nexus.settlement.clearing.ClearingOrderRepository;
@@ -17,6 +18,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -43,6 +45,15 @@ class SettlementEventCollectorTest {
                 this, paymentId, amount, "USD", connector,
                 merchantId, chainTxHash, payer, payee, Instant.now(),
                 latencyMs, costBps);
+    }
+
+    private PaymentCompletedEvent orchestratedEvent(String paymentId, BigDecimal amount, Long merchantId,
+                                                     String chainTxHash, String connector,
+                                                     long latencyMs, int costBps,
+                                                     String payer, String payee) {
+        return new PaymentCompletedEvent(
+                this, (long) paymentId.hashCode(), paymentId, amount, "USD", connector,
+                merchantId, chainTxHash, payer, payee, Instant.now(), latencyMs, costBps);
     }
 
     @Test
@@ -175,14 +186,77 @@ class SettlementEventCollectorTest {
     @Test
     void duplicateCompletionEventIsIgnoredByPersistentPaymentId() {
         ClearingOrderRepository repository = mock(ClearingOrderRepository.class);
-        when(repository.existsByPaymentId(1L)).thenReturn(true);
+        when(repository.existsByPaymentIdAndOrchestrationPaymentIdIsNull(1L)).thenReturn(true);
         SettlementEventCollector dbCollector = new SettlementEventCollector(repository, null);
 
         dbCollector.onPaymentCompleted(event(1L, new BigDecimal("10"), 100L, "h1", "ETH", 10L, 1, "A", "B"));
 
-        verify(repository).existsByPaymentId(1L);
+        verify(repository).existsByPaymentIdAndOrchestrationPaymentIdIsNull(1L);
         verify(repository, never()).save(any());
         assertTrue(dbCollector.drainStaging().isEmpty());
+    }
+
+    /**
+     * legacy 幂等检查必须限定 orchestration_payment_id IS NULL（2027-01-01 reviewer/security
+     * 交叉命中）：新编运行的 payment_id 列同样写 hash，若不限定，某个 PaymentOrder.id 撞上
+     * 某编排支付的 hashCode 时该订单清分单会被当「重复」丢弃（商户已收款、永不结算）。
+     * 用审计给出的真实碰撞对：pay_206a8bab… 与 pay_ea476c83… 的 hashCode 均为 1639907470。
+     */
+    @Test
+    void legacyEventIsNotDedupedAgainstNewOrchestratedRowWithCollidingHash() {
+        String a = "pay_206a8babf9312d0ee23fd1159207ef70";
+        String b = "pay_ea476c833016a8061d1ddfad75f73d28";
+        assertEquals((long) a.hashCode(), (long) b.hashCode(), "precondition: real collision pair");
+        long collidingHash = a.hashCode();
+
+        ClearingOrderRepository repository = mock(ClearingOrderRepository.class);
+        // 新编排行已存在（按字符串 ID）；legacy 限定查询在 IS NULL 行里找不到 ⇒ 返回 false
+        when(repository.existsByOrchestrationPaymentId(a)).thenReturn(true);
+        when(repository.existsByPaymentIdAndOrchestrationPaymentIdIsNull(collidingHash)).thenReturn(false);
+        SettlementEventCollector dbCollector = new SettlementEventCollector(repository, null);
+
+        // 一条 legacy PaymentOrder 事件，其 Long id 恰好等于上面那笔编排行支付的 hash
+        dbCollector.onPaymentCompleted(event(collidingHash, new BigDecimal("10"), 100L, "h2", "ETH", 10L, 1, "A", "B"));
+
+        // 必须建单，不能被当作重复丢弃；且只走 legacy 限定查询，不碰字符串 ID 查询
+        verify(repository).existsByPaymentIdAndOrchestrationPaymentIdIsNull(collidingHash);
+        verify(repository, never()).existsByOrchestrationPaymentId(any());
+        verify(repository).save(any());
+    }
+
+    @Test
+    void duplicateCompletionEventIsIgnoredByAuthoritativeOrchestrationPaymentId() {
+        ClearingOrderRepository repository = mock(ClearingOrderRepository.class);
+        when(repository.existsByOrchestrationPaymentId("pay_duplicate")).thenReturn(true);
+        SettlementEventCollector dbCollector = new SettlementEventCollector(repository, null);
+
+        dbCollector.onPaymentCompleted(orchestratedEvent(
+                "pay_duplicate", new BigDecimal("10"), 100L, "h1", "ETH", 10L, 1, "A", "B"));
+
+        verify(repository).existsByOrchestrationPaymentId("pay_duplicate");
+        verify(repository, never()).existsByPaymentIdAndOrchestrationPaymentIdIsNull(any());
+        verify(repository, never()).save(any());
+    }
+
+    @Test
+    void collidingStringHashCodesDoNotCollapseDistinctClearingOrders() {
+        String first = "pay_206a8babf9312d0ee23fd1159207ef70";
+        String second = "pay_ea476c833016a8061d1ddfad75f73d28";
+        assertEquals(first.hashCode(), second.hashCode());
+        ClearingOrderRepository repository = mock(ClearingOrderRepository.class);
+        SettlementEventCollector dbCollector = new SettlementEventCollector(repository, null);
+
+        dbCollector.onPaymentCompleted(orchestratedEvent(
+                first, new BigDecimal("10"), 100L, "h1", "ETH", 10L, 1, "A", "B"));
+        dbCollector.onPaymentCompleted(orchestratedEvent(
+                second, new BigDecimal("20"), 100L, "h2", "ETH", 20L, 2, "C", "D"));
+
+        ArgumentCaptor<ClearingOrder> orders = ArgumentCaptor.forClass(ClearingOrder.class);
+        verify(repository, times(2)).save(orders.capture());
+        assertEquals(first, orders.getAllValues().get(0).getOrchestrationPaymentId());
+        assertEquals(second, orders.getAllValues().get(1).getOrchestrationPaymentId());
+        assertEquals((long) first.hashCode(), orders.getAllValues().get(0).getPaymentId());
+        assertEquals((long) second.hashCode(), orders.getAllValues().get(1).getPaymentId());
     }
 
     @Test

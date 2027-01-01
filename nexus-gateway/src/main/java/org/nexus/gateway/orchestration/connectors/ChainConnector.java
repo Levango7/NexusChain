@@ -170,18 +170,20 @@ public class ChainConnector implements PaymentConnector, RefundStatusQuery, Keye
         try {
             String platformPubkey = gatewayConfig.getExchangeWallet().getPlatformPubkey();
             if (platformPubkey == null || platformPubkey.isBlank()) {
-                return ConnectorPaymentResult.fail("exchange-wallet platform pubkey not configured");
+                return ConnectorPaymentResult.fail("exchange-wallet platform pubkey not configured",
+                        FailureKind.CONFIG);
             }
             String toPubkeyHash = WalletUtils.addressToPubkeyHash(request.getPayeeAddress());
             if (toPubkeyHash == null) {
-                return ConnectorPaymentResult.fail("invalid payee address: " + request.getPayeeAddress());
+                return ConnectorPaymentResult.fail("invalid payee address: " + request.getPayeeAddress(),
+                        FailureKind.DECLINE);
             }
 
             // Fiat -> NEX conversion must succeed; never treat 100 USD as 100 NEX.
             BigDecimal settlementAmount = resolveChainAmount(request);
             if (settlementAmount == null) {
                 return ConnectorPaymentResult.fail("cannot convert " + request.getCurrency()
-                        + " to NEX: price oracle unavailable or conversion failed");
+                        + " to NEX: price oracle unavailable or conversion failed", FailureKind.DECLINE);
             }
 
             String connectorId = "chain_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
@@ -208,7 +210,8 @@ public class ChainConnector implements PaymentConnector, RefundStatusQuery, Keye
                         .withSubmissionStatus(SubmissionStatus.SIGNING);
             }
             if (!outcome.isExecuted() || outcome.txHash() == null) {
-                return ConnectorPaymentResult.fail("exchange-wallet signing failed: " + outcome.error());
+                return ConnectorPaymentResult.fail("exchange-wallet signing failed: " + outcome.error(),
+                        outcome.isFailed() ? FailureKind.DECLINE : FailureKind.UNKNOWN);
             }
 
             String txHash = outcome.txHash();

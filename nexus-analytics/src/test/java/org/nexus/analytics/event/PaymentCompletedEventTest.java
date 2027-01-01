@@ -22,6 +22,7 @@ class PaymentCompletedEventTest {
                 200L, "0xtxhash", "0xpayer", "0xpayee", ts, 42L, 5);
 
         assertEquals(100L, ev.getPaymentId());
+        assertEquals(null, ev.getOrchestrationPaymentId());
         assertEquals(new BigDecimal("99.99"), ev.getAmount());
         assertEquals("USD", ev.getCurrency());
         assertEquals("POLYGON", ev.getConnector());
@@ -33,6 +34,17 @@ class PaymentCompletedEventTest {
         assertEquals(this, ev.getSource());
         assertEquals(42L, ev.getLatencyMs());
         assertEquals(5, ev.getCostBps());
+    }
+
+    @Test
+    void getters_withOrchestrationPaymentId_shouldPreserveAuthoritativeIdentity() {
+        PaymentCompletedEvent ev = new PaymentCompletedEvent(
+                this, 100L, "pay_authoritative", new BigDecimal("99.99"), "USD", "POLYGON",
+                200L, "0xtxhash", "0xpayer", "0xpayee", Instant.parse("2026-01-01T00:00:00Z"),
+                42L, 5);
+
+        assertEquals(100L, ev.getPaymentId());
+        assertEquals("pay_authoritative", ev.getOrchestrationPaymentId());
     }
 
     @Test

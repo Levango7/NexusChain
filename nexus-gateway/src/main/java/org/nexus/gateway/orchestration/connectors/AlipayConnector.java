@@ -150,7 +150,7 @@ public class AlipayConnector implements PaymentConnector, KeyedRefundConnector {
     /** 交易入口的统一拒绝响应文案（四处共用，便于门禁断言稳定字符串）。 */
     private ConnectorPaymentResult refuseNoSafeTarget() {
         log.error("[Alipay] 目标地址不可用（未配置或 sandbox=false 却指向公开沙箱域），拒绝创建支付（fail-closed）");
-        return ConnectorPaymentResult.fail(TARGET_ADDRESS_REFUSAL);
+        return ConnectorPaymentResult.fail(TARGET_ADDRESS_REFUSAL, FailureKind.CONFIG);
     }
 
     @Override
@@ -252,7 +252,7 @@ public class AlipayConnector implements PaymentConnector, KeyedRefundConnector {
                 bizContent = objectMapper.writeValueAsString(bizContentMap);
             } catch (JsonProcessingException e) {
                 log.error("[Alipay] bizContent 序列化失败: {}", e.getMessage());
-                return ConnectorPaymentResult.fail("bizContent序列化失败");
+                return ConnectorPaymentResult.fail("bizContent序列化失败", FailureKind.CONFIG);
             }
 
             String body = buildSignedRequest("alipay.trade.precreate", bizContent);
@@ -266,7 +266,8 @@ public class AlipayConnector implements PaymentConnector, KeyedRefundConnector {
                 Map<String, Object> payload = alipayResponsePayload(
                         resp.getBody(), "alipay.trade.precreate");
                 if (!isAlipaySuccess(payload)) {
-                    return ConnectorPaymentResult.fail("Alipay precreate rejected: " + alipayError(payload));
+                    return ConnectorPaymentResult.fail("Alipay precreate rejected: " + alipayError(payload),
+                            FailureKind.DECLINE);
                 }
                 String qrCode = String.valueOf(payload.getOrDefault("qr_code", ""));
                 // Query/refund APIs identify the order by out_trade_no. Real precreate
@@ -285,7 +286,7 @@ public class AlipayConnector implements PaymentConnector, KeyedRefundConnector {
                 log.info("[Alipay] 当面付下单成功: tradeNo={} status={}", tradeNo, tradeStatus);
                 return result;
             }
-            return ConnectorPaymentResult.fail("Alipay returned empty response");
+            return ConnectorPaymentResult.fail("Alipay returned empty response", FailureKind.UNKNOWN);
         } catch (RuntimeException e) {
             log.error("[Alipay] createPayment failed: {}", e.getMessage());
             return ConnectorPaymentResult.fail("Alipay error: " + e.getMessage(),

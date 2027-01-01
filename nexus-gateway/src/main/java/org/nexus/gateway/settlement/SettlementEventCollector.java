@@ -95,16 +95,41 @@ public class SettlementEventCollector {
         if (event == null) {
             return;
         }
-        if (clearingOrderRepository != null
-                && event.getPaymentId() != null
-                && clearingOrderRepository.existsByPaymentId(event.getPaymentId())) {
-            log.info("Duplicate PaymentCompletedEvent ignored (clearing order already exists): paymentId={}",
-                    event.getPaymentId());
-            return;
+        if (clearingOrderRepository != null) {
+            String orchestrationPaymentId = event.getOrchestrationPaymentId();
+            boolean hasOrchestrationPaymentId = orchestrationPaymentId != null
+                    && !orchestrationPaymentId.isBlank();
+            if (hasOrchestrationPaymentId
+                    && clearingOrderRepository.existsByOrchestrationPaymentId(
+                            orchestrationPaymentId)) {
+                log.info("Duplicate PaymentCompletedEvent ignored (clearing order already exists): orchestrationPaymentId={}",
+                        orchestrationPaymentId);
+                return;
+            }
+            // legacy 幂等检查只看 orchestration_payment_id IS NULL 的历史行：新行的 payment_id
+            // 列同样写 hash，不限定会串到新行（PaymentOrder.id 撞上某编排支付的 hashCode
+            // ⇒ 该订单清分单被当「重复」丢弃，商户已收款永不结算）。
+            if (!hasOrchestrationPaymentId
+                    && event.getPaymentId() != null
+                    && clearingOrderRepository.existsByPaymentIdAndOrchestrationPaymentIdIsNull(
+                            event.getPaymentId())) {
+                log.info("Duplicate legacy PaymentCompletedEvent ignored (clearing order already exists): paymentId={}",
+                        event.getPaymentId());
+                return;
+            }
         }
         ClearingOrder order = mapToClearingOrder(event);
         if (clearingOrderRepository != null) {
-            clearingOrderRepository.save(order);
+            try {
+                clearingOrderRepository.save(order);
+            } catch (org.springframework.dao.DataIntegrityViolationException duplicate) {
+                // 查插分离的并发窗口：两路同 paymentId 事件并发到达时，第二个 save 撞
+                // uk_clearing_order_orchestration_payment_id。唯一约束已兜住「不会插两条」，
+                // 这里把良性重复按幂等处理（info 日志），不让 outbox 记一次失败再重试。
+                log.info("Concurrent duplicate PaymentCompletedEvent collapsed by unique constraint: orchestrationPaymentId={}",
+                        event.getOrchestrationPaymentId());
+                return;
+            }
         } else {
             stagingOrders.add(order);
         }
@@ -202,6 +227,9 @@ public class SettlementEventCollector {
         ClearingOrder order = new ClearingOrder();
         order.setOrderId("clr_" + UUID.randomUUID());
         order.setPaymentId(event.getPaymentId());
+        order.setOrchestrationPaymentId(event.getOrchestrationPaymentId() != null
+                && !event.getOrchestrationPaymentId().isBlank()
+                ? event.getOrchestrationPaymentId() : null);
         order.setMerchantId(event.getMerchantId() != null ? event.getMerchantId().toString() : null);
         order.setAmount(event.getAmount());
         order.setCurrency(event.getCurrency());

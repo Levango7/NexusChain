@@ -21,6 +21,8 @@ public class PaymentCompletedEvent extends ApplicationEvent {
 
     /** 支付订单 ID（gateway PaymentOrder.id） */
     private final Long paymentId;
+    /** 编排支付 ID（gateway OrchestratedPayment.id）；资金身份键，禁止使用 hashCode 代替。 */
+    private final String orchestrationPaymentId;
     /** 支付金额（法币最小单位，如分） */
     private final BigDecimal amount;
     /** 法币币种代码（ISO 4217，如 CNY/USD） */
@@ -46,8 +48,17 @@ public class PaymentCompletedEvent extends ApplicationEvent {
                                  String connector, Long merchantId, String chainTxHash,
                                  String payerAddress, String payeeAddress, Instant occurredAt,
                                  long latencyMs, int costBps) {
+        this(source, paymentId, null, amount, currency, connector, merchantId, chainTxHash,
+                payerAddress, payeeAddress, occurredAt, latencyMs, costBps);
+    }
+
+    public PaymentCompletedEvent(Object source, Long paymentId, String orchestrationPaymentId,
+                                 BigDecimal amount, String currency, String connector, Long merchantId,
+                                 String chainTxHash, String payerAddress, String payeeAddress,
+                                 Instant occurredAt, long latencyMs, int costBps) {
         super(source);
         this.paymentId = paymentId;
+        this.orchestrationPaymentId = orchestrationPaymentId;
         this.amount = amount;
         this.currency = currency;
         this.connector = connector;
@@ -61,6 +72,7 @@ public class PaymentCompletedEvent extends ApplicationEvent {
     }
 
     public Long getPaymentId() { return paymentId; }
+    public String getOrchestrationPaymentId() { return orchestrationPaymentId; }
     public BigDecimal getAmount() { return amount; }
     public String getCurrency() { return currency; }
     public String getConnector() { return connector; }

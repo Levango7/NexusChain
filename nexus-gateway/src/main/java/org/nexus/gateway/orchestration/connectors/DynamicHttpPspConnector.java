@@ -104,7 +104,8 @@ public class DynamicHttpPspConnector implements PaymentConnector {
         String apiKey = resolveApiKey();
         if (apiKey == null) {
             return ConnectorPaymentResult.fail(
-                    "API key env '" + apiKeyEnv + "' is not set for connector [" + id + "]");
+                    "API key env '" + apiKeyEnv + "' is not set for connector [" + id + "]",
+                    FailureKind.CONFIG);
         }
         try {
             Map<String, Object> payload = Map.of(
@@ -130,7 +131,8 @@ public class DynamicHttpPspConnector implements PaymentConnector {
             JsonNode node = MAPPER.readTree(resp.body());
             String connectorPaymentId = node.path("id").asText("");
             if (connectorPaymentId.isBlank()) {
-                return ConnectorPaymentResult.fail("PSP [" + id + "] returned empty payment id");
+                return ConnectorPaymentResult.fail("PSP [" + id + "] returned empty payment id",
+                        FailureKind.UNKNOWN);
             }
             PaymentStatus status = mapStatus(node.path("status").asText("processing"));
             payments.put(connectorPaymentId, status);

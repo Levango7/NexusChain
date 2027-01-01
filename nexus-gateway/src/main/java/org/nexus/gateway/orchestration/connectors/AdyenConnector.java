@@ -108,7 +108,7 @@ public class AdyenConnector implements PaymentConnector {
                 log.info("[Adyen] Payment created: pspRef={} resultCode={}", pspRef, resultCode);
                 return ConnectorPaymentResult.ok(pspRef, mapped);
             }
-            return ConnectorPaymentResult.fail("Adyen returned empty response");
+            return ConnectorPaymentResult.fail("Adyen returned empty response", FailureKind.UNKNOWN);
         } catch (RuntimeException e) {
             log.error("[Adyen] createPayment failed: {}", e.getMessage());
             return ConnectorPaymentResult.fail("Adyen error: " + e.getMessage(),

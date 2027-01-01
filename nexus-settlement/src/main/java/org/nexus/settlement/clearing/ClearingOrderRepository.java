@@ -19,7 +19,16 @@ import java.util.Optional;
 @Repository
 public interface ClearingOrderRepository extends JpaRepository<ClearingOrder, String> {
 
-    Optional<ClearingOrder> findFirstByPaymentIdOrderByCreatedAtDesc(Long paymentId);
+    Optional<ClearingOrder> findFirstByOrchestrationPaymentIdOrderByCreatedAtDesc(
+            String orchestrationPaymentId);
+
+    /**
+     * Legacy 回退查找：**只**在 {@code orchestration_payment_id IS NULL} 的历史行里按
+     * hash 键查找。新行的 {@code payment_id} 列仍写 hash（兼容旧消费方），不加 IS NULL
+     * 限制会串到新行（2027-01-01 reviewer/security 交叉命中）。
+     */
+    Optional<ClearingOrder> findFirstByPaymentIdAndOrchestrationPaymentIdIsNullOrderByCreatedAtDesc(
+            Long paymentId);
 
     /**
      * 按状态查询订单（drainStaging 取 PENDING 批次）。
@@ -31,8 +40,18 @@ public interface ClearingOrderRepository extends JpaRepository<ClearingOrder, St
 
     long countByStatus(ClearingOrder.OrderStatus status);
 
-    /** Idempotency check for the durable completion event consumer. */
-    boolean existsByPaymentId(Long paymentId);
+    /**
+     * Legacy 幂等检查：只看 {@code orchestration_payment_id IS NULL} 的历史行。
+     *
+     * <p>旧 {@code PaymentOrder} 路径的事件只有 DB Long ID、没有字符串 ID；新编排行
+     * 的 {@code payment_id} 列同样写 hash。若不限定 IS NULL，某个 PaymentOrder.id 恰等于
+     * 某编排支付的 hashCode 时，该订单的清分单会被当作「重复」静默丢弃（商户已收款、
+     * 永不结算）。原无限定的 {@code existsByPaymentId(Long)} 已移除，杜绝误用。</p>
+     */
+    boolean existsByPaymentIdAndOrchestrationPaymentIdIsNull(Long paymentId);
+
+    /** Idempotency check keyed by the authoritative orchestration payment identity. */
+    boolean existsByOrchestrationPaymentId(String orchestrationPaymentId);
 
     List<ClearingOrder> findByMerchantIdAndCreatedAtBetween(
             String merchantId, java.time.Instant from, java.time.Instant to);

@@ -166,7 +166,8 @@ public class WeChatPayConnector implements PaymentConnector, RefundStatusQuery, 
         }
         if (!hasCredentials()) {
             log.error("[WeChat] app-id/mch-id/api-v3-key/merchant-private-key 缺失且 sandbox 已关闭，拒绝创建支付（fail-closed）");
-            return ConnectorPaymentResult.fail("WeChat connector misconfigured: credentials missing and sandbox disabled");
+            return ConnectorPaymentResult.fail("WeChat connector misconfigured: credentials missing and sandbox disabled",
+                    FailureKind.CONFIG);
         }
 
         try {
@@ -205,7 +206,7 @@ public class WeChatPayConnector implements PaymentConnector, RefundStatusQuery, 
                 }
                 return result;
             }
-            return ConnectorPaymentResult.fail("WeChat Pay returned empty response");
+            return ConnectorPaymentResult.fail("WeChat Pay returned empty response", FailureKind.UNKNOWN);
         } catch (Exception e) {
             log.error("[WeChat] createPayment failed: {}", e.getMessage());
             return ConnectorPaymentResult.fail("WeChat Pay error: " + e.getMessage(),

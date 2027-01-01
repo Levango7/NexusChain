@@ -75,6 +75,14 @@ public class OrchestratedPayment {
     @Column(length = 1024)
     private String metadata;
 
+    /** 最近一次渠道失败分类；UNKNOWN/UNAVAILABLE 表示结果不可判定，禁止自动重放。 */
+    @Column(name = "failure_kind", length = 16)
+    private String failureKind;
+
+    /** 最近一次渠道失败/结果未知的原因，供运营核对；最长 512。 */
+    @Column(name = "failure_reason", length = 512)
+    private String failureReason;
+
     /**
      * 付款方地址（链上支付必需；法币渠道可空）。
      *
@@ -137,6 +145,10 @@ public class OrchestratedPayment {
     public void setRoutingStrategy(String routingStrategy) { this.routingStrategy = routingStrategy; }
     public String getMetadata() { return metadata; }
     public void setMetadata(String metadata) { this.metadata = metadata; }
+    public String getFailureKind() { return failureKind; }
+    public void setFailureKind(String failureKind) { this.failureKind = failureKind; }
+    public String getFailureReason() { return failureReason; }
+    public void setFailureReason(String failureReason) { this.failureReason = failureReason; }
     public String getPayerAddress() { return payerAddress; }
     public void setPayerAddress(String payerAddress) { this.payerAddress = payerAddress; }
     public String getPayeeAddress() { return payeeAddress; }

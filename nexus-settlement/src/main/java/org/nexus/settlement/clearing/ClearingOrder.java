@@ -81,6 +81,11 @@ public class ClearingOrder {
     @JsonProperty("paymentId")
     private Long paymentId;
 
+    /** 编排支付 ID（权威资金身份键）；历史行可为 NULL，并保留 payment_id 作为兼容关联。 */
+    @Column(name = "orchestration_payment_id", length = 64, unique = true)
+    @JsonProperty("orchestrationPaymentId")
+    private String orchestrationPaymentId;
+
     /** 链上交易哈希（来自 PaymentCompletedEvent） */
     @Column(name = "chain_tx_hash", length = 128)
     @JsonProperty("chainTxHash")
@@ -172,6 +177,11 @@ public class ClearingOrder {
 
     public Long getPaymentId() { return paymentId; }
     public void setPaymentId(Long paymentId) { this.paymentId = paymentId; }
+
+    public String getOrchestrationPaymentId() { return orchestrationPaymentId; }
+    public void setOrchestrationPaymentId(String orchestrationPaymentId) {
+        this.orchestrationPaymentId = orchestrationPaymentId;
+    }
 
     public String getChainTxHash() { return chainTxHash; }
     public void setChainTxHash(String chainTxHash) { this.chainTxHash = chainTxHash; }

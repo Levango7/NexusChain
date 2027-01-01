@@ -32,7 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @TestPropertySource(properties = {
         "spring.flyway.enabled=false",
         "spring.sql.init.mode=always",
-        "spring.sql.init.schema-locations=classpath:db/migration/V18__settlement_persistence.sql,classpath:db/migration/V120__clearing_claimed_at.sql,classpath:db/migration/V119__orchestrated_refunds.sql,classpath:db/migration/V124__refund_ledger_posting_marker.sql",
+        "spring.sql.init.schema-locations=classpath:db/migration/V18__settlement_persistence.sql,classpath:db/migration/V120__clearing_claimed_at.sql,classpath:db/migration/V126__clearing_orchestration_payment_id.sql,classpath:db/migration/V119__orchestrated_refunds.sql,classpath:db/migration/V124__refund_ledger_posting_marker.sql",
         "spring.jpa.hibernate.ddl-auto=validate"
 })
 class RefundLedgerPostingH2IT {
@@ -58,6 +58,7 @@ class RefundLedgerPostingH2IT {
         order.setCurrency("USD");
         order.setStatus(ClearingOrder.OrderStatus.SETTLED);
         order.setPaymentId((long) "pay_it".hashCode());
+        order.setOrchestrationPaymentId("pay_it");
         order.setCreatedAt(now);
         clearing.saveAndFlush(order);
 

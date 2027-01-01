@@ -38,6 +38,7 @@ class ClearingOrderRepositoryTest {
         o.setStatus(status);
         o.setCreatedAt(Instant.now());
         o.setPaymentId(1L);
+        o.setOrchestrationPaymentId("pay_" + orderId);
         o.setChainTxHash("0xabc");
         o.setConnectorId("POLYGON");
         o.setRoutingLatencyMs(42L);
@@ -85,7 +86,7 @@ class ClearingOrderRepositoryTest {
         Object[] row = entityManager.getEntityManager()
                 .createQuery(
                         "select o.merchantId, o.amount, o.currency, o.settlementCycle, "
-                                + "o.paymentId, o.chainTxHash, o.connectorId, o.routingLatencyMs, "
+                                + "o.paymentId, o.orchestrationPaymentId, o.chainTxHash, o.connectorId, o.routingLatencyMs, "
                                 + "o.costBps, o.payerAddress, o.payeeAddress "
                                 + "from ClearingOrder o where o.orderId = 'O9'",
                         Object[].class)
@@ -96,11 +97,28 @@ class ClearingOrderRepositoryTest {
         assertEquals("USD", row[2]);
         assertEquals("T0", row[3]);
         assertEquals(1L, row[4]);
-        assertEquals("0xabc", row[5]);
-        assertEquals("POLYGON", row[6]);
-        assertEquals(42L, row[7]);
-        assertEquals(5, row[8]);
-        assertEquals("0xpayer", row[9]);
-        assertEquals("0xpayee", row[10]);
+        assertEquals("pay_O9", row[5]);
+        assertEquals("0xabc", row[6]);
+        assertEquals("POLYGON", row[7]);
+        assertEquals(42L, row[8]);
+        assertEquals(5, row[9]);
+        assertEquals("0xpayer", row[10]);
+        assertEquals("0xpayee", row[11]);
+    }
+
+    @Test
+    void distinctOrchestrationIdsWithSameLegacyHashShouldBothPersist() {
+        ClearingOrder first = order("O_hash_1", ClearingOrder.OrderStatus.PENDING);
+        ClearingOrder second = order("O_hash_2", ClearingOrder.OrderStatus.PENDING);
+        first.setOrchestrationPaymentId("pay_206a8babf9312d0ee23fd1159207ef70");
+        second.setOrchestrationPaymentId("pay_ea476c833016a8061d1ddfad75f73d28");
+        assertEquals(first.getPaymentId(), second.getPaymentId());
+
+        repository.saveAndFlush(first);
+        repository.saveAndFlush(second);
+
+        assertTrue(repository.existsByOrchestrationPaymentId(first.getOrchestrationPaymentId()));
+        assertTrue(repository.existsByOrchestrationPaymentId(second.getOrchestrationPaymentId()));
+        assertEquals(2, repository.findByStatus(ClearingOrder.OrderStatus.PENDING).size());
     }
 }

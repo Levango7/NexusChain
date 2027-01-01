@@ -134,10 +134,15 @@ public class OrchestratedReconciliationService {
         List<ClearingSettlementRecord> settlementRecords = settlementRecordRepository
                 .findByMerchantIdAndCreatedAtBetween(merchantId, localStart, localEnd);
 
-        Map<Long, ClearingOrder> clearingByPayment = new LinkedHashMap<>();
+        Map<String, ClearingOrder> clearingByOrchestrationPaymentId = new LinkedHashMap<>();
+        Map<Long, ClearingOrder> clearingByLegacyPaymentId = new LinkedHashMap<>();
         for (ClearingOrder order : clearingOrders) {
-            if (order.getPaymentId() != null) {
-                clearingByPayment.putIfAbsent(order.getPaymentId(), order);
+            if (order.getOrchestrationPaymentId() != null
+                    && !order.getOrchestrationPaymentId().isBlank()) {
+                clearingByOrchestrationPaymentId.putIfAbsent(
+                        order.getOrchestrationPaymentId(), order);
+            } else if (order.getPaymentId() != null) {
+                clearingByLegacyPaymentId.putIfAbsent(order.getPaymentId(), order);
             }
         }
         Map<String, List<OrchestratedRefund>> refundsByPayment = refunds.stream()
@@ -150,7 +155,10 @@ public class OrchestratedReconciliationService {
         int succeededCount = 0;
         int refundedCount = 0;
         for (OrchestratedPayment payment : payments) {
-            ClearingOrder clearing = clearingByPayment.get((long) payment.getId().hashCode());
+            ClearingOrder clearing = clearingByOrchestrationPaymentId.get(payment.getId());
+            if (clearing == null) {
+                clearing = clearingByLegacyPaymentId.get((long) payment.getId().hashCode());
+            }
             boolean paid = payment.getStatus() == OrchPaymentStatus.SUCCEEDED
                     || payment.getStatus() == OrchPaymentStatus.REFUNDED;
             List<String> codes = new ArrayList<>();

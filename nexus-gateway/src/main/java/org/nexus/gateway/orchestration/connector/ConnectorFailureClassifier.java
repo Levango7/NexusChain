@@ -16,7 +16,7 @@ import javax.net.ssl.SSLException;
  * （消息随 PSP 文案变化，匹配会静默失效）。</p>
  *
  * <p>无法识别的异常、{@code null}、以及没有结构化线索的包装异常一律返回
- * {@link FailureKind#DECLINE}，遵守 {@link FailureKind} 上的资金路径硬规则。</p>
+ * {@link FailureKind#UNKNOWN}，遵守 {@link FailureKind} 上的资金路径硬规则。</p>
  */
 public final class ConnectorFailureClassifier {
 
@@ -26,7 +26,7 @@ public final class ConnectorFailureClassifier {
     private ConnectorFailureClassifier() {
     }
 
-    /** 分类异常；未知一律 {@link FailureKind#DECLINE}。 */
+    /** 分类异常；未知一律 {@link FailureKind#UNKNOWN}。 */
     public static FailureKind classify(Throwable error) {
         Throwable cursor = error;
         for (int depth = 0; cursor != null && depth < MAX_CAUSE_DEPTH; depth++) {
@@ -50,7 +50,7 @@ public final class ConnectorFailureClassifier {
             }
             cursor = cursor.getCause();
         }
-        return FailureKind.DECLINE;
+        return FailureKind.UNKNOWN;
     }
 
     /**

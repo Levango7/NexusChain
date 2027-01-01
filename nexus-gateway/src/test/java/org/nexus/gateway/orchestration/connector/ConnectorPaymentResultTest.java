@@ -163,19 +163,20 @@ class ConnectorPaymentResultTest {
         assertNull(result.getSubmissionStatus());
     }
 
-    // ==================== FailureKind：缺省 DECLINE，不计入熔断 ====================
+    // ==================== FailureKind：缺省 UNKNOWN，禁止自动 failover ====================
 
     @Test
-    void failWithoutKindDefaultsToDecline() {
+    void failWithoutKindDefaultsToUnknown() {
         ConnectorPaymentResult result = ConnectorPaymentResult.fail("psp rejected");
-        assertEquals(FailureKind.DECLINE, result.getFailureKind());
+        assertEquals(FailureKind.UNKNOWN, result.getFailureKind());
         assertFalse(result.getFailureKind().isBreakerFailure());
+        assertFalse(result.getFailureKind().isSafeToFailover());
     }
 
     @Test
-    void failWithNullKindDefaultsToDecline() {
+    void failWithNullKindDefaultsToUnknown() {
         ConnectorPaymentResult result = ConnectorPaymentResult.fail("psp rejected", null);
-        assertEquals(FailureKind.DECLINE, result.getFailureKind());
+        assertEquals(FailureKind.UNKNOWN, result.getFailureKind());
     }
 
     @Test
@@ -186,9 +187,9 @@ class ConnectorPaymentResultTest {
     }
 
     @Test
-    void setFailureKindToNullDefaultsToDecline() {
+    void setFailureKindToNullDefaultsToUnknown() {
         ConnectorPaymentResult result = ConnectorPaymentResult.fail("psp rejected");
         result.setFailureKind(null);
-        assertEquals(FailureKind.DECLINE, result.getFailureKind());
+        assertEquals(FailureKind.UNKNOWN, result.getFailureKind());
     }
 }

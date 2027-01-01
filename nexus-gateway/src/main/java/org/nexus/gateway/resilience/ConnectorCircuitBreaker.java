@@ -147,7 +147,7 @@ public class ConnectorCircuitBreaker {
     /**
      * 记录一次已分类的失败结果（支付路径专用，板 20261110-1511 裁决 ③ 接线）。
      *
-     * <p>仅 {@link FailureKind#UNAVAILABLE} 计入熔断失败；DECLINE / CONFIG / null
+     * <p>仅 {@link FailureKind#UNAVAILABLE} 计入熔断失败；DECLINE / CONFIG / UNKNOWN / null
      * 一律不计（见 {@link FailureKind} 的资金路径硬规则：连续业务拒绝不得熔掉
      * 健康通道）。支付结果路径没有真实异常对象，Resilience4j 事件流要求非 null
      * throwable，故以分类合成 cause。</p>

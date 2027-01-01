@@ -92,6 +92,10 @@ paths = [
     '''KeystoreTests''',
     '''PosConsensusIntegrationTest''',
     '''ErrorMessageSanitizerTest''',
+    # 2027-01-01：failure_reason 脱敏单测必须用「JWT 形态」的假串验证整串替换。
+    # 新提交已改三段拼接；但 PR 历史里旧提交的完整字面量仍会被全历史扫描命中
+    # （RuleID=jwt）。测试专用假值，非真实凭据（同 ErrorMessageSanitizerTest 先例）。
+    '''OrchestrationServiceFailureReasonSanitizerTest''',
     '''__tests__/''',
     '''transaction-test-example.jsonc''',
 ]
