@@ -170,6 +170,15 @@ services:
       - LOCALONLY=true
       - NEXUS_JWT_APP_ID=${NEXUS_JWT_APP_ID:?prod 必需：core RPC JWT 签发配置}
       - NEXUS_JWT_APP_SECRET=${NEXUS_JWT_APP_SECRET:?prod 必需：core RPC JWT 密钥}
+      # 2027-01-01 链引导（docs/runbooks/private-chain-bootstrap.md）：私有链出块四要素。
+      # 默认值 = 应用现状（dpos + 不挖矿），不改变既有部署行为；要出块的私有链按 runbook
+      # 显式设置 ENABLE_MINING=true + CONSENSUS_MODE=pos + 节点私钥 + 合法 coinbase。
+      # 注意：ENABLE_MINING=true 时 ConsensusConfig 会解析 NEX_MINER_COINBASE（默认占位
+      # "your coin base address" 含空格 ⇒ AddressFormatException 启动即崩），必须给合法地址。
+      - ENABLE_MINING=${ENABLE_MINING:-false}
+      - CONSENSUS_MODE=${CONSENSUS_MODE:-dpos}
+      - NEX_MINER_COINBASE=${NEX_MINER_COINBASE:-}
+      - NEXUS_CONSENSUS_VALIDATOR_PRIVATE_KEY=${NEXUS_CONSENSUS_VALIDATOR_PRIVATE_KEY:-}
       # Prometheus metrics endpoint can only be scraped with shared NEXUS_METRICS_TOKEN.
       - NEXUS_METRICS_TOKEN=${NEXUS_METRICS_TOKEN:?prod 必需：禁止占位默认值}
       # 轮换期旧 token（PLAN-077）；默认空=仅 current。
