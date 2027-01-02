@@ -112,11 +112,17 @@ jobs:
           distribution: 'corretto'
           cache: 'gradle'
 
-      - name: 核心模块测试门禁（gateway / settlement / wallet / api-gateway）
+      # 2027-01-02 审计 P2：此前只跑 4 个核心模块单测（gateway/settlement/wallet/
+      # api-gateway），其余模块（core/bridge/signing/sdk/compliance/analytics/oracle/
+      # consortium…）的回归没有在 release 门禁上。改成与主 CI「Build & Test」同口径：
+      # 根构建 check + composite 4 模块 check + consortium/api-gateway check。
+      - name: 核心模块测试门禁（与主 CI 同口径：根 check + composite + consortium）
         run: |
-          ./gradlew :nexus-gateway:test :nexus-settlement:test \
-            :nexus-wallet-service:test :nexus-api-gateway:test \
-            --no-daemon --console=plain
+          ./gradlew check --continue --no-daemon
+          ./gradlew :nexus-settlement:check :nexus-compliance:check \
+            :nexus-analytics:check :nexus-oracle:check --no-daemon
+          ./gradlew :nexus-consortium:consortium:check :nexus-consortium:common:check \
+            :nexus-consortium:crypto:check :nexus-api-gateway:check --no-daemon
 
   # ============================================================
   # 1. 构建并推送全部 13 个 Docker 镜像（tag = git tag 版本号）
