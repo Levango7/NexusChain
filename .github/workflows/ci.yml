@@ -167,19 +167,20 @@ jobs:
           python scripts/check-scheduler-lock.py --selftest
           python scripts/check-scheduler-lock.py
 
-      # 事件接线门禁（2026-11-09 新增，PLAN-084 P1 report-only）
+      # 事件接线门禁（2026-11-09 新增；PLAN-084 P1 report-only）
       # 背景：审计 A4/B8/B9 是「发布但无人消费」的孤儿事件；反向的死监听器同样是缺陷。
       # 本门禁在 nexus-gateway/src/main/java 上断言发布↔监听双向闭合（父类派发语义），
-      # 豁免账 config/event-wiring-exemptions.txt（理由必填）。P1 只报告不阻断
-      # （continue-on-error），豁免账稳定后转 --strict。
+      # 豁免账 config/event-wiring-exemptions.txt（理由必填）。
+      # 2027-01-02 转阻断（审计 P2「continue-on-error」）：豁免账 stable、实测 --strict
+      # 在当前 master 为 CLEAN（exit 0），故去掉 continue-on-error 并启用 --strict
+      # （不可解析发布点与 stale 豁免账同样判红）。
       # 解析器自测单独作为阻断步骤：非阻断门禁里再跑 selftest 的话，
       # 解析器自身坏掉也不会让 PR 变红（空判绿），与「门禁先钉解析器」原则相反。
       - name: 事件接线门禁解析器自测（阻断）
         run: python scripts/check-event-wiring.py --selftest
 
-      - name: 事件接线门禁（发布↔监听双向闭合，先报告后严判）
-        continue-on-error: true
-        run: python scripts/check-event-wiring.py
+      - name: 事件接线门禁（发布↔监听双向闭合，阻断）
+        run: python scripts/check-event-wiring.py --strict
 
       # ============================================================
       # 迁移版本号棘轮门禁（2026-10-18 新增）
