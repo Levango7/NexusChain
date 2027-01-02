@@ -34,6 +34,7 @@ import {
   signApproverJwt,
 } from "./walletProxy.js";
 import { proxyGatewayGet, registerMerchantSessionRoutes } from "./gatewayProxy.js";
+import { registerManualPayoutAdminRoutes } from "./adminProxy.js";
 import { parseBlockHeight, parseListLimit } from "./params.js";
 import type { AddressResponseField } from "./contracts.js";
 
@@ -316,6 +317,12 @@ const GATEWAY_URL = (process.env.NEXUS_GATEWAY_URL ?? "http://localhost:8080").r
 const GATEWAY_SIGNING_SECRET = process.env.NEXUS_REQUEST_SIGNING_SECRET ?? "";
 const gatewayProxyOptions = { gatewayUrl: GATEWAY_URL, signingSecret: GATEWAY_SIGNING_SECRET };
 registerMerchantSessionRoutes(app, gatewayProxyOptions);
+// 人工打款台账 ADMIN 代理（2027-01-02）：JWT 改由 BFF 密封进 HttpOnly cookie，
+// 浏览器不再直连 gateway 也不在 sessionStorage 存 JWT（见 adminProxy.ts）。
+registerManualPayoutAdminRoutes(app, {
+  gatewayUrl: GATEWAY_URL,
+  signingSecret: GATEWAY_SIGNING_SECRET,
+});
 app.get(
   "/api/merchant/payments",
   (req, res) => void proxyGatewayGet(req, res, "/api/v1/payments", gatewayProxyOptions),

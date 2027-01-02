@@ -77,17 +77,28 @@ const ManualPayoutsPage: React.FC = () => {
     if (configured) void fetchData();
   }, [configured, fetchData]);
 
-  const handleConnect = (e: React.FormEvent) => {
+  const handleConnect = async (e: React.FormEvent) => {
     e.preventDefault();
     const next = { baseUrl: draftBase.trim() || DEFAULT_GATEWAY_ADMIN_BASE, jwt: draftJwt.trim() };
     if (!next.jwt) return;
-    saveGatewayAdminConnection(next);
-    setConn(next);
-    setDraftJwt("");
+    try {
+      // 2027-01-02：JWT 交给 BFF 密封进 HttpOnly cookie（不再存 sessionStorage）；
+      // 保存完成后再置 configured，避免列表请求先于 cookie 建立。
+      await saveGatewayAdminConnection(next);
+      setConn(next);
+      setDraftJwt("");
+      setError("");
+    } catch (err) {
+      setError(describeError(err));
+    }
   };
 
-  const handleDisconnect = () => {
-    saveGatewayAdminConnection({ baseUrl: conn.baseUrl, jwt: "" });
+  const handleDisconnect = async () => {
+    try {
+      await saveGatewayAdminConnection({ baseUrl: conn.baseUrl, jwt: "" });
+    } catch {
+      /* 断开失败不阻塞本地清理 */
+    }
     setConn({ baseUrl: conn.baseUrl, jwt: "" });
     setTasks([]);
     setError("");

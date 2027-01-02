@@ -1,16 +1,16 @@
 /**
- * nexus-gateway 人工打款台账客户端（ADMIN）。
+ * nexus-gateway 人工打款台账客户端（ADMIN）——同源 BFF 代理。
  *
- * <p>与 `api/wallet.ts` 不同：这些端点在 nexus-gateway（`/api/v1/auto-withdraw/manual-payouts`），
- * 使用管理员 JWT（Authorization: Bearer，角色 ADMIN）；JWT 只存 sessionStorage。</p>
+ * <p>2027-01-02 安全收口（审计 P1）：此前直连 nexus-gateway 的
+ * `/api/v1/auto-withdraw/manual-payouts*`，ADMIN JWT 存 sessionStorage、默认地址
+ * localhost:8080。现在改走同源 `/api/admin/manual-payouts*`：JWT 通过
+ * `POST /api/admin/manual-payouts/session` 一次性交给 BFF，由 BFF 密封进
+ * HttpOnly + SameSite=Strict cookie 并代为加 Authorization 头转发；浏览器
+ * 不再持久化 JWT，也不在页面脚本里持有它。</p>
  */
 
-const GATEWAY_ADMIN_BASE_STORAGE_KEY = "nexus.gatewayAdmin.baseUrl";
-const GATEWAY_ADMIN_JWT_STORAGE_KEY = "nexus.gatewayAdmin.jwt";
-
-/** 默认 gateway 地址（与 docker-compose / 本地开发约定一致）。 */
-export const DEFAULT_GATEWAY_ADMIN_BASE =
-  import.meta.env.VITE_GATEWAY_BASE ?? "http://localhost:8080";
+/** 兼容旧引用：连接表单的占位符（实际 gateway 地址由 BFF 的 NEXUS_GATEWAY_URL 决定）。 */
+export const DEFAULT_GATEWAY_ADMIN_BASE = "http://gateway.bff.invalid";
 
 export type ManualPayoutStatus = "PENDING" | "SETTLED" | "ALL";
 
@@ -50,35 +50,38 @@ export interface GatewayAdminConnection {
   jwt: string;
 }
 
-function safeGet(storage: Storage | null, key: string): string {
-  try {
-    return storage?.getItem(key) ?? "";
-  } catch {
-    return "";
-  }
-}
-
-function safeSet(storage: Storage | null, key: string, value: string): void {
-  try {
-    if (value) storage?.setItem(key, value);
-    else storage?.removeItem(key);
-  } catch {
-    /* sessionStorage 不可用——降级为仅内存态 */
-  }
-}
-
+/**
+ * 页面初始态：不再从存储读取 JWT（刷新后重新粘贴一次，换取"不落盘"）。
+ */
 export function loadGatewayAdminConnection(): GatewayAdminConnection {
-  const session = typeof window === "undefined" ? null : window.sessionStorage;
-  return {
-    baseUrl: safeGet(session, GATEWAY_ADMIN_BASE_STORAGE_KEY) || DEFAULT_GATEWAY_ADMIN_BASE,
-    jwt: safeGet(session, GATEWAY_ADMIN_JWT_STORAGE_KEY),
-  };
+  return { baseUrl: DEFAULT_GATEWAY_ADMIN_BASE, jwt: "" };
 }
 
-export function saveGatewayAdminConnection(conn: GatewayAdminConnection): void {
-  const session = typeof window === "undefined" ? null : window.sessionStorage;
-  safeSet(session, GATEWAY_ADMIN_BASE_STORAGE_KEY, conn.baseUrl.trim());
-  safeSet(session, GATEWAY_ADMIN_JWT_STORAGE_KEY, conn.jwt.trim());
+/**
+ * 建立/清除 ADMIN 会话：JWT 交给 BFF 密封进 HttpOnly cookie，浏览器不留存。
+ * 空 jwt 表示断开连接（DELETE session）。
+ */
+export async function saveGatewayAdminConnection(conn: GatewayAdminConnection): Promise<void> {
+  const jwt = conn.jwt.trim();
+  if (!jwt) {
+    await fetch("/api/admin/manual-payouts/session", { method: "DELETE" });
+    return;
+  }
+  const res = await fetch("/api/admin/manual-payouts/session", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ jwt }),
+  });
+  if (!res.ok) {
+    let message = `Request failed: ${res.status} ${res.statusText}`;
+    try {
+      const err = (await res.json()) as { code?: string; message?: string };
+      if (err && typeof err.message === "string") message = err.message;
+    } catch {
+      /* 保留默认文案 */
+    }
+    throw new ManualPayoutApiError(res.status, message);
+  }
 }
 
 export function isGatewayAdminConfigured(conn: GatewayAdminConnection): boolean {
@@ -86,25 +89,17 @@ export function isGatewayAdminConfigured(conn: GatewayAdminConnection): boolean 
 }
 
 async function gatewayAdminRequest<T>(
-  conn: GatewayAdminConnection,
   path: string,
   init: { method?: string; body?: unknown; signal?: AbortSignal } = {},
 ): Promise<T> {
   const { method = "GET", body, signal } = init;
-  if (!conn.jwt.trim()) {
-    throw new ManualPayoutApiError(401, "Missing gateway admin JWT");
-  }
-  const base = conn.baseUrl.replace(/\/+$/, "");
-  const headers: Record<string, string> = {
-    Accept: "application/json",
-    Authorization: `Bearer ${conn.jwt.trim()}`,
-  };
+  const headers: Record<string, string> = { Accept: "application/json" };
   let payload: string | undefined;
   if (body !== undefined) {
     headers["Content-Type"] = "application/json";
     payload = JSON.stringify(body);
   }
-  const res = await fetch(`${base}${path}`, {
+  const res = await fetch(path, {
     method,
     headers,
     body: payload,
@@ -127,25 +122,24 @@ async function gatewayAdminRequest<T>(
 }
 
 export function listManualPayouts(
-  conn: GatewayAdminConnection,
+  _conn: GatewayAdminConnection,
   status: ManualPayoutStatus = "ALL",
   signal?: AbortSignal,
 ): Promise<ManualPayoutListDto> {
+  // 同源 BFF（/api/admin/...）用 cookie 会话校验；conn 仅保留签名兼容。
   return gatewayAdminRequest<ManualPayoutListDto>(
-    conn,
-    `/api/v1/auto-withdraw/manual-payouts?status=${encodeURIComponent(status)}`,
+    `/api/admin/manual-payouts?status=${encodeURIComponent(status)}`,
     { signal },
   );
 }
 
 export function confirmManualPayout(
-  conn: GatewayAdminConnection,
+  _conn: GatewayAdminConnection,
   reference: string,
   bankRef: string,
 ): Promise<ManualPayoutTaskDto> {
   return gatewayAdminRequest<ManualPayoutTaskDto>(
-    conn,
-    `/api/v1/auto-withdraw/manual-payouts/${encodeURIComponent(reference)}/confirm`,
+    `/api/admin/manual-payouts/${encodeURIComponent(reference)}/confirm`,
     { method: "POST", body: { bankRef } },
   );
 }
