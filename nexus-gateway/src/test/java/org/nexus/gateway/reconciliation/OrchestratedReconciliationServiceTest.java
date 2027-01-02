@@ -193,9 +193,29 @@ class OrchestratedReconciliationServiceTest {
         String csv = service.exportCsv(100L, date);
 
         assertTrue(csv.contains("# Merchant: 100"));
-        assertTrue(csv.contains("payment_id,status,amount,currency,connector,clearing_status,refund_status,discrepancies"));
-        assertTrue(csv.contains("pay_csv,SUCCEEDED,5000,USD,wechat,,,MISSING_CLEARING_ORDER"));
+        assertTrue(csv.contains("payment_id,status,amount,currency,connector,clearing_status,refund_status,failure_kind,discrepancies"));
+        assertTrue(csv.contains("pay_csv,SUCCEEDED,5000,USD,wechat,,,,MISSING_CLEARING_ORDER"));
         assertTrue(csv.contains("discrepancyCount=1"));
+    }
+
+    @Test
+    void processingPaymentWithUnknownFailureKindIsListedAsDiscrepancy() {
+        // 三态化之后：渠道结果不明的支付保持 PROCESSING + failure_kind，没有任何
+        // 自动推进路径——对账必须把它显式列出来（此前报表看不见这种「悬着」的单）。
+        OrchestratedPayment p = payment("pay_unknown_outcome", OrchPaymentStatus.PROCESSING, 700);
+        p.setFailureKind("UNKNOWN");
+        stub(List.of(p), List.of(), List.of(), List.of());
+
+        Map<String, Object> summary = service.summarize(100L, date);
+
+        assertEquals(1, summary.get("unresolvedOutcomeCount"));
+        List<Map<String, Object>> ds = (List<Map<String, Object>>) summary.get("discrepancies");
+        assertTrue(ds.stream().anyMatch(d -> "UNRESOLVED_CHANNEL_OUTCOME".equals(d.get("code"))
+                && "pay_unknown_outcome".equals(d.get("paymentId"))));
+
+        String csv = service.exportCsv(100L, date);
+        assertTrue(csv.contains("pay_unknown_outcome,PROCESSING,700,USD,wechat,,,UNKNOWN,UNRESOLVED_CHANNEL_OUTCOME"));
+        assertTrue(csv.contains("unresolvedOutcome=1"));
     }
 
     @Test
