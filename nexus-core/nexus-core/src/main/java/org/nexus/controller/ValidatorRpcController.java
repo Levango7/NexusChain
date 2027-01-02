@@ -85,7 +85,7 @@ public class ValidatorRpcController {
      * 查询指定验证人状态。
      */
     @GetMapping("/status")
-    public Map<String, Object> status(@RequestParam String address) {
+    public Map<String, Object> status(@RequestParam("address") String address) {
         Validator v = validatorRegistry.getValidator(address);
         Map<String, Object> data = new LinkedHashMap<>();
         if (v == null) {
