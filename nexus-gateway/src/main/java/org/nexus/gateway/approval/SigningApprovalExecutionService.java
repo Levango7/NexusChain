@@ -187,6 +187,26 @@ public class SigningApprovalExecutionService {
         }
 
         if (outcome.isExecuted()) {
+            // 2027-01-02 审计 P1「广播后、DB 落 txHash 前崩溃窗口」：直签成功也把 txHash
+            // 落一条 EXECUTED link——此前只有待审批/结果不明路径落库，直签成功只把
+            // txHash 放返回值里；若进程在 OrchestratedPayment.save 之前崩溃，txHash
+            // 就永远丢了。落库后，重启/冷副本的 ChainConnector.queryPayment 走
+            // advanceApproval → refresh(requestKey) 能命中这行终态 link 取回 txHash
+            // 继续做 finality 确认（advance() 对终态直接 outcome(link)，无外呼）。
+            ApprovalExecutionLink link = newLink(requestKey, requestType, null,
+                    fromPubkey, toPubkeyHash, amount, currency);
+            link.setStatus(Status.EXECUTED);
+            link.setTxHash(outcome.txHash());
+            try {
+                repository.save(link);
+            } catch (DataIntegrityViolationException race) {
+                // 并发同 key：另一请求已先落库。以既有链接为准（同 2001 分支范式）。
+                log.warn("直签成功但链接已被同 key 占用（并发）: requestKey={}", requestKey);
+                ApprovalExecutionLink winner = repository.findByRequestKey(requestKey).orElse(null);
+                if (winner != null && winner.getTxHash() != null) {
+                    return outcome(winner);
+                }
+            }
             return new SigningOutcome(Status.EXECUTED, null, outcome.txHash(), null);
         }
         // 非成功、非待审批：仅「契约确立的明确未动账」码（5000/4000/4030，见
