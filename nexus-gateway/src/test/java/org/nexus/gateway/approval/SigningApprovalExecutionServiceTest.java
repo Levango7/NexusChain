@@ -93,7 +93,7 @@ class SigningApprovalExecutionServiceTest {
     // === 首次调用 signTransfer ===
 
     @Test
-    @DisplayName("signTransfer 2000 -> EXECUTED，不落链接")
+    @DisplayName("signTransfer 2000 -> EXECUTED，且落 EXECUTED 链接（txHash 持久化，补崩溃窗口）")
     void signOrAwait_directSuccess() {
         when(signingClient.signTransfer("pk", "to-hash", BigDecimal.TEN))
                 .thenReturn(Map.of("statusCode", 2000, "data", TX_HASH));
@@ -103,7 +103,13 @@ class SigningApprovalExecutionServiceTest {
 
         assertTrue(outcome.isExecuted());
         assertEquals(TX_HASH, outcome.txHash());
-        verify(repository, never()).save(any());
+        // 2027-01-02：直签成功也落 link（EXECUTED + txHash），崩溃后可从 link 取回哈希。
+        ArgumentCaptor<ApprovalExecutionLink> captor =
+                ArgumentCaptor.forClass(ApprovalExecutionLink.class);
+        verify(repository).save(captor.capture());
+        ApprovalExecutionLink saved = captor.getValue();
+        assertEquals(ApprovalExecutionLink.Status.EXECUTED, saved.getStatus());
+        assertEquals(TX_HASH, saved.getTxHash());
     }
 
     @Test
