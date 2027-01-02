@@ -76,7 +76,7 @@ public class OrchestratedReconciliationService {
         csv.append("# Date: ").append(date).append("\n");
         csv.append("# Timezone: ").append(report.zone()).append("\n");
         csv.append("# Generated: ").append(DateTimeFormatter.ISO_INSTANT.format(Instant.now())).append("\n");
-        csv.append("payment_id,status,amount,currency,connector,clearing_status,refund_status,discrepancies\n");
+        csv.append("payment_id,status,amount,currency,connector,clearing_status,refund_status,failure_kind,discrepancies\n");
         for (Row row : report.rows()) {
             csv.append(csv(row.payment().getId())).append(',')
                     .append(csv(row.payment().getStatus() != null ? row.payment().getStatus().name() : ""))
@@ -87,6 +87,8 @@ public class OrchestratedReconciliationService {
                     .append(csv(row.clearing() != null && row.clearing().getStatus() != null
                             ? row.clearing().getStatus().name() : "")).append(',')
                     .append(csv(row.refundStatuses())).append(',')
+                    .append(csv(row.payment().getFailureKind() == null
+                            ? "" : row.payment().getFailureKind())).append(',')
                     .append(csv(String.join("|", row.discrepancyCodes()))).append('\n');
         }
         csv.append("\n# Refund detail\n");
@@ -114,6 +116,7 @@ public class OrchestratedReconciliationService {
                 .append(", refundLedgerPosted=").append(s.get("refundLedgerPostedCount"))
                 .append(", refundLedgerPending=").append(s.get("refundLedgerPendingCount"))
                 .append(", clearingSettled=").append(s.get("clearingSettledCount"))
+                .append(", unresolvedOutcome=").append(s.get("unresolvedOutcomeCount"))
                 .append(", discrepancyCount=").append(s.get("discrepancyCount")).append('\n');
         return csv.toString();
     }
@@ -154,6 +157,7 @@ public class OrchestratedReconciliationService {
         BigDecimal refundedAmount = BigDecimal.ZERO;
         int succeededCount = 0;
         int refundedCount = 0;
+        int unresolvedOutcomeCount = 0;
         for (OrchestratedPayment payment : payments) {
             ClearingOrder clearing = clearingByOrchestrationPaymentId.get(payment.getId());
             if (clearing == null) {
@@ -179,6 +183,17 @@ public class OrchestratedReconciliationService {
                     addDiscrepancy(discrepancies, "CLEARING_AMOUNT_MISMATCH", payment.getId(),
                             "payment amount " + expected + " vs clearing amount " + clearing.getAmount());
                 }
+            }
+            // 三态化（#1006/#1013）：渠道结果未知/不可用的 PROCESSING 支付带 failure_kind
+            // 标记，没有任何自动推进路径。在对账里显式列为差异，给运营一个发现与
+            // 人工裁决的入口（此前这类支付静默挂在 PROCESSING，报表完全看不见）。
+            String failureKind = payment.getFailureKind();
+            if (payment.getStatus() == OrchPaymentStatus.PROCESSING
+                    && failureKind != null && !failureKind.isBlank()) {
+                unresolvedOutcomeCount++;
+                codes.add("UNRESOLVED_CHANNEL_OUTCOME");
+                addDiscrepancy(discrepancies, "UNRESOLVED_CHANNEL_OUTCOME", payment.getId(),
+                        "payment PROCESSING with failure_kind=" + failureKind);
             }
             if (payment.getStatus() == OrchPaymentStatus.SUCCEEDED) {
                 succeededCount++;
@@ -315,6 +330,7 @@ public class OrchestratedReconciliationService {
         summary.put("settlementRecordCount", settlementRecords.size());
         summary.put("settlementBookedCount", bookedCount);
         summary.put("settlementBookedAmount", bookedAmount);
+        summary.put("unresolvedOutcomeCount", unresolvedOutcomeCount);
         summary.put("discrepancyCount", discrepancies.size());
         summary.put("discrepancies", discrepancies);
         return new Report(zone, date, rows, refunds, summary);
